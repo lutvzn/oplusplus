@@ -1,0 +1,2286 @@
+/// The just-in-time compiler: x86-64 machine code for functions and loops that run often.
+///
+/// One instruction at a time becomes code that does what `run.blood` does, on the same stack and
+/// frames. Whatever it has no code for (an allocation, a metamethod, an error) leaves for the
+/// interpreter at that very instruction, which runs it and comes back in at the next one. So the
+/// code never allocates, never moves anything and never fails, and it holds addresses in registers.
+///
+/// Its only cleverness is `infer`: register types that are the same on every path need no check.
+/// Code entered from the interpreter checks them once, because `debug.setlocal` can change them.
+///
+/// Registers: rbx the `Vm`, rbp the frame's register 8 (so that 16 of them have short addresses),
+/// r12 the tables, r13 the closure's upvalue list, r14 the `Frame`. The rest are free.
+namespace opp
+
+// Where things are. Everything below is `@repr(C)`; a wrong one crashes `tests/jit.lua`.
+pub const VM_STK: i64 = 64
+pub const VM_FRAMES: i64 = 88
+pub const VM_OPEN: i64 = 112
+pub const VM_TBC: i64 = 136
+pub const VM_TOP: i64 = 160
+pub const VM_CODE: i64 = 216
+pub const VM_HOT: i64 = 264
+pub const VM_CLOS: i64 = 288
+pub const VM_UPS: i64 = 312
+pub const VM_TABS: i64 = 336
+pub const VM_FREE_TABS: i64 = 360
+pub const VM_FRESH: i64 = 384
+pub const VM_LIMIT: i64 = 392
+pub const VM_JAT: i64 = 408
+pub const VM_FREE_CLOS: i64 = 432
+pub const VM_FREE_UPS: i64 = 456
+pub const VM_CUR: i64 = 480
+pub const VM_BASEMETA: i64 = 484
+pub const VM_ENTS: i64 = 536
+pub const VM_BLOB: i64 = 560
+priv const VM_DONE: i64 = 32
+/// The highest `rbp` and `r14` that leave room.
+priv const VM_STACK_LIMIT: i64 = 16
+priv const VM_FRAME_LIMIT: i64 = 24
+
+priv const F_BASE: i64 = 4
+priv const F_PC: i64 = 8
+priv const F_CL: i64 = 12
+priv const F_KB: i64 = 16
+priv const F_NVAR: i64 = 20
+priv const F_WANT: i64 = 24
+priv const F_CDST: i64 = 28
+priv const F_SAVED: i64 = 32
+priv const F_NRET: i64 = 36
+priv const F_KIND: i64 = 40
+priv const F_CONT: i64 = 41
+priv const F_FLAGS: i64 = 42
+priv const F_EXT: i64 = 43
+pub const FRAME_SIZE: i64 = 44
+
+priv const H_K: i64 = 8
+priv const H_ENTRY: i64 = 16
+pub const HOT_SIZE: i64 = 28
+
+priv const T_ARR: i64 = 0
+priv const T_LEN: i64 = 8
+priv const T_CAP: i64 = 16
+priv const T_NODES: i64 = 24
+priv const T_NLEN: i64 = 32
+priv const T_N: i64 = 48
+priv const T_FREE: i64 = 52
+priv const T_META: i64 = 56
+priv const T_ABSENT: i64 = 60
+priv const T_LIVE: i64 = 66
+
+priv const N_VB: i64 = 8
+priv const N_KT: i64 = 16
+priv const N_VT: i64 = 20
+priv const N_NX: i64 = 24
+
+/// How much code one state can have, and how often a function or loop runs before it gets any.
+pub const JIT_AREA: u64 = 1 << 25
+pub const JIT_HEAT: u32 = 40
+
+// Beside the value tags, what `infer` knows of a register.
+priv const ANY: u8 = 254
+priv const UNSEEN: u8 = 255
+
+@derive(Copy)
+pub struct Jit {
+    /// There is no machine code and there will be none.
+    pub off: bool
+    /// How much of the code area is used.
+    pub used: u64
+    /// Offsets of the shared routines.
+    pub enter: u64
+    pub exit: u64
+    pub chain: u64
+    pub place: u64
+    pub done: u64
+    /// `chain` for a value whose metatable is number eax.
+    pub chain_from: u64
+    pub resume: u64
+    pub special: u64
+    pub close: u64
+    pub capture: u64
+    pub next: u64
+}
+
+pub fn Jit.new() -> Jit { Jit { off: false, used: 0, enter: 0, exit: 0, chain: 0, place: 0, done: 0, chain_from: 0, resume: 0, special: 0, close: 0, capture: 0, next: 0 } }
+
+@overflow(wrap)
+priv fn hash32(bits: u64) -> i64 { ((bits * 0x9E3779B97F4A7C15) >> 32).to_i64() }
+
+/// The bits and tag of register `x`, from `rbp`.
+priv fn rb(x: u64) -> i64 { x.to_i64() * 16 - 128 }
+priv fn rt(x: u64) -> i64 { x.to_i64() * 16 - 120 }
+
+/// Walks to the node after `rcx` in the table at `rax`, or to `none` at the end of the chain.
+priv fn Asm.next_node(mut j: Asm, none: u32) {
+    j.ldw(RCX, RCX, N_NX)
+    j.ri(false, X_CMP, RCX, -1)
+    j.jcc(CC_E, none)
+    j.shift(true, 4, RCX, 5)
+    j.rm(true, X_ADD, RCX, RAX, T_NODES)
+}
+
+/// `rcx` = the main node for the hash in `h`, or a jump to `none` when there are no nodes.
+priv fn Asm.main_node(mut j: Asm, h: u8, none: u32) {
+    j.ld(RCX, RAX, T_NLEN)
+    j.ri(true, X_SUB, RCX, 1)
+    j.jcc(CC_B, none)
+    j.rr(false, X_AND, RCX, h)
+    j.shift(true, 4, RCX, 5)
+    j.rm(true, X_ADD, RCX, RAX, T_NODES)
+}
+
+/// `reg` = the address of table number `reg`.
+priv fn Asm.table(mut j: Asm, reg: u8) {
+    j.mx(0, true, 0x8d, reg, reg, reg, 3)
+    j.mx(0, true, 0x8d, reg, R12, reg, 3)
+}
+
+priv fn shared(mut g: Jit, ix: u64) -> Vec<u8> {
+    let j = Asm.new(0)
+    // Offset 0 means "no code".
+    j.i64(0)
+
+    g.enter = j.buf.len()
+    for r in [RBX, RBP, R12, R13, R14, R15] { j.head_push(r) }
+    j.mov(RBX, RDI)
+    j.ld(RAX, RBX, VM_FRAMES + 8)
+    j.r(0, true, 0x6b, RAX, RAX); j.b(FRAME_SIZE.to_u8())
+    j.rm(true, X_ADD, RAX, RBX, VM_FRAMES)
+    j.lea(R14, RAX, -FRAME_SIZE)
+    j.ld(RAX, RBX, VM_FRAMES + 16)
+    j.r(0, true, 0x6b, RAX, RAX); j.b(FRAME_SIZE.to_u8())
+    j.rm(true, X_ADD, RAX, RBX, VM_FRAMES)
+    j.st(RBX, VM_FRAME_LIMIT, RAX)
+    // A callee needs its arguments (up to 255), its registers and SLACK. The stack is never shorter than that.
+    j.ld(RAX, RBX, VM_STK + 8)
+    j.ri(true, X_SUB, RAX, (SLACK + 512).to_i64())
+    j.shift(true, 4, RAX, 4)
+    j.rm(true, X_ADD, RAX, RBX, VM_STK)
+    j.st(RBX, VM_STACK_LIMIT, RAX)
+    j.ld(R12, RBX, VM_TABS)
+    j.load_frame()
+    j.r(0, false, 0xff, 4, RSI)
+
+    // With the instruction's number in eax.
+    g.exit = j.buf.len()
+    j.stw(R14, F_PC, RAX)
+    g.done = j.buf.len()
+    j.mov(RAX, R14)
+    j.rm(true, X_SUB, RAX, RBX, VM_FRAMES)
+    j.shift(true, 7, RAX, 2)
+    j.movi(RCX, 0x2E8BA2E8BA2E8BA3)
+    j.r(0, true, 0x0faf, RAX, RCX)
+    j.ri(true, X_ADD, RAX, 1)
+    j.st(RBX, VM_FRAMES + 8, RAX)
+    for r in [R15, R14, R13, R12, RBP, RBX] { j.head_pop(r) }
+    j.b(0xc3)
+
+    // `Tabs.chain`: the value at key rsi (hash edi, tag r9d) of the table at rax, following `__index`.
+    // Returns its bits in rcx and tag in edx, which is `NONE` when the interpreter has to do it.
+    g.chain = j.buf.len()
+    let start = j.label(); let look = j.label(); let step = j.label(); let miss = j.label()
+    let look2 = j.label(); let step2 = j.label(); let none = j.label(); let hard = j.label()
+    j.movi(R8, 20)
+    j.bind(start)
+    j.main_node(RDI, miss)
+    j.bind(look)
+    j.m(0, true, 0x39, RSI, RCX, 0)
+    j.jcc(CC_NE, step)
+    j.m(0, false, 0x39, R9, RCX, N_KT)
+    j.jcc(CC_NE, step)
+    j.ldw(RDX, RCX, N_VT)
+    j.test(false, RDX)
+    j.jcc(CC_E, miss)
+    j.ld(RCX, RCX, N_VB)
+    j.b(0xc3)
+    j.bind(step)
+    j.next_node(miss)
+    j.jmp(look)
+    j.bind(miss)
+    j.ldw(RAX, RAX, T_META)
+    let from = j.here()
+    j.test(false, RAX)
+    j.jcc(CC_E, none)
+    j.table(RAX)
+    j.m(0, false, 0xf6, 0, RAX, T_ABSENT); j.b(1)
+    j.jcc(CC_NE, none)
+    j.movi(R10, hash32(ix).to_u64())
+    j.main_node(R10, none)
+    j.bind(look2)
+    j.mi(true, X_CMP, RCX, 0, ix.to_i64())
+    j.jcc(CC_NE, step2)
+    j.mi(false, X_CMP, RCX, N_KT, STR.to_i64())
+    j.jcc(CC_NE, step2)
+    j.ldw(RDX, RCX, N_VT)
+    j.test(false, RDX)
+    j.jcc(CC_E, none)
+    j.ri(false, X_CMP, RDX, TAB.to_i64())
+    j.jcc(CC_NE, hard)
+    j.ld(RAX, RCX, N_VB)
+    j.table(RAX)
+    j.ri(false, X_SUB, R8, 1)
+    j.jcc(CC_NE, start)
+    j.bind(hard)
+    j.movi(RDX, 0xffffffff)
+    j.b(0xc3)
+    j.bind(step2)
+    j.next_node(none)
+    j.jmp(look2)
+    j.bind(none)
+    j.movi(RDX, 0)
+    j.movi(RCX, 0)
+    j.b(0xc3)
+
+    g.chain_from = j.buf.len()
+    j.movi(R8, 20)
+    j.jmp(from)
+
+    // Goes on in the Lua frame at r14.
+    g.resume = j.buf.len()
+    j.load_frame()
+    j.ldw(RAX, R14, F_PC)
+    j.ld(RCX, RBX, VM_JAT)
+    j.mx(0, false, 0x8b, RCX, RCX, RAX, 2)
+    let back = j.label()
+    j.test(false, RCX)
+    j.jcc(CC_NE, back)
+    j.far(0xe9, g.exit)
+    j.bind(back)
+    j.rm(true, X_ADD, RCX, RBX, 0)
+    j.r(0, false, 0xff, 4, RCX)
+
+    // `Vm.finish` for the ecx values at rsi, when they go to a metamethod's or `pcall`'s caller.
+    // The instruction's number is in eax, to leave with if that is no plain Lua frame.
+    g.special = j.buf.len()
+    let not_here = j.label(); let is_test = j.label(); let is_pcall = j.label(); let one = j.label()
+    j.m(0, false, 0x0fb6, RDX, R14, F_CONT)
+    j.ri(false, X_CMP, RDX, C_PCALL.to_i64())
+    j.jcc(CC_E, is_pcall)
+    j.ri(false, X_CMP, RDX, C_TEST.to_i64())
+    j.jcc(CC_A, not_here)
+    j.m(0, false, 0x80, X_CMP, R14, F_KIND - FRAME_SIZE); j.b(K_LUA)
+    j.jcc(CC_NE, not_here)
+    j.movi(R8, 0)
+    j.movi(R9, 0)
+    j.test(false, RCX)
+    j.jcc(CC_E, one)
+    j.ld(R8, RSI, 0)
+    j.ldw(R9, RSI, 8)
+    j.bind(one)
+    j.ri(false, X_CMP, RDX, C_TEST.to_i64())
+    j.ldw(RDX, R14, F_CDST)
+    j.lea(R14, R14, -FRAME_SIZE)
+    j.jcc(CC_E, is_test)
+    j.shift(true, 4, RDX, 4)
+    j.rm(true, X_ADD, RDX, RBX, VM_STK)
+    j.st(RDX, 0, R8)
+    j.stw(RDX, 8, R9)
+    j.far(0xe9, g.resume)
+    j.bind(not_here)
+    j.far(0xe9, g.exit)
+    // Whether the value is true, against the sense in rdx, which is 0 or 1.
+    j.bind(is_test)
+    j.movi(RCX, 0)
+    j.ri(false, X_CMP, R9, FALSE.to_i64())
+    j.r(0, false, 0x0f97, 0, RCX)
+    j.rr(false, X_XOR, RCX, RDX)
+    j.ldw(RDX, R14, F_PC)
+    let skip = j.label()
+    j.test(false, RCX)
+    j.jcc(CC_NE, skip)
+    j.ld(RAX, RBX, VM_CODE)
+    j.mx(0, true, 0x8b, RAX, RAX, RDX, 3)
+    j.shift(true, 4, RAX, 16)
+    j.shift(true, 7, RAX, 32)
+    j.rr(false, X_ADD, RDX, RAX)
+    j.bind(skip)
+    j.ri(false, X_ADD, RDX, 1)
+    j.stw(R14, F_PC, RDX)
+    j.far(0xe9, g.resume)
+    // `true` and the values, for the `pcall` frame below, which returns to a Lua frame.
+    j.bind(is_pcall)
+    j.m(0, false, 0x80, X_CMP, R14, F_CONT - FRAME_SIZE); j.b(C_CALL)
+    j.jcc(CC_NE, not_here)
+    j.m(0, false, 0x80, X_CMP, R14, F_KIND - 2 * FRAME_SIZE); j.b(K_LUA)
+    j.jcc(CC_NE, not_here)
+    j.ldw(RDX, R14, -FRAME_SIZE)
+    j.shift(true, 4, RDX, 4)
+    j.rm(true, X_ADD, RDX, RBX, VM_STK)
+    j.movi(R9, 0)
+    j.st(RDX, 0, R9)
+    j.stwi(RDX, 8, TRUE.to_i64())
+    let copy = j.here(); let copied = j.label(); let filled = j.label(); let to_top = j.label()
+    j.ri(true, X_ADD, RDX, 16)
+    j.rr(false, X_CMP, R9, RCX)
+    j.jcc(CC_AE, copied)
+    j.ld(R8, RSI, 0)
+    j.st(RDX, 0, R8)
+    j.ldw(R8, RSI, 8)
+    j.stw(RDX, 8, R8)
+    j.ri(true, X_ADD, RSI, 16)
+    j.ri(false, X_ADD, R9, 1)
+    j.jmp(copy)
+    j.bind(copied)
+    j.ri(false, X_ADD, RCX, 1)
+    j.ldw(RSI, R14, F_WANT - FRAME_SIZE)
+    j.test(false, RSI)
+    j.jcc(CC_S, to_top)
+    j.movi(R9, 0)
+    let fill = j.here()
+    j.rr(false, X_CMP, RCX, RSI)
+    j.jcc(CC_AE, filled)
+    j.st(RDX, 0, R9)
+    j.stw(RDX, 8, R9)
+    j.ri(true, X_ADD, RDX, 16)
+    j.ri(false, X_ADD, RCX, 1)
+    j.jmp(fill)
+    j.bind(to_top)
+    j.ldw(RAX, R14, -FRAME_SIZE)
+    j.rr(false, X_ADD, RAX, RCX)
+    j.st(RBX, VM_TOP, RAX)
+    j.bind(filled)
+    j.ri(true, X_SUB, R14, 2 * FRAME_SIZE)
+    j.far(0xe9, g.resume)
+
+    // The node to store a value (tag r8d) for key rsi (hash edi, tag r9d) in the table at rax: the
+    // key's own, or a new one as `Table.place` picks it. Returns it in rcx, or 0 for the interpreter.
+    g.place = j.buf.len()
+    let find = j.label(); let more = j.label(); let found = j.label(); let add = j.label(); let taken = j.label()
+    let fresh = j.label(); let seek = j.label(); let give_up = j.label(); let done = j.label()
+    j.main_node(RDI, give_up)
+    j.mov(R10, RCX)
+    j.bind(find)
+    j.m(0, true, 0x39, RSI, RCX, 0)
+    j.jcc(CC_NE, more)
+    j.m(0, false, 0x39, R9, RCX, N_KT)
+    j.jcc(CC_E, found)
+    j.bind(more)
+    j.next_node(add)
+    j.jmp(find)
+    j.bind(found)
+    j.mi(false, X_CMP, RCX, N_VT, 0)
+    j.jcc(CC_NE, done)
+    j.mi(false, X_CMP, RAX, T_META, 0)
+    j.jcc(CC_NE, give_up)
+    j.stwi(RAX, T_ABSENT, 0)
+    j.bind(done)
+    j.b(0xc3)
+    j.bind(add)
+    j.mi(false, X_CMP, RAX, T_META, 0)
+    j.jcc(CC_NE, give_up)
+    j.test(false, R8)
+    j.jcc(CC_E, give_up)
+    j.mov(RCX, R10)
+    j.mi(false, X_CMP, RCX, N_VT, 0)
+    j.jcc(CC_NE, taken)
+    j.bind(fresh)
+    j.st(RCX, 0, RSI)
+    j.stw(RCX, N_KT, R9)
+    j.stwi(RAX, T_ABSENT, 0)
+    j.b(0xc3)
+    // A collision: only if the occupant is at home, take a free node and link it in after it.
+    j.bind(taken)
+    j.movi(RDX, 0x9E3779B97F4A7C15)
+    j.m(0, true, 0x0faf, RDX, R10, 0)
+    j.shift(true, 5, RDX, 32)
+    j.rr(false, X_XOR, RDX, RDI)
+    j.ld(RCX, RAX, T_NLEN)
+    j.ri(true, X_SUB, RCX, 1)
+    j.r(0, false, 0x85, RCX, RDX)
+    j.jcc(CC_NE, give_up)
+    j.ldw(RDX, RAX, T_FREE)
+    j.bind(seek)
+    j.ri(false, X_SUB, RDX, 1)
+    j.jcc(CC_B, give_up)
+    j.stw(RAX, T_FREE, RDX)
+    j.movw(RCX, RDX)
+    j.shift(true, 4, RCX, 5)
+    j.rm(true, X_ADD, RCX, RAX, T_NODES)
+    j.mi(false, X_CMP, RCX, N_KT, 0)
+    j.jcc(CC_NE, seek)
+    j.ldw(RDI, R10, N_NX)
+    j.stw(RCX, N_NX, RDI)
+    j.stw(R10, N_NX, RDX)
+    j.jmp(fresh)
+    j.bind(give_up)
+    j.movi(RCX, 0)
+    j.b(0xc3)
+
+    // `Vm.close_ups` for slots from esi up.
+    g.close = j.buf.len()
+    let round = j.here(); let closed = j.label()
+    j.ld(RCX, RBX, VM_OPEN + 8)
+    j.ri(true, X_SUB, RCX, 1)
+    j.jcc(CC_B, closed)
+    j.ld(RDX, RBX, VM_OPEN)
+    j.mx(0, false, 0x8b, RAX, RDX, RCX, 2)
+    j.shift(true, 4, RAX, 5)
+    j.rm(true, X_ADD, RAX, RBX, VM_UPS)
+    j.ldw(RDX, RAX, 16)
+    j.rr(false, X_CMP, RDX, RSI)
+    j.jcc(CC_B, closed)
+    j.shift(true, 4, RDX, 4)
+    j.rm(true, X_ADD, RDX, RBX, VM_STK)
+    j.ld(R8, RDX, 0)
+    j.st(RAX, 0, R8)
+    j.ldw(R8, RDX, 8)
+    j.stw(RAX, 8, R8)
+    j.stwi(RAX, 20, -1)
+    j.st(RBX, VM_OPEN + 8, RCX)
+    j.jmp(round)
+    j.bind(closed)
+    j.b(0xc3)
+
+    // `Vm.find_upval` for slot esi: its number in rax, or -1 for the interpreter. Keeps rdi and r11.
+    g.capture = j.buf.len()
+    let walk = j.label(); let new = j.label(); let got = j.label(); let fail = j.label()
+    j.ld(RCX, RBX, VM_OPEN + 8)
+    j.ld(RDX, RBX, VM_OPEN)
+    j.bind(walk)
+    j.test(true, RCX)
+    j.jcc(CC_E, new)
+    j.ri(true, X_SUB, RCX, 1)
+    j.mx(0, false, 0x8b, RAX, RDX, RCX, 2)
+    j.mov(R8, RAX)
+    j.shift(true, 4, R8, 5)
+    j.rm(true, X_ADD, R8, RBX, VM_UPS)
+    j.m(0, false, 0x39, RSI, R8, 16)
+    j.jcc(CC_E, got)
+    j.jcc(CC_AE, walk)
+    j.ri(true, X_ADD, RCX, 1)
+    j.bind(new)
+    j.rm(true, X_CMP, RCX, RBX, VM_OPEN + 8)
+    j.jcc(CC_NE, fail)
+    j.rm(true, X_CMP, RCX, RBX, VM_OPEN + 16)
+    j.jcc(CC_AE, fail)
+    j.ld(R9, RBX, VM_FREE_UPS + 8)
+    j.ri(true, X_SUB, R9, 1)
+    j.jcc(CC_B, fail)
+    j.ld(R10, RBX, VM_FREE_UPS)
+    j.mx(0, false, 0x8b, RAX, R10, R9, 2)
+    j.st(RBX, VM_FREE_UPS + 8, R9)
+    j.mx(0, false, 0x89, RAX, RDX, RCX, 2)
+    j.ri(true, X_ADD, RCX, 1)
+    j.st(RBX, VM_OPEN + 8, RCX)
+    j.mi(true, X_ADD, RBX, VM_FRESH, 40)
+    j.mov(R8, RAX)
+    j.shift(true, 4, R8, 5)
+    j.rm(true, X_ADD, R8, RBX, VM_UPS)
+    j.movi(RCX, 0)
+    j.st(R8, 0, RCX)
+    j.stw(R8, 8, RCX)
+    j.stw(R8, 16, RSI)
+    j.ldw(RCX, RBX, VM_CUR)
+    j.stw(R8, 20, RCX)
+    // Not marked, live.
+    j.stwi(R8, 24, 0x100)
+    j.bind(got)
+    j.b(0xc3)
+    j.bind(fail)
+    j.movi(RAX, 0xffffffffffffffff)
+    j.b(0xc3)
+
+    // `next`: from key rsi (tag r9d) of the table at rax to the next one, and its value in rcx (tag r8d).
+    // The tag is NIL at the end and -1 when the interpreter has to look.
+    g.next = j.buf.len()
+    let node = j.label(); let items = j.label(); let nodes = j.label(); let more2 = j.label()
+    let same = j.label(); let other = j.label(); let lost = j.label(); let end = j.label()
+    j.movi(RCX, 0)
+    j.test(false, R9)
+    j.jcc(CC_E, items)
+    j.ri(false, X_CMP, R9, INT.to_i64())
+    j.jcc(CC_NE, node)
+    j.lea(RDX, RSI, -1)
+    j.rm(true, X_CMP, RDX, RAX, T_LEN)
+    j.jcc(CC_AE, node)
+    j.mov(RCX, RSI)
+    j.bind(items)
+    j.rm(true, X_CMP, RCX, RAX, T_LEN)
+    j.jcc(CC_AE, nodes)
+    j.mov(RDX, RCX)
+    j.shift(true, 4, RDX, 4)
+    j.rm(true, X_ADD, RDX, RAX, T_ARR)
+    j.ri(true, X_ADD, RCX, 1)
+    j.ldw(R8, RDX, 8)
+    j.test(false, R8)
+    j.jcc(CC_E, items)
+    j.mov(RSI, RCX)
+    j.movi(R9, INT.to_u64())
+    j.ld(RCX, RDX, 0)
+    j.b(0xc3)
+    j.bind(nodes)
+    j.movi(RCX, 0)
+    j.bind(more2)
+    j.rm(true, X_CMP, RCX, RAX, T_NLEN)
+    j.jcc(CC_AE, end)
+    j.mov(RDX, RCX)
+    j.shift(true, 4, RDX, 5)
+    j.rm(true, X_ADD, RDX, RAX, T_NODES)
+    j.ri(true, X_ADD, RCX, 1)
+    j.ldw(R8, RDX, N_VT)
+    j.test(false, R8)
+    j.jcc(CC_E, more2)
+    j.ld(RSI, RDX, 0)
+    j.ldw(R9, RDX, N_KT)
+    j.ld(RCX, RDX, N_VB)
+    j.b(0xc3)
+    j.bind(node)
+    j.movi(RDI, 0x9E3779B97F4A7C15)
+    j.r(0, true, 0x0faf, RDI, RSI)
+    j.shift(true, 5, RDI, 32)
+    j.main_node(RDI, lost)
+    j.bind(same)
+    j.m(0, true, 0x39, RSI, RCX, 0)
+    j.jcc(CC_NE, other)
+    j.m(0, false, 0x39, R9, RCX, N_KT)
+    j.jcc(CC_NE, other)
+    j.rm(true, X_SUB, RCX, RAX, T_NODES)
+    j.shift(true, 5, RCX, 5)
+    j.ri(true, X_ADD, RCX, 1)
+    j.jmp(more2)
+    j.bind(other)
+    j.next_node(lost)
+    j.jmp(same)
+    j.bind(end)
+    j.movi(R9, 0)
+    j.b(0xc3)
+    j.bind(lost)
+    j.movi(R9, 0xffffffff)
+    j.b(0xc3)
+
+    j.finish()
+    j.buf
+}
+
+priv fn Asm.head_push(mut j: Asm, r: u8) { if r > 7 { j.b(0x41) }; j.b(0x50 | r & 7) }
+priv fn Asm.head_pop(mut j: Asm, r: u8) { if r > 7 { j.b(0x41) }; j.b(0x58 | r & 7) }
+
+/// Loads what depends on the frame at `r14`.
+priv fn Asm.load_frame(mut j: Asm) {
+    j.ldw(RAX, R14, F_BASE)
+    j.shift(true, 4, RAX, 4)
+    j.rm(true, X_ADD, RAX, RBX, VM_STK)
+    j.lea(RBP, RAX, 128)
+    j.ldw(RAX, R14, F_CL)
+    j.shift(true, 4, RAX, 5)
+    j.rm(true, X_ADD, RAX, RBX, VM_CLOS)
+    j.ld(R13, RAX, 0)
+}
+
+/// An operand: a register or a constant.
+@derive(Copy)
+priv enum Src { Reg(u64), K(Value) }
+
+priv struct Kid { id: u32, ups: Vec<UpDesc> }
+
+priv struct Gen {
+    j: Asm
+    g: Jit
+    code: Vec<u64>
+    ks: Vec<Value>
+    /// The first instruction's number, the current one's place after it.
+    first: u64
+    pc: u64
+    regs: u64
+    /// For each instruction, what is known of each register before it.
+    facts: Vec<u8>
+    /// Registers that closures share: calls may change them.
+    shared: Vec<bool>
+    /// The registers and upvalues when compilation started: which case to try first.
+    seen: Vec<Value>
+    upvals: Vec<Value>
+    /// For each constant that is a string, the built-in function with that name, or `NONE`.
+    names: Vec<u32>
+    /// The string "#", if it is a constant here.
+    count: u64
+    params: u64
+    flags: u8
+    /// Each instruction's code, and its way out.
+    body: Vec<u32>
+    out: Vec<u32>
+    nups: u64
+    /// The functions inside this one, and their upvalues.
+    kids: Vec<Kid>
+    bad: bool
+}
+
+/// Makes machine code for prototype `p`, which closure `cl` runs in a frame that starts at stack slot `base`.
+@inline(never)
+pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64) needs { Native } {
+    if vm.jc[0] == 0 {
+        let g = Jit.new()
+        let code = shared(mut g, vm.t.ix)
+        g.used = code.len()
+        vm.jc[0] = Native.install(0, 0, code)
+        if vm.jc[0] == 0 { vm.jit.off = true; return }
+        vm.jit = g
+    }
+    let h = vm.hot[p]
+    let n = h.ncode.to_u64()
+    let regs = h.stack.to_u64() + 1
+    // shortcut: no code for enormous functions, give `infer` a sparse form if one is ever hot.
+    if n == 0 || n * regs > 1 << 21 { return }
+    let gen = Gen {
+        j: Asm.new((vm.jit.used + 15) & ~15u64), g: vm.jit
+        code: [], ks: [], first: h.code.to_u64(), pc: 0, regs
+        facts: Vec.filled<u8>(n * regs, UNSEEN), shared: Vec.filled<bool>(256, false), seen: [], upvals: [], names: [], count: NONE.to_u64()
+        params: h.params.to_u64(), flags: h.flags
+        body: Vec.filled<u32>(n, 0), out: Vec.filled<u32>(n, UNSET), nups: vm.protos[p].ups.len(), kids: [], bad: false
+    }
+    for i in 0..n { gen.code.push(vm.code[gen.first + i]) }
+    for i in 0..h.nk.to_u64() { gen.ks.push(vm.k[h.k.to_u64() + i]) }
+    for i in 0..256 { gen.seen.push(vm.x.stk[base + i]) }
+    for i in 0..vm.clos[cl].up.len() { let u = vm.clos[cl].up[i]; gen.upvals.push(vm.get_up(u)) }
+    for i in 0..gen.ks.len() {
+        let k = gen.ks[i]
+        gen.names.push(if k.tag == STR { inline_id(vm.s.view(k.bits)) } else { NONE })
+        if k.tag == STR && vm.s.view(k.bits) == b"#" { gen.count = k.bits }
+    }
+    for i in 0..vm.protos[p].kids.len() {
+        let kid = vm.protos[p].kids[i]
+        for u in 0..vm.protos[kid].ups.len() { let d = vm.protos[kid].ups[u]; if d.in_stack { gen.shared[d.idx] = true } }
+        gen.kids.push(Kid { id: kid, ups: vm.protos[kid].ups.clone() })
+    }
+    gen.infer()
+    if gen.bad { return }
+    for i in 0..n { gen.body[i] = gen.j.label() }
+    let entry = gen.j.here()
+    gen.prologue(h.params.to_u64())
+    for i in 0..n {
+        if gen.facts[i * regs] == UNSEEN { continue }
+        gen.pc = i
+        let l = gen.body[i]
+        gen.j.bind(l)
+        gen.one(gen.code[i])
+        if gen.bad { return }
+    }
+    // Ways in from the interpreter.
+    let ins: Vec<u32> = Vec.filled<u32>(n, UNSET)
+    for i in 0..n {
+        if gen.facts[i * regs] == UNSEEN { continue }
+        gen.pc = i
+        ins[i] = gen.j.here()
+        for r in 0..regs {
+            let t = gen.facts[i * regs + r]
+            if t < ANY { gen.j.mi(false, X_CMP, RBP, rt(r), t.to_i64()); gen.leave(CC_NE) }
+        }
+        let l = gen.body[i]
+        gen.j.jmp(l)
+    }
+    for i in 0..n {
+        if gen.out[i] == UNSET { continue }
+        let l = gen.out[i]
+        gen.j.bind(l)
+        gen.j.movi(RAX, gen.first + i)
+        gen.j.far(0xe9, gen.g.exit)
+    }
+    gen.j.finish()
+    let at = gen.j.at
+    if at + gen.j.buf.len() > JIT_AREA { return }
+    if Native.install(vm.jc[0], at, gen.j.buf) == 0 { vm.jit.off = true; return }
+    vm.jit.used = at + gen.j.buf.len()
+    vm.hot[p].entry = at.to_u32() + gen.j.labels[entry]
+    for i in 0..n { if ins[i] != UNSET { vm.jat[gen.first + i] = at.to_u32() + gen.j.labels[ins[i]] } }
+}
+
+/// The built-in functions that `natives` has code for, by name.
+priv fn inline_id(name: [u8]) -> u32 {
+    if name == b"sqrt" { N_SQRT } else if name == b"floor" { N_FLOOR } else if name == b"ceil" { N_CEIL }
+    else if name == b"abs" { N_ABS } else if name == b"max" { N_MAX } else if name == b"min" { N_MIN }
+    else if name == b"byte" { N_BYTE } else if name == b"insert" { N_INSERT } else if name == b"remove" { N_REMOVE }
+    else if name == b"select" { N_SELECT } else if name == b"pcall" { N_PCALL } else if name == b"setmetatable" { N_SETMETATABLE }
+    else { NONE }
+}
+
+// Types.
+
+priv fn either(a: u8, b: u8, t: u32) -> bool { a.to_u32() == t || b.to_u32() == t }
+priv fn number(t: u8) -> bool { t.to_u32() == INT || t.to_u32() == FLT }
+priv fn arith_type(a: u8, b: u8) -> u8 {
+    if !number(a) || !number(b) { ANY } else if either(a, b, FLT) { FLT.to_u8() } else { INT.to_u8() }
+}
+
+/// Fills `facts`, following every path until nothing changes.
+priv fn Gen.infer(mut s: Gen) {
+    let n = s.code.len()
+    let work: Vec<u64> = [0]
+    for r in 0..s.regs { s.facts[r] = ANY }
+    let t: Vec<u8> = Vec.filled<u8>(s.regs + 512, ANY)
+    while work.len() > 0 {
+        let pc = work[work.len() - 1]
+        work.truncate(work.len() - 1)
+        for r in 0..s.regs { t[r] = s.facts[pc * s.regs + r] }
+        let i = s.code[pc]
+        let op = i_op(i)
+        let a = i_a(i).to_u64()
+        let b = i_rb(i).to_u64()
+        let c = i_rc(i).to_u64()
+        let kt: u8 = if op >= OP_ADDK && op <= OP_BXORK && i_c(i) < s.ks.len() { s.ks[i_c(i)].tag.to_u8() } else { ANY }
+        let jump: i64 = -1
+        let next: i64 = pc.to_i64() + 1
+        let from: u64 = 1000
+        match op {
+            OP_MOVE => t[a] = t[b],
+            OP_LOADI => t[a] = INT.to_u8(),
+            OP_LOADF => t[a] = FLT.to_u8(),
+            OP_LOADK => { if i_bx(i) >= s.ks.len() { s.bad = true; return }; t[a] = s.ks[i_bx(i)].tag.to_u8() }
+            OP_LOADFALSE => t[a] = FALSE.to_u8(),
+            OP_LFALSESKIP => { t[a] = FALSE.to_u8(); next += 1 }
+            OP_LOADTRUE => t[a] = TRUE.to_u8(),
+            OP_LOADNIL => { for r in a..a + b + 1 { t[r] = NIL.to_u8() } }
+            OP_NEWTABLE => t[a] = TAB.to_u8(),
+            OP_CLOSURE => t[a] = FN.to_u8(),
+            OP_GETUPVAL | OP_GETTABUP | OP_GETTABLE | OP_GETI | OP_GETFIELD | OP_NOT | OP_LEN | OP_GETVARG => t[a] = ANY,
+            OP_SELF => { let o = t[b]; t[a + 1] = o; t[a] = ANY }
+            OP_ADDI => t[a] = arith_type(t[b], INT.to_u8()),
+            OP_ADDK | OP_SUBK | OP_MULK | OP_MODK | OP_IDIVK => t[a] = arith_type(t[b], kt),
+            OP_DIVK | OP_POWK => t[a] = if number(t[b]) { FLT.to_u8() } else { ANY },
+            OP_BANDK | OP_BORK | OP_BXORK | OP_SHLI | OP_SHRI | OP_BNOT => t[a] = if t[b].to_u32() == INT { INT.to_u8() } else { ANY },
+            OP_ADD | OP_SUB | OP_MUL | OP_MOD | OP_IDIV => t[a] = arith_type(t[b], t[c]),
+            OP_DIV | OP_POW => t[a] = if number(t[b]) && number(t[c]) { FLT.to_u8() } else { ANY },
+            OP_BAND | OP_BOR | OP_BXOR | OP_SHL | OP_SHR => t[a] = if t[b].to_u32() == INT && t[c].to_u32() == INT { INT.to_u8() } else { ANY },
+            OP_UNM => t[a] = arith_type(t[b], t[b]),
+            OP_CONCAT | OP_CALL | OP_TAILCALL | OP_VARARG => from = a,
+            OP_VARARGPREP => from = 0,
+            OP_JMP => next += i_sbx(i),
+            OP_EQ | OP_LT | OP_LE | OP_EQK | OP_EQI | OP_LTI | OP_LEI | OP_GTI | OP_GEI | OP_TEST | OP_TESTSET => {
+                if op == OP_TESTSET && t[a] != t[b] { t[a] = ANY }
+                if pc + 1 >= n { s.bad = true; return }
+                jump = next + 1 + i_sbx(s.code[pc + 1])
+                next += 1
+            }
+            OP_RETURN | OP_RETURN0 | OP_RETURN1 => next = -1,
+            OP_FORLOOP => jump = next + i_sbx(i),
+            OP_FORPREP => {
+                jump = next + i_sbx(i) + 1
+                let k = arith_type(t[a], t[a + 2])
+                // The limit's type says nothing about the count.
+                for r in a..a + 3 { t[r] = ANY }
+                if !s.flow(mut work, jump, t) { return }
+                jump = -1
+                for r in a..a + 3 { t[r] = k }
+            }
+            OP_TFORPREP => { next += i_sbx(i); t[a + 2] = ANY; t[a + 3] = ANY }
+            OP_TFORCALL => from = a + 3,
+            OP_TFORLOOP => jump = next + i_sbx(i),
+            _ => (),
+        }
+        for r in from..s.regs { t[r] = ANY }
+        if next >= 0 && !s.flow(mut work, next, t) { return }
+        if jump != -1 && !s.flow(mut work, jump, t) { return }
+        if next < -1 { s.bad = true; return }
+    }
+}
+
+/// Merges `t` into what is known before instruction `to`. False if there is no such place.
+priv fn Gen.flow(mut s: Gen, mut work: Vec<u64>, to: i64, t: Vec<u8>) -> bool {
+    if to < 0 || to >= s.code.len().to_i64() { s.bad = true; return false }
+    let at = to.to_u64() * s.regs
+    let changed = false
+    for r in 0..s.regs {
+        let new = if s.shared[r] { ANY } else { t[r] }
+        let old = s.facts[at + r]
+        if old == new || old == ANY { continue }
+        s.facts[at + r] = if old == UNSEEN { new } else { ANY }
+        changed = true
+    }
+    if changed { work.push(to.to_u64()) }
+    true
+}
+
+priv fn Gen.fact(s: Gen, r: u64) -> u32 { if r < s.regs { s.facts[s.pc * s.regs + r].to_u32() } else { ANY.to_u32() } }
+priv fn Gen.may(s: Gen, r: u64, t: u32) -> bool { let f = s.fact(r); f == t || f == ANY.to_u32() }
+
+// Pieces of code.
+
+/// Leaves for the interpreter if `cc` holds.
+priv fn Gen.leave(mut s: Gen, cc: u8) {
+    if s.out[s.pc] == UNSET { s.out[s.pc] = s.j.label() }
+    let l = s.out[s.pc]
+    s.j.jcc(cc, l)
+}
+priv fn Gen.stop(mut s: Gen) {
+    if s.out[s.pc] == UNSET { s.out[s.pc] = s.j.label() }
+    let l = s.out[s.pc]
+    s.j.jmp(l)
+}
+
+/// Goes on at instruction `to`; no jump if that is the next one with code.
+priv fn Gen.goto(mut s: Gen, to: u64) {
+    let i = s.pc + 1
+    while i < to && s.facts[i * s.regs] == UNSEEN { i += 1 }
+    if i != to { let l = s.body[to]; s.j.jmp(l) }
+}
+
+/// Jumps to `l` unless register `r` has tag `t`.
+priv fn Gen.guard(mut s: Gen, r: u64, t: u32, l: u32) {
+    if s.fact(r) == t { return }
+    s.j.mi(false, X_CMP, RBP, rt(r), t.to_i64())
+    s.j.jcc(CC_NE, l)
+}
+priv fn Gen.need(mut s: Gen, r: u64, t: u32) {
+    if s.fact(r) == t { return }
+    s.j.mi(false, X_CMP, RBP, rt(r), t.to_i64())
+    s.leave(CC_NE)
+}
+priv fn Gen.tag(mut s: Gen, r: u64, t: u32) { if s.fact(r) != t { s.j.stwi(RBP, rt(r), t.to_i64()) } }
+
+/// Stores a constant's bits at `[base + d]`.
+priv fn Gen.put_bits(mut s: Gen, base: u8, d: i64, v: u64) {
+    if fits32(v.to_i64()) { s.j.m(0, true, 0xc7, 0, base, d); s.j.i32(v.to_i64()) } else { s.j.movi(RDX, v); s.j.st(base, d, RDX) }
+}
+/// Stores a value in a table's slot or node, through rdx.
+priv fn Gen.put_val(mut s: Gen, v: Src, base: u8, bits: i64, tag: i64) {
+    match v {
+        .Reg(r) => {
+            s.j.ld(RDX, RBP, rb(r)); s.j.st(base, bits, RDX)
+            let f = s.fact(r)
+            if f < 128 { s.j.stwi(base, tag, f.to_i64()) } else { s.j.ldw(RDX, RBP, rt(r)); s.j.stw(base, tag, RDX) }
+        }
+        .K(k) => { s.put_bits(base, bits, k.bits); s.j.stwi(base, tag, k.tag.to_i64()) }
+    }
+}
+
+/// `xmm = r` as a float; leaves if it is no number.
+priv fn Gen.num(mut s: Gen, x: u8, v: Src) {
+    match v {
+        .K(k) => {
+            s.j.movi(RAX, to_float(k).to_bits())
+            s.j.r(0x66, true, 0x0f6e, x, RAX)
+        }
+        .Reg(r) => {
+            let done = s.j.label()
+            if s.fact(r) != INT {
+                if s.fact(r) != FLT {
+                    let other = s.j.label()
+                    s.guard(r, FLT, other)
+                    s.j.m(0xf2, false, 0x0f10, x, RBP, rb(r))
+                    s.j.jmp(done)
+                    s.j.bind(other)
+                    s.need(r, INT)
+                } else { s.j.m(0xf2, false, 0x0f10, x, RBP, rb(r)); return }
+            }
+            s.j.r(0, false, 0x0f57, x, x)
+            s.j.m(0xf2, true, 0x0f2a, x, RBP, rb(r))
+            s.j.bind(done)
+        }
+    }
+}
+priv fn Gen.put_float(mut s: Gen, a: u64) { s.j.m(0xf2, false, 0x0f11, 0, RBP, rb(a)); s.tag(a, FLT) }
+
+priv fn Gen.may_src(s: Gen, v: Src, t: u32) -> bool { match v { .Reg(r) => s.may(r, t), .K(k) => k.tag == t } }
+
+/// `rax op= v` on integers, for ADD, SUB, MUL, BAND, BOR and BXOR.
+priv fn Gen.int_op(mut s: Gen, op: u8, v: Src) {
+    let x: u8 = match op { ADD => X_ADD, SUB => X_SUB, BAND => X_AND, BOR => X_OR, _ => X_XOR }
+    match v {
+        .Reg(r) => if op == MUL { s.j.m(0, true, 0x0faf, RAX, RBP, rb(r)) } else { s.j.rm(true, x, RAX, RBP, rb(r)) },
+        .K(k) => {
+            if op != MUL && fits32(k.bits.to_i64()) { s.j.ri(true, x, RAX, k.bits.to_i64()) } else {
+                s.j.movi(RCX, k.bits)
+                if op == MUL { s.j.r(0, true, 0x0faf, RAX, RCX) } else { s.j.rr(true, x, RAX, RCX) }
+            }
+        }
+    }
+}
+
+/// ADD, SUB and MUL. Tries the case seen last time first, then integers, then a mix.
+priv fn Gen.arith(mut s: Gen, op: u8, a: u64, b: u64, c: Src) {
+    let sse: u32 = match op { ADD => 0x0f58, SUB => 0x0f5c, _ => 0x0f59 }
+    let done = s.j.label()
+    let ints = s.may(b, INT) && s.may_src(c, INT)
+    let floats = s.may(b, FLT) && s.may_src(c, FLT)
+    let hint = s.seen[b].tag == FLT || (match c { .Reg(r) => s.seen[r].tag == FLT, .K(k) => k.tag == FLT })
+    if floats && (hint || !ints) && c is .Reg(r) {
+        let l = s.j.label()
+        s.guard(b, FLT, l)
+        s.guard(r, FLT, l)
+        s.j.m(0xf2, false, 0x0f10, 0, RBP, rb(b))
+        s.j.m(0xf2, false, sse, 0, RBP, rb(r))
+        s.put_float(a)
+        if s.fact(b) == FLT && s.fact(r) == FLT { s.j.bind(l); return }
+        s.j.jmp(done)
+        s.j.bind(l)
+    }
+    if ints {
+        let l = s.j.label()
+        s.guard(b, INT, l)
+        if c is .Reg(r) { s.guard(r, INT, l) }
+        s.j.ld(RAX, RBP, rb(b))
+        s.int_op(op, c)
+        s.j.st(RBP, rb(a), RAX)
+        s.tag(a, INT)
+        let sure = s.fact(b) == INT && (match c { .Reg(r) => s.fact(r) == INT, .K(k) => k.tag == INT })
+        if sure { s.j.bind(l); s.j.bind(done); return }
+        s.j.jmp(done)
+        s.j.bind(l)
+    }
+    s.num(0, .Reg(b))
+    s.num(1, c)
+    s.j.r(0xf2, false, sse, 0, 1)
+    s.put_float(a)
+    s.j.bind(done)
+}
+
+priv fn Gen.divide(mut s: Gen, a: u64, b: u64, c: Src) {
+    s.num(0, .Reg(b))
+    s.num(1, c)
+    s.j.r(0xf2, false, 0x0f5e, 0, 1)
+    s.put_float(a)
+}
+
+/// Integer `//` and `%`, for positive divisors.
+@overflow(wrap)
+priv fn Gen.int_div(mut s: Gen, op: u8, a: u64, b: u64, c: Src) {
+    s.need(b, INT)
+    match c {
+        .K(k) => {
+            if k.tag != INT || k.bits.to_i64() <= 0 { s.stop(); return }
+            if k.bits & (k.bits - 1) == 0 && k.bits <= 1 << 30 {
+                s.j.ld(RAX, RBP, rb(b))
+                let n: u8 = 0
+                while (1u64 << n) < k.bits { n += 1 }
+                if op == MOD { s.j.ri(true, X_AND, RAX, (k.bits - 1).to_i64()) } else if n > 0 { s.j.shift(true, 7, RAX, n) }
+                s.j.st(RBP, rb(a), RAX)
+                s.tag(a, INT)
+                return
+            }
+            s.j.movi(RCX, k.bits)
+        }
+        .Reg(r) => {
+            s.need(r, INT)
+            s.j.ld(RCX, RBP, rb(r))
+            s.j.test(true, RCX)
+            s.leave(CC_LE)
+        }
+    }
+    // Most operands fit in 32 bits, where division is several times faster.
+    let wide = s.j.label(); let done = s.j.label()
+    s.j.ld(RAX, RBP, rb(b))
+    s.j.mov(RDX, RAX)
+    s.j.rr(true, X_OR, RDX, RCX)
+    s.j.shift(true, 5, RDX, 32)
+    s.j.jcc(CC_NE, wide)
+    s.j.r(0, false, 0xf7, 6, RCX)
+    s.j.jmp(done)
+    s.j.bind(wide)
+    s.j.b(0x48); s.j.b(0x99)
+    s.j.r(0, true, 0xf7, 7, RCX)
+    s.j.test(true, RDX)
+    s.j.jcc(CC_S ^ 1, done)
+    s.j.rr(true, X_ADD, RDX, RCX)
+    s.j.ri(true, X_SUB, RAX, 1)
+    s.j.bind(done)
+    s.j.st(RBP, rb(a), if op == MOD { RDX } else { RAX })
+    s.tag(a, INT)
+}
+
+/// Ends a comparison: `cc` says whether it is true. The jump after it is part of it.
+priv fn Gen.branch(mut s: Gen, i: u64, cc: u8) {
+    let l = s.body[s.target()]
+    s.j.jcc(if i_k(i) { cc } else { cc ^ 1 }, l)
+    s.goto(s.pc + 2)
+}
+priv fn Gen.target(s: Gen) -> u64 { (s.pc.to_i64() + 2 + i_sbx(s.code[s.pc + 1])).to_u64() }
+/// Where a comparison goes when it is true, and when it is not.
+priv fn Gen.exits(s: Gen, i: u64) -> (u32, u32) {
+    let yes = s.body[s.target()]
+    let no = s.body[s.pc + 2]
+    if i_k(i) { (yes, no) } else { (no, yes) }
+}
+
+/// Compares register `a` with a constant, by integer condition `cc` and float condition `fc`;
+/// with `swap` the float comparison has its operands the other way round.
+priv fn Gen.cmp_imm(mut s: Gen, i: u64, a: u64, cc: u8, fc: u8, swap: bool) {
+    let n = i_sb(i)
+    let l = s.j.label()
+    if s.may(a, INT) {
+        s.guard(a, INT, l)
+        s.j.mi(true, X_CMP, RBP, rb(a), n)
+        s.branch(i, cc)
+        if s.fact(a) == INT { s.j.bind(l); return }
+        // `branch` may have fallen through to the next instruction.
+        let no = s.body[s.pc + 2]
+        s.j.jmp(no)
+    }
+    s.j.bind(l)
+    s.need(a, FLT)
+    s.num(1, .K(Value.int(n)))
+    if swap { s.j.m(0x66, false, 0x0f2e, 1, RBP, rb(a)) } else {
+        s.j.m(0xf2, false, 0x0f10, 0, RBP, rb(a))
+        s.j.r(0x66, false, 0x0f2e, 0, 1)
+    }
+    s.branch(i, fc)
+}
+
+priv fn Gen.cmp_regs(mut s: Gen, i: u64, a: u64, b: u64, cc: u8, fc: u8) {
+    let l = s.j.label()
+    if s.may(a, INT) && s.may(b, INT) {
+        s.guard(a, INT, l)
+        s.guard(b, INT, l)
+        s.j.ld(RAX, RBP, rb(a))
+        s.j.rm(true, X_CMP, RAX, RBP, rb(b))
+        s.branch(i, cc)
+        if s.fact(a) == INT && s.fact(b) == INT { s.j.bind(l); return }
+        let no = s.body[s.pc + 2]
+        s.j.jmp(no)
+    }
+    s.j.bind(l)
+    s.need(a, FLT)
+    s.need(b, FLT)
+    s.j.m(0xf2, false, 0x0f10, 0, RBP, rb(b))
+    s.j.m(0x66, false, 0x0f2e, 0, RBP, rb(a))
+    s.branch(i, fc)
+}
+
+/// After `ucomisd`: equal, and not because of a NaN.
+priv fn Gen.float_eq(mut s: Gen, yes: u32, no: u32) { s.j.jcc(CC_P, no); s.j.jcc(CC_E, yes); s.j.jmp(no) }
+
+priv fn Gen.equal(mut s: Gen, i: u64, a: u64, b: u64) {
+    let (yes, no) = s.exits(i)
+    if s.fact(a) == INT && s.fact(b) == INT {
+        s.j.ld(RAX, RBP, rb(a))
+        s.j.rm(true, X_CMP, RAX, RBP, rb(b))
+        s.branch(i, CC_E)
+        return
+    }
+    let other = s.j.label(); let float = s.j.label()
+    s.j.ldw(RAX, RBP, rt(a))
+    s.j.ldw(RCX, RBP, rt(b))
+    s.j.rr(false, X_CMP, RAX, RCX)
+    s.j.jcc(CC_NE, other)
+    s.j.ri(false, X_CMP, RAX, FLT.to_i64())
+    s.j.jcc(CC_E, float)
+    s.j.ld(RCX, RBP, rb(a))
+    s.j.rm(true, X_CMP, RCX, RBP, rb(b))
+    s.j.jcc(CC_E, yes)
+    // Different tables and userdata may have `__eq`.
+    s.j.ri(false, X_CMP, RAX, TAB.to_i64())
+    s.leave(CC_E)
+    s.j.ri(false, X_CMP, RAX, UDATA.to_i64())
+    s.leave(CC_E)
+    s.j.jmp(no)
+    s.j.bind(float)
+    s.j.m(0xf2, false, 0x0f10, 0, RBP, rb(a))
+    s.j.m(0x66, false, 0x0f2e, 0, RBP, rb(b))
+    s.float_eq(yes, no)
+    // Only an integer and a float can still be equal, and INT ^ FLT is 7.
+    s.j.bind(other)
+    s.j.rr(false, X_XOR, RAX, RCX)
+    s.j.ri(false, X_CMP, RAX, (INT ^ FLT).to_i64())
+    s.leave(CC_E)
+    s.j.jmp(no)
+}
+
+@overflow(wrap)
+priv fn Gen.equal_k(mut s: Gen, i: u64, a: u64, k: Value) {
+    let (yes, no) = s.exits(i)
+    if k.tag == INT || k.tag == FLT {
+        let l = s.j.label()
+        s.guard(a, k.tag, l)
+        if k.tag == INT {
+            s.j.movi(RAX, k.bits)
+            s.j.rm(true, X_CMP, RAX, RBP, rb(a))
+            s.j.jcc(CC_E, yes)
+            s.j.jmp(no)
+        } else {
+            s.num(0, .K(k))
+            s.j.m(0x66, false, 0x0f2e, 0, RBP, rb(a))
+            s.float_eq(yes, no)
+        }
+        s.j.bind(l)
+        s.j.mi(false, X_CMP, RBP, rt(a), (INT + FLT - k.tag).to_i64())
+        s.leave(CC_E)
+        s.j.jmp(no)
+        return
+    }
+    s.guard(a, k.tag, no)
+    if k.tag == STR {
+        s.j.mi(true, X_CMP, RBP, rb(a), k.bits.to_i64())
+        s.branch(i, CC_E)
+    } else { s.j.jmp(yes) }
+}
+
+/// `rax` = the address of the table in register `r`.
+priv fn Gen.table_of(mut s: Gen, r: u64) {
+    s.need(r, TAB)
+    s.j.ld(RAX, RBP, rb(r))
+    s.j.table(RAX)
+}
+
+/// `rax` = the address of the table in upvalue `u`.
+priv fn Gen.table_up(mut s: Gen, u: u64) {
+    s.upval_at(u)
+    s.j.mi(false, X_CMP, RAX, 8, TAB.to_i64())
+    s.leave(CC_NE)
+    s.j.ld(RAX, RAX, 0)
+    s.j.table(RAX)
+}
+
+/// `rax` = the address of upvalue `u`.
+priv fn Gen.upval(mut s: Gen, u: u64) {
+    if u >= s.nups { s.bad = true }
+    s.j.ldw(RAX, R13, u.to_i64() * 4)
+    s.j.shift(true, 4, RAX, 5)
+    s.j.rm(true, X_ADD, RAX, RBX, VM_UPS)
+}
+/// `rax` = where upvalue `u`'s value is, open or closed.
+priv fn Gen.upval_at(mut s: Gen, u: u64) {
+    let closed = s.j.label()
+    s.upval(u)
+    s.j.ldw(RCX, RAX, 20)
+    s.j.ri(false, X_CMP, RCX, -1)
+    s.j.jcc(CC_E, closed)
+    s.j.rm(false, X_CMP, RCX, RBX, VM_CUR)
+    s.leave(CC_NE)
+    s.j.ldw(RAX, RAX, 16)
+    s.j.shift(true, 4, RAX, 4)
+    s.j.rm(true, X_ADD, RAX, RBX, VM_STK)
+    s.j.bind(closed)
+}
+
+priv fn Gen.key(mut s: Gen, i: u64) -> i64 {
+    if i >= s.ks.len() || s.ks[i].tag != STR { s.bad = true; return 0 }
+    s.ks[i].bits.to_i64()
+}
+
+/// Loads the value at string `key` of the table at `rax`: rcx = its bits, edx = its tag.
+priv fn Gen.field(mut s: Gen, key: i64) {
+    let slow = s.j.label(); let done = s.j.label()
+    let h = hash32(key.to_u64())
+    s.probe(key, h, slow)
+    s.j.ldw(RDX, RCX, N_VT)
+    s.j.test(false, RDX)
+    s.j.jcc(CC_E, slow)
+    s.j.ld(RCX, RCX, N_VB)
+    s.j.jmp(done)
+    s.j.bind(slow)
+    s.j.movi(RSI, key.to_u64())
+    s.j.movi(RDI, h.to_u64())
+    s.j.movi(R9, STR.to_u64())
+    s.j.far(0xe8, s.g.chain)
+    s.j.ri(false, X_CMP, RDX, -1)
+    s.leave(CC_E)
+    s.j.bind(done)
+}
+
+/// `rcx` = the first node for `key`, or a jump to `slow` if it holds another one.
+@overflow(wrap)
+priv fn Gen.probe(mut s: Gen, key: i64, h: i64, slow: u32) {
+    s.j.ld(RCX, RAX, T_NLEN)
+    s.j.ri(true, X_SUB, RCX, 1)
+    s.j.jcc(CC_B, slow)
+    s.j.ri(false, X_AND, RCX, (h << 32) >> 32)
+    s.j.shift(true, 4, RCX, 5)
+    s.j.rm(true, X_ADD, RCX, RAX, T_NODES)
+    s.j.mi(true, X_CMP, RCX, 0, key)
+    s.j.jcc(CC_NE, slow)
+    s.j.mi(false, X_CMP, RCX, N_KT, STR.to_i64())
+    s.j.jcc(CC_NE, slow)
+}
+
+/// Stores `rcx`:`edx` in register `a`.
+priv fn Gen.got(mut s: Gen, a: u64) { s.j.st(RBP, rb(a), RCX); s.j.stw(RBP, rt(a), RDX) }
+
+/// `r8d` = the tag of `v`.
+priv fn Gen.tag_of(mut s: Gen, v: Src) { match v { .Reg(r) => s.j.ldw(R8, RBP, rt(r)), .K(k) => s.j.movi(R8, k.tag.to_u64()) } }
+
+/// `t[key] = v` for the table at `rax` and a string constant.
+priv fn Gen.set_field(mut s: Gen, key: i64, v: Src) {
+    let slow = s.j.label(); let done = s.j.label()
+    let h = hash32(key.to_u64())
+    s.probe(key, h, slow)
+    s.j.mi(false, X_CMP, RCX, N_VT, 0)
+    s.j.jcc(CC_NE, done)
+    s.j.bind(slow)
+    s.j.movi(RSI, key.to_u64())
+    s.j.movi(RDI, h.to_u64())
+    s.j.movi(R9, STR.to_u64())
+    s.tag_of(v)
+    s.j.far(0xe8, s.g.place)
+    s.j.test(true, RCX)
+    s.leave(CC_E)
+    s.j.bind(done)
+    s.put_val(v, RCX, N_VB, N_VT)
+}
+
+/// `rsi`, `r9d` and `edi` = the key in register `r`, its tag and its hash. Leaves for floats and nil.
+priv fn Gen.any_key(mut s: Gen, r: u64) {
+    s.j.ldw(R9, RBP, rt(r))
+    s.j.ri(false, X_CMP, R9, FLT.to_i64())
+    s.leave(CC_E)
+    s.j.test(false, R9)
+    s.leave(CC_E)
+    s.j.ld(RSI, RBP, rb(r))
+    s.j.movi(RDI, 0x9E3779B97F4A7C15)
+    s.j.r(0, true, 0x0faf, RDI, RSI)
+    s.j.shift(true, 5, RDI, 32)
+}
+
+/// Loads slot `rcx` (0-based) of the table at `rax` into register `a`. Past the end: to `far`.
+priv fn Gen.slot(mut s: Gen, a: u64, far: u32) {
+    let nil = s.j.label(); let done = s.j.label()
+    s.j.rm(true, X_CMP, RCX, RAX, T_LEN)
+    s.j.jcc(CC_AE, far)
+    s.j.shift(true, 4, RCX, 4)
+    s.j.rm(true, X_ADD, RCX, RAX, T_ARR)
+    s.j.ldw(RDX, RCX, 8)
+    s.j.test(false, RDX)
+    s.j.jcc(CC_E, nil)
+    s.j.ld(RCX, RCX, 0)
+    s.j.jmp(done)
+    s.j.bind(nil)
+    s.j.mi(false, X_CMP, RAX, T_META, 0)
+    s.leave(CC_NE)
+    s.j.movi(RCX, 0)
+    s.j.bind(done)
+    s.got(a)
+}
+
+/// `t[rcx + 1] = v` for the table at `rax`, in the array part or right after it.
+priv fn Gen.set_slot(mut s: Gen, v: Src) {
+    let push = s.j.label(); let live = s.j.label(); let nil = s.j.label(); let done = s.j.label()
+    s.tag_of(v)
+    s.j.rm(true, X_CMP, RCX, RAX, T_LEN)
+    s.j.jcc(CC_AE, push)
+    s.j.mov(RSI, RCX)
+    s.j.shift(true, 4, RSI, 4)
+    s.j.rm(true, X_ADD, RSI, RAX, T_ARR)
+    s.j.mi(false, X_CMP, RSI, 8, 0)
+    s.j.jcc(CC_NE, live)
+    s.j.mi(false, X_CMP, RAX, T_META, 0)
+    s.leave(CC_NE)
+    s.j.bind(live)
+    s.j.ri(false, X_ADD, RCX, 1)
+    s.j.test(false, R8)
+    s.j.jcc(CC_E, nil)
+    s.put_val(v, RSI, 0, 8)
+    s.j.rm(false, X_CMP, RCX, RAX, T_N)
+    s.j.jcc(CC_BE, done)
+    s.j.stw(RAX, T_N, RCX)
+    s.j.jmp(done)
+    s.j.bind(nil)
+    s.j.rm(false, X_CMP, RCX, RAX, T_N)
+    s.leave(CC_E)
+    s.put_val(v, RSI, 0, 8)
+    s.j.jmp(done)
+    s.j.bind(push)
+    s.leave(CC_NE)
+    s.j.rm(true, X_CMP, RCX, RAX, T_CAP)
+    s.leave(CC_AE)
+    s.j.mi(false, X_CMP, RAX, T_META, 0)
+    s.leave(CC_NE)
+    s.j.mi(true, X_CMP, RAX, T_NLEN, 0)
+    s.leave(CC_NE)
+    s.j.test(false, R8)
+    s.leave(CC_E)
+    s.j.mov(RSI, RCX)
+    s.j.shift(true, 4, RSI, 4)
+    s.j.rm(true, X_ADD, RSI, RAX, T_ARR)
+    s.j.ri(true, X_ADD, RCX, 1)
+    s.j.st(RAX, T_LEN, RCX)
+    s.j.stw(RAX, T_N, RCX)
+    s.put_val(v, RSI, 0, 8)
+    s.j.bind(done)
+}
+
+// Calls.
+
+/// Where calls from machine code start: missing arguments become nil.
+priv fn Gen.prologue(mut s: Gen, params: u64) {
+    let l = s.body[0]
+    if params == 0 { s.j.jmp(l); return }
+    s.j.ldw(RCX, R14, F_NVAR)
+    let again = s.j.here()
+    s.j.ri(true, X_CMP, RCX, params.to_i64())
+    s.j.jcc(CC_AE, l)
+    s.j.mov(RAX, RCX)
+    s.j.shift(true, 4, RAX, 4)
+    s.j.rr(true, X_ADD, RAX, RBP)
+    s.j.movi(RDX, 0)
+    s.j.st(RAX, -128, RDX)
+    s.j.stw(RAX, -120, RDX)
+    s.j.ri(true, X_ADD, RCX, 1)
+    s.j.jmp(again)
+}
+
+/// For the Lua function in register `a`: r8 = its number, rax = its closure, rdx = its `Hot`, ecx = its
+/// code, rsi = `rbp` for a frame right above it. Leaves if it has no code or the stack no room.
+priv fn Gen.callee(mut s: Gen, a: u64) {
+    s.j.ld(R8, RBP, rb(a))
+    s.j.mov(RAX, R8)
+    s.j.shift(true, 4, RAX, 5)
+    s.j.rm(true, X_ADD, RAX, RBX, VM_CLOS)
+    // A native with upvalues has the top bit set.
+    s.j.ldw(RDX, RAX, 24)
+    s.j.test(false, RDX)
+    s.leave(CC_S)
+    s.j.r(0, true, 0x6b, RDX, RDX); s.j.b(HOT_SIZE.to_u8())
+    s.j.rm(true, X_ADD, RDX, RBX, VM_HOT)
+    s.j.ldw(RCX, RDX, H_ENTRY)
+    s.j.test(false, RCX)
+    s.leave(CC_E)
+    s.j.lea(RSI, RBP, a.to_i64() * 16 + 16)
+    s.j.rm(true, X_CMP, RSI, RBX, VM_STACK_LIMIT)
+    s.leave(CC_A)
+}
+
+/// `return f(...)`: the callee takes over the frame.
+priv fn Gen.tail_call(mut s: Gen, i: u64, a: u64) {
+    let b = i_b(i)
+    if b == 0 || b > 9 { s.stop(); return }
+    if i_k(i) { s.close(0) }
+    s.natives(a, b, 1, true)
+    s.callee(a)
+    s.j.ldw(RDI, R14, 0)
+    s.j.lea(R9, RDI, 1)
+    s.j.stw(R14, F_BASE, R9)
+    s.j.stw(R14, F_CL, R8)
+    s.j.ldw(R9, RDX, H_K)
+    s.j.stw(R14, F_KB, R9)
+    s.j.stwi(R14, F_NVAR, b.to_i64() - 1)
+    s.j.m(0, false, 0xc6, 0, R14, F_FLAGS); s.j.b(FL_TAIL)
+    s.j.m(0, false, 0xc6, 0, R14, F_EXT); s.j.b(0)
+    s.j.shift(true, 4, RDI, 4)
+    s.j.rm(true, X_ADD, RDI, RBX, VM_STK)
+    for k in 0..b { s.put_val(.Reg(a + k), RDI, k.to_i64() * 16, k.to_i64() * 16 + 8) }
+    s.j.lea(RBP, RDI, 144)
+    s.j.ld(R13, RAX, 0)
+    s.j.rm(true, X_ADD, RCX, RBX, 0)
+    s.j.r(0, false, 0xff, 4, RCX)
+}
+
+priv fn Gen.call(mut s: Gen, i: u64, a: u64) {
+    let b = i_b(i)
+    let want = i_c(i).to_i64() - 1
+    s.natives(a, b, want, false)
+    s.callee(a)
+    s.j.lea(RDI, R14, FRAME_SIZE)
+    s.j.rm(true, X_CMP, RDI, RBX, VM_FRAME_LIMIT)
+    s.leave(CC_AE)
+    s.j.ldw(R9, R14, F_BASE)
+    s.j.ri(false, X_ADD, R9, a.to_i64())
+    if b != 0 { s.j.stwi(RDI, F_NVAR, b.to_i64() - 1) } else {
+        s.j.ld(R10, RBX, VM_TOP)
+        s.j.rr(false, X_SUB, R10, R9)
+        s.j.ri(false, X_SUB, R10, 1)
+        // More than the limit above has room for.
+        s.j.ri(false, X_CMP, R10, 255)
+        s.leave(CC_A)
+        s.j.stw(RDI, F_NVAR, R10)
+    }
+    s.j.stwi(R14, F_PC, (s.first + s.pc + 1).to_i64())
+    s.enter(want, C_CALL)
+}
+
+/// The built-in function that register `a` most likely holds for the call at `pc`, or `NONE`.
+priv fn Gen.guess(s: Gen, a: u64) -> u32 {
+    let at = s.pc
+    while at > 0 {
+        at -= 1
+        let i = s.code[at]
+        if i_a(i).to_u64() != a || !sets_a(i_op(i)) { continue }
+        let v = match i_op(i) {
+            OP_GETFIELD | OP_GETTABUP | OP_SELF => return if i_c(i) < s.names.len() { s.names[i_c(i)] } else { NONE },
+            OP_MOVE => s.seen[i_rb(i)],
+            OP_GETUPVAL => if i_b(i) < s.upvals.len() { s.upvals[i_b(i)] } else { VNIL },
+            _ => VNIL,
+        }
+        return if v.tag == NAT { v.bits.to_u32() } else { NONE }
+    }
+    NONE
+}
+
+/// Calls of some built-in functions in place, and then the next instruction or, for a tail call, a return.
+/// `b` is as in OP_CALL. Goes on if there is a Lua function in register `a`; leaves for anything else.
+priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
+    let id = s.guess(a)
+    let fits = match id {
+        N_SQRT | N_FLOOR | N_CEIL | N_ABS => b == 2 && want == 1,
+        N_MAX | N_MIN | N_SETMETATABLE => b == 3 && want == 1,
+        N_BYTE => (b == 2 || b == 3) && want == 1,
+        N_INSERT => b == 3 && want == 0,
+        N_REMOVE => b == 2 && (want == 0 || want == 1),
+        N_SELECT => b != 1 && want == 1 && !tail,
+        N_PCALL => b >= 2 && !tail,
+        _ => false,
+    }
+    if !fits || a + 4 >= 256 { s.need(a, FN); return }
+    let lua = s.j.label()
+    s.guard(a, NAT, lua)
+    s.j.mi(true, X_CMP, RBP, rb(a), id.to_i64())
+    s.leave(CC_NE)
+    match id {
+        N_SQRT => {
+            s.num(0, .Reg(a + 1))
+            s.j.r(0xf2, false, 0x0f51, 0, 0)
+            s.put_float(a)
+        }
+        N_FLOOR | N_CEIL => {
+            let float = s.j.label(); let done = s.j.label()
+            s.guard(a + 1, INT, float)
+            s.j.ld(RAX, RBP, rb(a + 1))
+            s.j.jmp(done)
+            s.j.bind(float)
+            s.need(a + 1, FLT)
+            s.j.m(0x66, false, 0x0f3a0b, 0, RBP, rb(a + 1)); s.j.b(if id == N_FLOOR { 9 } else { 10 })
+            s.j.r(0xf2, true, 0x0f2c, RAX, 0)
+            // What does not fit comes out as the smallest integer.
+            s.j.movi(RCX, 1 << 63)
+            s.j.rr(true, X_CMP, RAX, RCX)
+            s.leave(CC_E)
+            s.j.bind(done)
+            s.j.st(RBP, rb(a), RAX)
+            s.tag(a, INT)
+        }
+        N_ABS => {
+            let float = s.j.label(); let done = s.j.label()
+            s.guard(a + 1, INT, float)
+            s.j.ld(RAX, RBP, rb(a + 1))
+            s.j.mov(RCX, RAX)
+            s.j.shift(true, 7, RCX, 63)
+            s.j.rr(true, X_XOR, RAX, RCX)
+            s.j.rr(true, X_SUB, RAX, RCX)
+            s.j.st(RBP, rb(a), RAX)
+            s.tag(a, INT)
+            s.j.jmp(done)
+            s.j.bind(float)
+            s.need(a + 1, FLT)
+            s.j.ld(RAX, RBP, rb(a + 1))
+            // Clears the sign: btr rax, 63.
+            s.j.r(0, true, 0x0fba, 6, RAX); s.j.b(63)
+            s.j.st(RBP, rb(a), RAX)
+            s.tag(a, FLT)
+            s.j.bind(done)
+        }
+        N_MAX | N_MIN => {
+            let float = s.j.label(); let first = s.j.label(); let done = s.j.label()
+            s.guard(a + 1, INT, float)
+            s.need(a + 2, INT)
+            s.j.ld(RAX, RBP, rb(a + 1))
+            s.j.ld(RCX, RBP, rb(a + 2))
+            s.j.rr(true, X_CMP, RAX, RCX)
+            // cmovl or cmovg
+            s.j.r(0, true, if id == N_MAX { 0x0f4c } else { 0x0f4f }, RAX, RCX)
+            s.j.st(RBP, rb(a), RAX)
+            s.tag(a, INT)
+            s.j.jmp(done)
+            s.j.bind(float)
+            s.need(a + 1, FLT)
+            s.need(a + 2, FLT)
+            s.j.m(0xf2, false, 0x0f10, 0, RBP, rb(a + 1))
+            s.j.m(0xf2, false, 0x0f10, 1, RBP, rb(a + 2))
+            if id == N_MAX { s.j.r(0x66, false, 0x0f2e, 1, 0) } else { s.j.r(0x66, false, 0x0f2e, 0, 1) }
+            s.j.jcc(CC_BE, first)
+            s.j.r(0, false, 0x0f28, 0, 1)
+            s.j.bind(first)
+            s.put_float(a)
+            s.j.bind(done)
+        }
+        N_SETMETATABLE => {
+            // Only when the table has no metatable yet, and the new one is known to have no `__gc`.
+            s.table_of(a + 1)
+            s.j.mi(false, X_CMP, RAX, T_META, 0)
+            s.leave(CC_NE)
+            s.j.mov(RCX, RAX)
+            s.table_of(a + 2)
+            s.j.m(0, false, 0xf6, 0, RAX, T_ABSENT); s.j.b((1u64 << M_GC).to_u8())
+            s.leave(CC_E)
+            s.j.ld(RDX, RBP, rb(a + 2))
+            s.j.stw(RCX, T_META, RDX)
+            s.j.ld(RDX, RBP, rb(a + 1))
+            s.j.st(RBP, rb(a), RDX)
+            s.tag(a, TAB)
+        }
+        N_BYTE => {
+            s.need(a + 1, STR)
+            s.string_of(a + 1)
+            if b == 3 { s.need(a + 2, INT); s.j.ld(RDX, RBP, rb(a + 2)); s.j.ri(true, X_SUB, RDX, 1) } else { s.j.movi(RDX, 0) }
+            s.j.ldw(RAX, RCX, 8)
+            s.j.rr(true, X_CMP, RDX, RAX)
+            s.leave(CC_AE)
+            s.j.rm(true, X_ADD, RDX, RCX, 0)
+            s.j.rm(true, X_ADD, RDX, RBX, VM_BLOB)
+            s.j.m(0, false, 0x0fb6, RAX, RDX, 0)
+            s.j.st(RBP, rb(a), RAX)
+            s.tag(a, INT)
+        }
+        N_INSERT => {
+            let empty = s.j.label()
+            s.table_of(a + 1)
+            s.j.ldw(RCX, RAX, T_N)
+            s.j.rm(true, X_CMP, RCX, RAX, T_LEN)
+            s.leave(CC_NE)
+            s.j.test(true, RCX)
+            s.j.jcc(CC_E, empty)
+            s.j.mov(RDX, RCX)
+            s.j.shift(true, 4, RDX, 4)
+            s.j.rm(true, X_ADD, RDX, RAX, T_ARR)
+            s.j.mi(false, X_CMP, RDX, -8, NIL.to_i64())
+            s.leave(CC_E)
+            s.j.bind(empty)
+            s.set_slot(.Reg(a + 2))
+        }
+        N_REMOVE => {
+            let last = s.j.label()
+            s.table_of(a + 1)
+            s.j.mi(false, X_CMP, RAX, T_META, 0)
+            s.leave(CC_NE)
+            s.j.ldw(RCX, RAX, T_N)
+            s.j.ri(false, X_SUB, RCX, 1)
+            s.leave(CC_B)
+            s.j.mov(RSI, RCX)
+            s.j.shift(true, 4, RSI, 4)
+            s.j.rm(true, X_ADD, RSI, RAX, T_ARR)
+            s.j.ldw(R8, RSI, 8)
+            s.j.test(false, R8)
+            s.leave(CC_E)
+            // Nils below have to be skipped.
+            s.j.test(false, RCX)
+            s.j.jcc(CC_E, last)
+            s.j.mi(false, X_CMP, RSI, -8, NIL.to_i64())
+            s.leave(CC_E)
+            s.j.bind(last)
+            s.j.ld(RDI, RSI, 0)
+            s.j.movi(RDX, 0)
+            s.j.st(RSI, 0, RDX)
+            s.j.stw(RSI, 8, RDX)
+            s.j.stw(RAX, T_N, RCX)
+            if want == 1 { s.j.st(RBP, rb(a), RDI); s.j.stw(RBP, rt(a), R8) }
+        }
+        N_SELECT => {
+            let number = s.j.label(); let done = s.j.label()
+            if b != 0 { s.j.movi(RCX, b - 1) } else {
+                s.j.ld(RCX, RBX, VM_TOP)
+                s.j.rm(false, X_SUB, RCX, R14, F_BASE)
+                s.j.ri(false, X_SUB, RCX, a.to_i64() + 1)
+            }
+            // rcx = how many values there are to select from.
+            s.j.ri(false, X_SUB, RCX, 1)
+            s.guard(a + 1, STR, number)
+            s.j.mi(true, X_CMP, RBP, rb(a + 1), if s.count == NONE.to_u64() { -1 } else { s.count.to_i64() })
+            s.leave(CC_NE)
+            s.j.st(RBP, rb(a), RCX)
+            s.tag(a, INT)
+            s.j.jmp(done)
+            s.j.bind(number)
+            s.need(a + 1, INT)
+            s.j.ld(RAX, RBP, rb(a + 1))
+            s.j.lea(RDX, RAX, -1)
+            s.j.rr(true, X_CMP, RDX, RCX)
+            s.leave(CC_AE)
+            s.j.shift(true, 4, RAX, 4)
+            s.j.rr(true, X_ADD, RAX, RBP)
+            s.j.ld(RCX, RAX, rb(a + 1))
+            s.j.ldw(RDX, RAX, rt(a + 1))
+            s.got(a)
+            s.j.bind(done)
+        }
+        _ => {
+            // `pcall` gets a frame of its own, and the function one above it.
+            s.need(a + 1, FN)
+            s.callee(a + 1)
+            s.j.lea(RDI, R14, 2 * FRAME_SIZE)
+            s.j.rm(true, X_CMP, RDI, RBX, VM_FRAME_LIMIT)
+            s.leave(CC_AE)
+            s.j.stwi(R14, F_PC, (s.first + s.pc + 1).to_i64())
+            s.j.ldw(R10, R14, F_BASE)
+            s.j.ri(false, X_ADD, R10, a.to_i64())
+            s.j.movi(R9, 0)
+            let p = -FRAME_SIZE
+            for f in [F_PC, F_CL, F_KB, F_NVAR, F_CDST, F_SAVED, F_NRET] { s.j.stw(RDI, p + f, R9) }
+            s.j.stw(RDI, p, R10)
+            s.j.ri(false, X_ADD, R10, 1)
+            s.j.stw(RDI, p + F_BASE, R10)
+            s.j.stwi(RDI, p + F_WANT, want)
+            s.j.stwi(RDI, p + F_KIND, K_PCALL.to_i64() | C_CALL.to_i64() << 8)
+            s.j.stwi(RDI, F_NVAR, b.to_i64() - 2)
+            s.j.mov(R9, R10)
+            s.enter(-1, C_PCALL)
+            s.j.bind(lua)
+            s.need(a, FN)
+            return
+        }
+    }
+    if tail {
+        // The call is done: whoever has to leave from here on does so at the OP_RETURN after it.
+        s.j.ldw(RAX, R14, F_BASE)
+        s.j.ri(false, X_ADD, RAX, a.to_i64() + 1)
+        s.j.st(RBX, VM_TOP, RAX)
+        s.pc += 1
+        s.ret(a, 1)
+        s.pc -= 1
+    } else { let next = s.body[s.pc + 1]; s.j.jmp(next) }
+    s.j.bind(lua)
+    s.need(a, FN)
+}
+
+/// `rcx` = the entry of the string in register `r`.
+priv fn Gen.string_of(mut s: Gen, r: u64) {
+    s.j.ld(RAX, RBP, rb(r))
+    s.j.mx(0, true, 0x8d, RAX, RAX, RAX, 1)
+    s.j.ld(RCX, RBX, VM_ENTS)
+    s.j.mx(0, true, 0x8d, RCX, RCX, RAX, 3)
+}
+
+/// Fills in the frame at `rdi` for a function in stack slot r9d that `callee` found, and jumps there.
+priv fn Gen.enter(mut s: Gen, want: i64, cont: u8) {
+    s.j.stw(RDI, 0, R9)
+    s.j.ri(false, X_ADD, R9, 1)
+    s.j.stw(RDI, F_BASE, R9)
+    s.j.stw(RDI, F_CL, R8)
+    s.j.ldw(R9, RDX, H_K)
+    s.j.stw(RDI, F_KB, R9)
+    s.j.stwi(RDI, F_WANT, want)
+    s.j.movi(R9, 0)
+    s.j.stw(RDI, F_CDST, R9)
+    s.j.stw(RDI, F_SAVED, R9)
+    s.j.stw(RDI, F_NRET, R9)
+    // No flags, no extra arguments.
+    s.j.stwi(RDI, F_KIND, K_LUA.to_i64() | cont.to_i64() << 8)
+    s.j.mov(R14, RDI)
+    s.j.mov(RBP, RSI)
+    s.j.ld(R13, RAX, 0)
+    s.j.rm(true, X_ADD, RCX, RBX, 0)
+    s.j.r(0, false, 0xff, 4, RCX)
+}
+
+/// A vararg function's parameters move above all its arguments, if there are extra ones.
+priv fn Gen.vararg_prep(mut s: Gen) {
+    let np = s.params
+    if s.flags & F_VATAB != 0 || np > 16 { s.stop(); return }
+    let more = s.j.label(); let done = s.j.label()
+    s.j.ldw(RDX, R14, F_NVAR)
+    s.j.movw(RCX, RDX)
+    s.j.ri(false, X_SUB, RCX, np.to_i64())
+    s.j.jcc(CC_A, more)
+    s.j.stwi(R14, F_NVAR, 0)
+    s.j.jmp(done)
+    s.j.bind(more)
+    s.j.mov(RSI, RDX)
+    s.j.shift(true, 4, RSI, 4)
+    s.j.rr(true, X_ADD, RSI, RBP)
+    s.j.rm(true, X_CMP, RSI, RBX, VM_STACK_LIMIT)
+    s.leave(CC_A)
+    s.j.m(0, false, 0x01, RDX, R14, F_BASE)
+    s.j.stw(R14, F_NVAR, RCX)
+    s.j.movi(RCX, 0)
+    for r in 0..np {
+        s.j.ld(RAX, RBP, rb(r)); s.j.st(RSI, rb(r), RAX)
+        s.j.ldw(RAX, RBP, rt(r)); s.j.stw(RSI, rt(r), RAX)
+        s.j.st(RBP, rb(r), RCX)
+        s.j.stw(RBP, rt(r), RCX)
+    }
+    s.j.mov(RBP, RSI)
+    s.j.bind(done)
+    s.put_bits(RBP, rb(np), 0)
+    s.j.stwi(RBP, rt(np), NIL.to_i64())
+}
+
+/// The extra arguments, which lie right below the frame.
+priv fn Gen.varargs(mut s: Gen, i: u64, a: u64) {
+    if i_k(i) || i_c(i) > 9 { s.stop(); return }
+    s.j.ldw(RCX, R14, F_NVAR)
+    s.j.mov(RSI, RCX)
+    s.j.shift(true, 4, RSI, 4)
+    s.j.r(0, true, 0xf7, 3, RSI)
+    s.j.rr(true, X_ADD, RSI, RBP)
+    if i_c(i) != 0 {
+        for k in 0..i_c(i) - 1 {
+            let nil = s.j.label()
+            s.j.movi(RAX, 0)
+            s.j.movi(RDX, 0)
+            s.j.ri(false, X_CMP, RCX, k.to_i64())
+            s.j.jcc(CC_BE, nil)
+            s.j.ld(RAX, RSI, rb(k))
+            s.j.ldw(RDX, RSI, rt(k))
+            s.j.bind(nil)
+            s.j.st(RBP, rb(a + k), RAX)
+            s.j.stw(RBP, rt(a + k), RDX)
+        }
+        return
+    }
+    let done = s.j.label()
+    s.j.mov(RDI, RCX)
+    s.j.shift(true, 4, RDI, 4)
+    s.j.rr(true, X_ADD, RDI, RBP)
+    s.j.ri(true, X_ADD, RDI, a.to_i64() * 16)
+    s.j.rm(true, X_CMP, RDI, RBX, VM_STACK_LIMIT)
+    s.leave(CC_A)
+    s.j.ldw(RAX, R14, F_BASE)
+    s.j.ri(false, X_ADD, RAX, a.to_i64())
+    s.j.rr(false, X_ADD, RAX, RCX)
+    s.j.st(RBX, VM_TOP, RAX)
+    s.j.lea(RDI, RBP, a.to_i64() * 16)
+    let again = s.j.here()
+    s.j.ri(false, X_SUB, RCX, 1)
+    s.j.jcc(CC_B, done)
+    s.j.ld(RAX, RSI, -128)
+    s.j.st(RDI, -128, RAX)
+    s.j.ldw(RAX, RSI, -120)
+    s.j.stw(RDI, -120, RAX)
+    s.j.ri(true, X_ADD, RSI, 16)
+    s.j.ri(true, X_ADD, RDI, 16)
+    s.j.jmp(again)
+    s.j.bind(done)
+}
+
+/// Closes upvalues from register `from` up. Leaves if a variable has to be closed as well.
+priv fn Gen.close(mut s: Gen, from: u64) {
+    s.j.mi(true, X_CMP, RBX, VM_TBC + 8, 0)
+    s.leave(CC_NE)
+    s.j.ldw(RSI, R14, F_BASE)
+    if from > 0 { s.j.ri(false, X_ADD, RSI, from.to_i64()) }
+    s.j.far(0xe8, s.g.close)
+}
+
+/// A dead closure's slot, if its list has room.
+priv fn Gen.closure(mut s: Gen, a: u64, which: u64) {
+    if which >= s.kids.len() { s.bad = true; return }
+    let n = s.kids[which].ups.len()
+    if n > 16 { s.stop(); return }
+    s.j.ld(RAX, RBX, VM_FRESH)
+    s.j.rm(true, X_CMP, RAX, RBX, VM_LIMIT)
+    s.leave(CC_A)
+    s.j.ld(RCX, RBX, VM_FREE_CLOS + 8)
+    s.j.ri(true, X_SUB, RCX, 1)
+    s.leave(CC_B)
+    s.j.ld(RDX, RBX, VM_FREE_CLOS)
+    s.j.mx(0, false, 0x8b, R11, RDX, RCX, 2)
+    s.j.mov(RDI, R11)
+    s.j.shift(true, 4, RDI, 5)
+    s.j.rm(true, X_ADD, RDI, RBX, VM_CLOS)
+    s.j.mi(true, X_CMP, RDI, 16, n.to_i64())
+    s.leave(CC_B)
+    // Leaving half-way is fine: the interpreter finds the upvalues that are already open.
+    for k in 0..n {
+        let d = s.kids[which].ups[k]
+        if d.in_stack {
+            s.j.ldw(RSI, R14, F_BASE)
+            s.j.ri(false, X_ADD, RSI, d.idx.to_i64())
+            s.j.far(0xe8, s.g.capture)
+            s.j.ri(true, X_CMP, RAX, -1)
+            s.leave(CC_E)
+        } else {
+            if d.idx.to_u64() >= s.nups { s.bad = true; return }
+            s.j.ldw(RAX, R13, d.idx.to_i64() * 4)
+        }
+        s.j.ld(RCX, RDI, 0)
+        s.j.stw(RCX, k.to_i64() * 4, RAX)
+    }
+    s.j.mi(true, X_SUB, RBX, VM_FREE_CLOS + 8, 1)
+    s.j.mi(true, X_ADD, RBX, VM_FRESH, 64)
+    s.j.mi(true, X_ADD, RDI, 8, n.to_i64())
+    s.j.stwi(RDI, 24, s.kids[which].id.to_i64())
+    // Not marked, live.
+    s.j.stwi(RDI, 28, 0x100)
+    s.j.st(RBP, rb(a), R11)
+    s.tag(a, FN)
+}
+
+/// `n` values without a nil go to the end of a new table's array part, where there is room for them.
+priv fn Gen.set_list(mut s: Gen, a: u64, n: u64, after: u64) {
+    if n == 0 || n > 16 || a + n >= 256 || after > 1 << 20 { s.stop(); return }
+    s.table_of(a)
+    s.j.mi(true, X_CMP, RAX, T_LEN, after.to_i64())
+    s.leave(CC_NE)
+    s.j.mi(true, X_CMP, RAX, T_CAP, (after + n).to_i64())
+    s.leave(CC_B)
+    s.j.mi(true, X_CMP, RAX, T_NLEN, 0)
+    s.leave(CC_NE)
+    for k in 1..n + 1 {
+        if s.fact(a + k) == NIL { s.stop(); return }
+        if s.fact(a + k) == ANY.to_u32() { s.j.mi(false, X_CMP, RBP, rt(a + k), NIL.to_i64()); s.leave(CC_E) }
+    }
+    s.j.ld(RCX, RAX, T_ARR)
+    for k in 0..n { let at = (after + k).to_i64() * 16; s.put_val(.Reg(a + 1 + k), RCX, at, at + 8) }
+    s.j.mi(true, X_ADD, RAX, T_LEN, n.to_i64())
+    s.j.stwi(RAX, T_N, (after + n).to_i64())
+}
+
+/// `next` and the iterator of `ipairs` in place.
+priv fn Gen.iterate(mut s: Gen, i: u64, a: u64) {
+    let want = i_c(i)
+    if want == 0 || want > 8 || a + 3 + want >= 256 { s.stop(); return }
+    let pairs = s.j.label(); let store = s.j.label(); let end = s.j.label()
+    let next = s.body[s.pc + 1]
+    s.need(a, NAT)
+    s.table_of(a + 1)
+    s.j.ld(RSI, RBP, rb(a + 3))
+    s.j.mi(true, X_CMP, RBP, rb(a), N_NEXT.to_i64())
+    s.j.jcc(CC_E, pairs)
+    s.j.mi(true, X_CMP, RBP, rb(a), N_IPAIRS.to_i64())
+    s.leave(CC_NE)
+    s.need(a + 3, INT)
+    s.j.rm(true, X_CMP, RSI, RAX, T_LEN)
+    s.leave(CC_AE)
+    s.j.mov(RDX, RSI)
+    s.j.shift(true, 4, RDX, 4)
+    s.j.rm(true, X_ADD, RDX, RAX, T_ARR)
+    s.j.ldw(R8, RDX, 8)
+    s.j.test(false, R8)
+    s.leave(CC_E)
+    s.j.ld(RCX, RDX, 0)
+    s.j.ri(true, X_ADD, RSI, 1)
+    s.j.movi(R9, INT.to_u64())
+    s.j.jmp(store)
+    s.j.bind(pairs)
+    s.j.ldw(R9, RBP, rt(a + 3))
+    s.j.far(0xe8, s.g.next)
+    s.j.test(false, R9)
+    s.j.jcc(CC_E, end)
+    s.leave(CC_S)
+    s.j.bind(store)
+    s.j.st(RBP, rb(a + 3), RSI)
+    s.j.stw(RBP, rt(a + 3), R9)
+    s.j.st(RBP, rb(a + 4), RCX)
+    s.j.stw(RBP, rt(a + 4), R8)
+    for r in a + 5..a + 3 + want { s.put_bits(RBP, rb(r), 0); s.tag(r, NIL) }
+    s.j.jmp(next)
+    s.j.bind(end)
+    s.put_bits(RBP, rb(a + 3), 0)
+    s.tag(a + 3, NIL)
+}
+
+/// A dead table's slot whose buffers fit. Anything else needs memory, or a collection.
+priv fn Gen.new_table(mut s: Gen, i: u64, a: u64) {
+    let nh: u64 = if i_b(i) == 0 { 0 } else { 1 << (i_b(i) - 1) }
+    let na = i_c(i)
+    if nh > 4 || na > 16 { s.stop(); return }
+    s.j.ld(RAX, RBX, VM_FRESH)
+    s.j.rm(true, X_CMP, RAX, RBX, VM_LIMIT)
+    s.leave(CC_A)
+    s.j.ld(RCX, RBX, VM_FREE_TABS + 8)
+    s.j.ri(true, X_SUB, RCX, 1)
+    s.leave(CC_B)
+    s.j.ld(RDX, RBX, VM_FREE_TABS)
+    s.j.mx(0, false, 0x8b, RSI, RDX, RCX, 2)
+    s.j.mov(RAX, RSI)
+    s.j.table(RAX)
+    s.j.mi(true, X_CMP, RAX, T_NLEN, nh.to_i64())
+    s.leave(CC_NE)
+    if na > 0 { s.j.mi(true, X_CMP, RAX, T_CAP, na.to_i64()); s.leave(CC_B) }
+    s.j.st(RBX, VM_FREE_TABS + 8, RCX)
+    s.j.mi(true, X_ADD, RBX, VM_FRESH, (TAB_COST + nh * NODE_COST).to_i64())
+    s.j.m(0, false, 0xc6, 0, RAX, T_LIVE); s.j.b(1)
+    s.j.st(RBP, rb(a), RSI)
+    s.tag(a, TAB)
+}
+
+/// Returns `n` values from register `a` up, to a plain Lua frame or to the Blood code that made the call.
+priv fn Gen.ret(mut s: Gen, a: u64, n: u64) {
+    let ready = s.j.label(); let open = s.j.label(); let again = s.j.label()
+    let plain = s.j.label()
+    s.j.m(0, false, 0x80, X_CMP, R14, F_CONT); s.j.b(C_FRESH)
+    s.j.jcc(CC_BE, plain)
+    s.j.lea(RSI, RBP, rb(a))
+    s.j.movi(RCX, n)
+    s.j.movi(RAX, s.first + s.pc)
+    s.j.far(0xe9, s.g.special)
+    s.j.bind(plain)
+    s.j.ldw(RDI, R14, 0)
+    s.j.shift(true, 4, RDI, 4)
+    s.j.rm(true, X_ADD, RDI, RBX, VM_STK)
+    for k in 0..n { s.put_val(.Reg(a + k), RDI, k.to_i64() * 16, k.to_i64() * 16 + 8) }
+    s.j.ldw(RSI, R14, F_WANT)
+    s.j.ri(false, X_CMP, RSI, n.to_i64())
+    s.j.jcc(CC_E, ready)
+    s.j.test(false, RSI)
+    s.j.jcc(CC_S, open)
+    s.j.movi(RDX, 0)
+    s.j.movi(RCX, n)
+    s.j.bind(again)
+    s.j.rr(false, X_CMP, RCX, RSI)
+    s.j.jcc(CC_AE, ready)
+    s.j.mov(RAX, RCX)
+    s.j.shift(true, 4, RAX, 4)
+    s.j.rr(true, X_ADD, RAX, RDI)
+    s.j.st(RAX, 0, RDX)
+    s.j.stw(RAX, 8, RDX)
+    s.j.ri(false, X_ADD, RCX, 1)
+    s.j.jmp(again)
+    s.j.bind(open)
+    s.j.ldw(RAX, R14, 0)
+    s.j.ri(false, X_ADD, RAX, n.to_i64())
+    s.j.st(RBX, VM_TOP, RAX)
+    s.j.bind(ready)
+    let lua = s.j.label()
+    s.j.m(0, false, 0x80, X_CMP, R14, F_CONT); s.j.b(C_CALL)
+    s.j.lea(R14, R14, -FRAME_SIZE)
+    s.j.jcc(CC_E, lua)
+    s.j.mi(true, X_ADD, RBX, VM_DONE, 1)
+    s.j.far(0xe9, s.g.done)
+    s.j.bind(lua)
+    s.j.load_frame()
+    s.j.ldw(RAX, R14, F_PC)
+    s.j.ld(RCX, RBX, VM_JAT)
+    s.j.mx(0, false, 0x8b, RCX, RCX, RAX, 2)
+    let back = s.j.label()
+    s.j.test(false, RCX)
+    s.j.jcc(CC_NE, back)
+    s.j.far(0xe9, s.g.exit)
+    s.j.bind(back)
+    s.j.rm(true, X_ADD, RCX, RBX, 0)
+    s.j.r(0, false, 0xff, 4, RCX)
+}
+
+/// The code of one instruction.
+@overflow(wrap)
+priv fn Gen.one(mut s: Gen, i: u64) {
+    let a: u64 = i_a(i).to_u64()
+    let b = i_rb(i).to_u64()
+    let c = i_rc(i).to_u64()
+    let op = i_op(i)
+    // Constant operands, if they are where the operand says.
+    let kc = if i_c(i) < s.ks.len() { s.ks[i_c(i)] } else { VNIL }
+    let kb = if i_b(i) < s.ks.len() { s.ks[i_b(i)] } else { VNIL }
+    let v: Src = if i_k(i) { .K(kc) } else { .Reg(c) }
+    if a + 4 >= 256 { s.stop(); return }
+    match op {
+        OP_MOVE => {
+            s.j.ld(RAX, RBP, rb(b))
+            let t = s.fact(b)
+            if t < 128 { s.tag(a, t) } else { s.j.ldw(RCX, RBP, rt(b)); s.j.stw(RBP, rt(a), RCX) }
+            s.j.st(RBP, rb(a), RAX)
+        }
+        OP_LOADI => { s.put_bits(RBP, rb(a), i_sbx(i).to_u64()); s.tag(a, INT) }
+        OP_LOADF => { s.put_bits(RBP, rb(a), i_sbx(i).to_f64().to_bits()); s.tag(a, FLT) }
+        OP_LOADK => { let k = s.ks[i_bx(i)]; s.put_bits(RBP, rb(a), k.bits); s.tag(a, k.tag) }
+        OP_LOADFALSE => { s.put_bits(RBP, rb(a), 0); s.tag(a, FALSE) }
+        OP_LFALSESKIP => { s.put_bits(RBP, rb(a), 0); s.tag(a, FALSE); s.goto(s.pc + 2) }
+        OP_LOADTRUE => { s.put_bits(RBP, rb(a), 0); s.tag(a, TRUE) }
+        OP_LOADNIL => {
+            if a + b >= 256 { s.stop(); return }
+            for r in a..a + b + 1 { s.put_bits(RBP, rb(r), 0); s.tag(r, NIL) }
+        }
+        OP_GETUPVAL => {
+            s.upval_at(i_b(i))
+            s.j.ld(RCX, RAX, 0)
+            s.j.ldw(RDX, RAX, 8)
+            s.got(a)
+        }
+        OP_SETUPVAL => { s.upval_at(i_b(i)); s.put_val(.Reg(a), RAX, 0, 8) }
+        OP_GETTABUP => { let k = s.key(i_c(i)); s.table_up(i_b(i)); s.field(k); s.got(a) }
+        OP_GETFIELD => { let k = s.key(i_c(i)); s.table_of(b); s.field(k); s.got(a) }
+        OP_SETTABUP => { let k = s.key(i_b(i)); s.table_up(a); s.set_field(k, v) }
+        OP_SETFIELD => { let k = s.key(i_b(i)); s.table_of(a); s.set_field(k, v) }
+        OP_SELF => {
+            let k = s.key(i_c(i))
+            let text = s.j.label(); let done = s.j.label()
+            s.guard(b, TAB, text)
+            s.table_of(b)
+            s.field(k)
+            s.j.ld(RAX, RBP, rb(b))
+            s.j.st(RBP, rb(a + 1), RAX)
+            s.tag(a + 1, TAB)
+            s.j.jmp(done)
+            s.j.bind(text)
+            s.need(b, STR)
+            s.j.ldw(RAX, RBX, VM_BASEMETA + STR.to_i64() * 4)
+            s.j.movi(RSI, k.to_u64())
+            s.j.movi(RDI, hash32(k.to_u64()).to_u64())
+            s.j.movi(R9, STR.to_u64())
+            s.j.far(0xe8, s.g.chain_from)
+            // Nothing there is an error.
+            s.j.lea(RAX, RDX, -1)
+            s.j.ri(false, X_CMP, RAX, -2)
+            s.leave(CC_AE)
+            s.j.ld(RAX, RBP, rb(b))
+            s.j.st(RBP, rb(a + 1), RAX)
+            s.tag(a + 1, STR)
+            s.j.bind(done)
+            s.got(a)
+        }
+        OP_GETI => {
+            let l = s.j.label()
+            s.table_of(b)
+            s.j.movi(RCX, i_c(i) - 1)
+            s.slot(a, l)
+            let next = s.body[s.pc + 1]
+            s.j.jmp(next)
+            s.j.bind(l)
+            s.j.mi(false, X_CMP, RAX, T_META, 0)
+            s.leave(CC_NE)
+            s.j.movi(RSI, i_c(i))
+            s.j.movi(RDI, hash32(i_c(i)).to_u64())
+            s.j.movi(R9, INT.to_u64())
+            s.j.far(0xe8, s.g.chain)
+            s.got(a)
+        }
+        OP_GETTABLE => {
+            let other = s.j.label(); let far = s.j.label()
+            let next = s.body[s.pc + 1]
+            s.table_of(b)
+            if s.may(c, INT) {
+                s.guard(c, INT, other)
+                s.j.ld(RCX, RBP, rb(c))
+                s.j.ri(true, X_SUB, RCX, 1)
+                s.slot(a, far)
+                s.j.jmp(next)
+                s.j.bind(far)
+                s.j.mi(false, X_CMP, RAX, T_META, 0)
+                s.leave(CC_NE)
+            }
+            s.j.bind(other)
+            s.any_key(c)
+            s.j.far(0xe8, s.g.chain)
+            s.j.ri(false, X_CMP, RDX, -1)
+            s.leave(CC_E)
+            s.got(a)
+        }
+        OP_SETI => { s.table_of(a); s.j.movi(RCX, i_b(i) - 1); s.set_slot(v) }
+        OP_SETTABLE => {
+            let other = s.j.label()
+            s.table_of(a)
+            if s.may(b, INT) {
+                s.guard(b, INT, other)
+                s.j.ld(RCX, RBP, rb(b))
+                s.j.ri(true, X_SUB, RCX, 1)
+                s.set_slot(v)
+                let next = s.body[s.pc + 1]
+                s.j.jmp(next)
+            }
+            s.j.bind(other)
+            s.any_key(b)
+            s.j.ri(false, X_CMP, R9, INT.to_i64())
+            s.leave(CC_E)
+            s.tag_of(v)
+            s.j.far(0xe8, s.g.place)
+            s.j.test(true, RCX)
+            s.leave(CC_E)
+            s.put_val(v, RCX, N_VB, N_VT)
+        }
+        OP_ADDI => s.arith(ADD, a, b, .K(Value.int(i_sc(i)))),
+        OP_ADDK | OP_SUBK | OP_MULK => s.arith(op - OP_ADDK + ADD, a, b, .K(kc)),
+        OP_ADD | OP_SUB | OP_MUL => s.arith(op - OP_ADD + ADD, a, b, .Reg(c)),
+        OP_DIVK => s.divide(a, b, .K(kc)),
+        OP_DIV => s.divide(a, b, .Reg(c)),
+        OP_MODK => s.int_div(MOD, a, b, .K(kc)),
+        OP_IDIVK => s.int_div(IDIV, a, b, .K(kc)),
+        OP_MOD => s.int_div(MOD, a, b, .Reg(c)),
+        OP_IDIV => s.int_div(IDIV, a, b, .Reg(c)),
+        OP_POWK => {
+            if !kc.is_num() || to_float(kc) != 2.0 { s.stop(); return }
+            s.num(0, .Reg(b))
+            s.j.r(0xf2, false, 0x0f59, 0, 0)
+            s.put_float(a)
+        }
+        OP_BANDK | OP_BORK | OP_BXORK => {
+            if kc.tag != INT { s.stop(); return }
+            s.need(b, INT)
+            s.j.ld(RAX, RBP, rb(b))
+            s.int_op(op - OP_BANDK + BAND, .K(kc))
+            s.j.st(RBP, rb(a), RAX)
+            s.tag(a, INT)
+        }
+        OP_BAND | OP_BOR | OP_BXOR => {
+            s.need(b, INT)
+            s.need(c, INT)
+            s.j.ld(RAX, RBP, rb(b))
+            s.int_op(op - OP_BAND + BAND, .Reg(c))
+            s.j.st(RBP, rb(a), RAX)
+            s.tag(a, INT)
+        }
+        OP_SHRI => {
+            let n = i_sc(i)
+            s.need(b, INT)
+            s.j.ld(RAX, RBP, rb(b))
+            if n >= 64 || n <= -64 { s.j.movi(RAX, 0) }
+            else if n > 0 { s.j.shift(true, 5, RAX, n.to_u8()) }
+            else if n < 0 { s.j.shift(true, 4, RAX, (0 - n).to_u8()) }
+            s.j.st(RBP, rb(a), RAX)
+            s.tag(a, INT)
+        }
+        OP_SHLI | OP_SHL | OP_SHR => {
+            // By 0 to 63; the rest is for the interpreter.
+            let by = if op == OP_SHLI { b } else { c }
+            s.need(by, INT)
+            if op != OP_SHLI { s.need(b, INT) }
+            s.j.ld(RCX, RBP, rb(by))
+            s.j.ri(true, X_CMP, RCX, 63)
+            s.leave(CC_A)
+            if op == OP_SHLI { s.j.movi(RAX, i_sc(i).to_u64()) } else { s.j.ld(RAX, RBP, rb(b)) }
+            s.j.r(0, true, 0xd3, if op == OP_SHR { 5 } else { 4 }, RAX)
+            s.j.st(RBP, rb(a), RAX)
+            s.tag(a, INT)
+        }
+        OP_UNM => {
+            let float = s.j.label()
+            let next = s.body[s.pc + 1]
+            if s.may(b, INT) {
+                s.guard(b, INT, float)
+                s.j.ld(RAX, RBP, rb(b))
+                s.j.r(0, true, 0xf7, 3, RAX)
+                s.j.st(RBP, rb(a), RAX)
+                s.tag(a, INT)
+                s.j.jmp(next)
+            }
+            s.j.bind(float)
+            s.need(b, FLT)
+            s.j.movi(RAX, 1 << 63)
+            s.j.rm(true, X_XOR, RAX, RBP, rb(b))
+            s.j.st(RBP, rb(a), RAX)
+            s.tag(a, FLT)
+        }
+        OP_BNOT => {
+            s.need(b, INT)
+            s.j.ld(RAX, RBP, rb(b))
+            s.j.r(0, true, 0xf7, 2, RAX)
+            s.j.st(RBP, rb(a), RAX)
+            s.tag(a, INT)
+        }
+        OP_NOT => {
+            // TRUE for a tag up to FALSE.
+            s.j.movi(RAX, 0)
+            s.j.mi(false, X_CMP, RBP, rt(b), TRUE.to_i64())
+            s.j.r(0, false, 0x0f92, 0, RAX)
+            s.j.ri(false, X_ADD, RAX, FALSE.to_i64())
+            s.j.stw(RBP, rt(a), RAX)
+            s.put_bits(RBP, rb(a), 0)
+        }
+        OP_LEN => {
+            let other = s.j.label(); let done = s.j.label()
+            s.guard(b, TAB, other)
+            s.j.ld(RAX, RBP, rb(b))
+            s.j.table(RAX)
+            s.j.mi(false, X_CMP, RAX, T_META, 0)
+            s.leave(CC_NE)
+            s.j.ldw(RCX, RAX, T_N)
+            s.j.test(false, RCX)
+            s.j.jcc(CC_E, done)
+            s.j.mov(RDX, RCX)
+            s.j.shift(true, 4, RDX, 4)
+            s.j.rm(true, X_ADD, RDX, RAX, T_ARR)
+            s.j.mi(false, X_CMP, RDX, -8, 0)
+            s.leave(CC_E)
+            s.j.jmp(done)
+            s.j.bind(other)
+            s.need(b, STR)
+            s.string_of(b)
+            s.j.ldw(RCX, RCX, 8)
+            s.j.bind(done)
+            s.j.st(RBP, rb(a), RCX)
+            s.tag(a, INT)
+        }
+        OP_JMP => s.goto((s.pc.to_i64() + 1 + i_sbx(i)).to_u64()),
+        OP_EQ => s.equal(i, a, b),
+        OP_EQK => s.equal_k(i, a, kb),
+        OP_EQI => {
+            let (yes, no) = s.exits(i)
+            let l = s.j.label()
+            s.guard(a, INT, l)
+            s.j.mi(true, X_CMP, RBP, rb(a), i_sb(i))
+            s.j.jcc(CC_E, yes)
+            s.j.jmp(no)
+            s.j.bind(l)
+            s.guard(a, FLT, no)
+            s.num(0, .K(Value.int(i_sb(i))))
+            s.j.m(0x66, false, 0x0f2e, 0, RBP, rb(a))
+            s.float_eq(yes, no)
+        }
+        OP_LT => s.cmp_regs(i, a, b, CC_L, CC_A),
+        OP_LE => s.cmp_regs(i, a, b, CC_LE, CC_AE),
+        OP_LTI => s.cmp_imm(i, a, CC_L, CC_A, true),
+        OP_LEI => s.cmp_imm(i, a, CC_LE, CC_AE, true),
+        OP_GTI => s.cmp_imm(i, a, CC_G, CC_A, false),
+        OP_GEI => s.cmp_imm(i, a, CC_GE, CC_AE, false),
+        OP_TEST => { s.j.mi(false, X_CMP, RBP, rt(a), FALSE.to_i64()); s.branch(i, CC_A) }
+        OP_TESTSET => {
+            let no = s.body[s.pc + 2]
+            s.j.ldw(RDX, RBP, rt(b))
+            s.j.ri(false, X_CMP, RDX, FALSE.to_i64())
+            s.j.jcc(if i_k(i) { CC_BE } else { CC_A }, no)
+            s.j.ld(RCX, RBP, rb(b))
+            s.got(a)
+            let l = s.body[s.target()]
+            s.j.jmp(l)
+        }
+        OP_CALL => s.call(i, a),
+        OP_TAILCALL => s.tail_call(i, a),
+        OP_NEWTABLE => s.new_table(i, a),
+        OP_RETURN0 => s.ret(a, 0),
+        OP_RETURN1 => s.ret(a, 1),
+        OP_RETURN => { let n = i_b(i); if n == 0 || n > 9 || a + n >= 256 { s.stop(); return }; if i_k(i) { s.close(0) }; s.ret(a, n - 1) }
+        OP_CLOSE => { s.close(a); s.j.m(0, false, 0x80, X_AND, R14, F_FLAGS); s.j.b(~FL_REDO) }
+        OP_CLOSURE => s.closure(a, i_bx(i)),
+        OP_SETLIST => s.set_list(a, i_b(i), i_c32(i)),
+        OP_TFORCALL => s.iterate(i, a),
+        OP_VARARG => s.varargs(i, a),
+        OP_VARARGPREP => s.vararg_prep(),
+        OP_FORPREP => {
+            for r in a..a + 3 { s.need(r, INT) }
+            let down = s.j.label(); let set = s.j.label()
+            let over = s.body[(s.pc.to_i64() + 2 + i_sbx(i)).to_u64()]
+            s.j.ld(RAX, RBP, rb(a + 1))
+            s.j.ld(RCX, RBP, rb(a))
+            s.j.ld(RSI, RBP, rb(a + 2))
+            s.j.test(true, RSI)
+            s.leave(CC_E)
+            s.j.jcc(CC_S, down)
+            s.j.rr(true, X_CMP, RCX, RAX)
+            s.j.jcc(CC_G, over)
+            s.j.rr(true, X_SUB, RAX, RCX)
+            s.j.ri(true, X_CMP, RSI, 1)
+            s.j.jcc(CC_E, set)
+            s.j.movi(RDX, 0)
+            s.j.r(0, true, 0xf7, 6, RSI)
+            s.j.jmp(set)
+            s.j.bind(down)
+            s.j.rr(true, X_CMP, RCX, RAX)
+            s.j.jcc(CC_L, over)
+            s.j.mov(RDX, RCX)
+            s.j.rr(true, X_SUB, RDX, RAX)
+            s.j.mov(RAX, RDX)
+            s.j.ri(true, X_CMP, RSI, -1)
+            s.j.jcc(CC_E, set)
+            s.j.mov(R8, RSI)
+            s.j.r(0, true, 0xf7, 3, R8)
+            s.j.movi(RDX, 0)
+            s.j.r(0, true, 0xf7, 6, R8)
+            s.j.bind(set)
+            s.j.st(RBP, rb(a), RAX)
+            s.j.st(RBP, rb(a + 1), RSI)
+            s.j.st(RBP, rb(a + 2), RCX)
+        }
+        OP_FORLOOP => {
+            let float = s.j.label()
+            let next = s.body[s.pc + 1]
+            let back = s.body[(s.pc.to_i64() + 1 + i_sbx(i)).to_u64()]
+            if s.may(a + 1, INT) {
+                s.guard(a + 1, INT, float)
+                s.j.mi(true, X_SUB, RBP, rb(a), 1)
+                s.j.jcc(CC_B, next)
+                s.j.ld(RAX, RBP, rb(a + 1))
+                s.j.m(0, true, 0x01, RAX, RBP, rb(a + 2))
+                s.j.jmp(back)
+            }
+            s.j.bind(float)
+            if s.fact(a + 1) != INT {
+                let down = s.j.label(); let go = s.j.label()
+                s.j.m(0xf2, false, 0x0f10, 1, RBP, rb(a + 1))
+                s.j.m(0xf2, false, 0x0f10, 0, RBP, rb(a + 2))
+                s.j.r(0xf2, false, 0x0f58, 0, 1)
+                s.j.m(0xf2, false, 0x0f10, 2, RBP, rb(a))
+                s.j.r(0, false, 0x0f57, 3, 3)
+                s.j.r(0x66, false, 0x0f2e, 1, 3)
+                s.j.jcc(CC_BE, down)
+                s.j.r(0x66, false, 0x0f2e, 2, 0)
+                s.j.jcc(CC_AE, go)
+                s.j.jmp(next)
+                s.j.bind(down)
+                s.j.r(0x66, false, 0x0f2e, 0, 2)
+                s.j.jcc(CC_B, next)
+                s.j.bind(go)
+                s.j.m(0xf2, false, 0x0f11, 0, RBP, rb(a + 2))
+                s.j.jmp(back)
+            }
+        }
+        OP_TFORLOOP => {
+            let back = s.body[(s.pc.to_i64() + 1 + i_sbx(i)).to_u64()]
+            s.j.mi(false, X_CMP, RBP, rt(a + 3), NIL.to_i64())
+            s.j.jcc(CC_NE, back)
+        }
+        _ => s.stop(),
+    }
+}

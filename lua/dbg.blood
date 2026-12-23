@@ -108,7 +108,7 @@ pub fn Vm.obj_name(mut vm: Vm, p: u32, pc: u64, reg: u64) -> Option<Named> {
             let name: u32 = if key is .Some(k) && k.kind == "constant" { k.name } else { 0 }
             .Some(Named { kind: vm.table_kind(p, at.to_u64(), i_b(i)), name: vm.or_unknown(name) })
         }
-        OP_GETI => .Some(Named { kind: "field", name: vm.s.intern(b"integer index") }),
+        OP_GETI => .Some(Named { kind: "field", name: vm.s.intern(if i_c(i) <= 255 { "integer index" } else { "?" }) }),
         OP_GETFIELD => .Some(Named { kind: vm.table_kind(p, at.to_u64(), i_b(i)), name: vm.or_unknown(vm.const_name(p, i_c(i))) }),
         OP_SELF => .Some(Named { kind: "method", name: vm.or_unknown(vm.const_name(p, i_c(i))) }),
         _ => .None,

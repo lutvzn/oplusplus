@@ -197,7 +197,7 @@ priv fn session(mut vm: opp.Vm, argv: Vec<str>, o: Options) -> bool needs { opp.
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    provide { opp.Host.None } {
+    provide { std.Unsafe } { provide { opp.native.Sys } { provide { opp.native.X64, opp.Host.None } {
         let name = std.os.argv0_bytes() ?? std.bytes.Bytes.new()
         let argv: Vec<str> = [(move name).into_str_lossy()]
         for a in std.os.args() { argv.push(a.clone()) }
@@ -215,5 +215,5 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let ok = session(mut vm, argv, o)
         vm.close()
         if ok { 0 } else { 1 }
-    }
+    } } }
 }

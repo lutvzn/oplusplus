@@ -34,10 +34,8 @@ pub fn Vm.math(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails { Throw 
         }
         3 | 4 => {
             if a.n == 0 { fail vm.arg_error(1, "value expected") }
-            let _ = vm.need_num(a, 1)?
             let best = v
             for i in 2..a.n + 1 {
-                let _ = vm.need_num(a, i)?
                 let w = vm.arg(a, i)
                 if (if op == 3 { vm.is_less(best, w)? } else { vm.is_less(w, best)? }) { best = w }
             }

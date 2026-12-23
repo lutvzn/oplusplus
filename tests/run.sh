@@ -16,6 +16,7 @@ one() { # each test gets its own copy, as they write files
 export -f one
 (cd "$W/src"; ls *.lua) | sed 's/\.lua$//' | grep -v '^heavy$' | xargs -P 6 -I{} bash -c 'one {}' | sort > "$W/results"
 grep -c ^pass "$W/results"; grep -v ^pass "$W/results" && bad=1
+timeout 60 "$B" tests/jit.lua || bad=1
 blood test lua || bad=1
 clang -Wall -Wextra tests/cabi.c -o "$W/cabi" -Lout -lopp -Wl,-rpath,"$root/out" && "$W/cabi" || bad=1
 python3 tests/cabi.py || bad=1

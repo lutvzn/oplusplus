@@ -1,0 +1,1 @@
+local s=("hello world "):rep(100) local c=0 for i=1,1500 do for j=1,#s,3 do local b=s:byte(j) if b==111 then c=c+1 end end c=c+#s:sub(i%50+1,60) end print(c) for i=1,20000 do c=c+#(s:upper():lower()) end print(c)

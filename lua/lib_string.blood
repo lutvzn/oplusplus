@@ -46,12 +46,15 @@ fn Vm.s_char(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
 
 fn Vm.s_case(mut vm: Vm, a: Args, up: bool) -> u64 needs { Sys } fails { Throw } {
     let s = vm.need_str(a, 1)?
-    vm.buf.clear()
-    vm.buf.push_bytes(vm.s.view(s.bits))
-    for i in 0..vm.buf.len() {
-        let c = vm.buf.byte(i)
-        if up { if c >= 'a' && c <= 'z' { vm.buf.set(i, c - 32) } } else if c >= 'A' && c <= 'Z' { vm.buf.set(i, c + 32) }
+    let d = Vec.filled<u8>(vm.s.len(s.bits), 0)
+    let src = vm.s.view(s.bits)
+    let from: u8 = if up { 'a' } else { 'A' }
+    for i in 0..d.len() {
+        let c = src[i]
+        d[i] = if c >= from && c <= from + 25 { c ^ 32 } else { c }
     }
+    vm.buf.clear()
+    vm.buf.push_bytes(d)
     vm.ret_buf(a)
 }
 

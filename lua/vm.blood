@@ -18,7 +18,22 @@ pub layer Host.None: Host {
     fn call(mut vm: Vm, id: u32, a: Args) -> i64 { let _ = vm.error("host function $id is not provided"); -1 }
 }
 
-pub bundle Sys = { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, Host }
+/// Runs the machine code that `jit.blood` makes. `opp.native` has the real one, which needs FFI.
+pub service Native {
+    /// Copies `code` to offset `at` of the code area, first making one if `base` is 0. Returns its address, or 0 if it can't.
+    fn install(base: u64, at: u64, code: [u8]) -> u64;
+    fn enter(mut vm: Vm, at: u64);
+    fn free(base: u64);
+}
+
+/// No machine code: everything is interpreted.
+pub layer Native.Off: Native {
+    fn install(base: u64, at: u64, code: [u8]) -> u64 { 0 }
+    fn enter(mut vm: Vm, at: u64) {}
+    fn free(base: u64) {}
+}
+
+pub bundle Sys = { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, Host, Native }
 
 /// The arguments of a native call: `n` of them, from stack slot `base`.
 @derive(Copy)
@@ -71,7 +86,7 @@ pub const FL_GC: u8 = 4
 /// `pc` is at the current instruction, which will run again, not after it.
 pub const FL_REDO: u8 = 8
 
-@derive(Copy)
+@repr(C) @derive(Copy)
 pub struct Frame {
     pub func: u32
     pub base: u32
@@ -94,6 +109,7 @@ pub struct Frame {
 }
 
 /// What a running thread needs; `Vm.x` holds the current one.
+@repr(C)
 pub struct Exec {
     pub stk: Vec<Value>
     pub frames: Vec<Frame>
@@ -124,19 +140,25 @@ pub const T_FAILED: u8 = 5
 
 pub struct Thread { pub x: Exec, pub status: u8, pub from: u32, pub err: Value, pub mark: u8, pub live: bool }
 
-pub struct Closure { pub proto: u32, pub up: Vec<u32>, pub mark: u8, pub live: bool }
+@repr(C)
+pub struct Closure { pub up: Vec<u32>, pub proto: u32, pub mark: u8, pub live: bool }
 
 /// An upvalue: open while `thr` names the thread whose stack slot `idx` holds it.
-@derive(Copy)
+@repr(C) @derive(Copy)
 pub struct Upval { pub v: Value, pub idx: u32, pub thr: u32, pub mark: u8, pub live: bool }
 
 pub struct Udata { pub kind: u32, pub data: u64, pub meta: u32, pub user: Vec<Value>, pub mark: u8, pub live: bool, pub fin: bool }
 
-/// Where a prototype's code and constants are.
-@derive(Copy)
-pub struct Hot { pub code: u32, pub ncode: u32, pub k: u32, pub nk: u32, pub params: u8, pub stack: u8, pub flags: u8 }
+/// Where a prototype's code and constants are, its machine code (or 0), and how often it was seen running without any.
+@repr(C) @derive(Copy)
+pub struct Hot { pub code: u32, pub ncode: u32, pub k: u32, pub nk: u32, pub entry: u32, pub heat: u32, pub params: u8, pub stack: u8, pub flags: u8 }
 
+/// Machine code reads the fields down to `s` at fixed offsets: see `jit.blood`.
+@repr(C)
 pub struct Vm {
+    /// The code's address, then limits that every entry into machine code sets; the fifth says that the
+    /// function which `call_at` or `run` started has returned.
+    pub jc: [u64; 8]
     pub x: Exec
     pub code: Vec<u64>
     pub k: Vec<Value>
@@ -144,8 +166,15 @@ pub struct Vm {
     pub clos: Vec<Closure>
     pub ups: Vec<Upval>
     pub t: Tabs
-    pub s: Strs
+    /// Where the machine code of each instruction in `code` starts, or 0.
+    pub jat: Vec<u32>
+    pub free_clos: Vec<u32>
+    pub free_ups: Vec<u32>
     pub cur: u32
+    /// Metatables of the types that share one, by tag.
+    pub basemeta: [u32; 12]
+    pub s: Strs
+    pub jit: Jit
     /// The running native's function slot, or 0.
     pub nat: u64
     /// Set when a `C_FRESH` frame finished.
@@ -160,14 +189,10 @@ pub struct Vm {
     pub overflow: bool
     pub depth: u32
     pub mm: [u32; 32]
-    /// Metatables of the types that share one, by tag.
-    pub basemeta: [u32; 12]
     pub buf: std.bytes.Bytes
     pub protos: Vec<Proto>
     pub thrs: Vec<Thread>
     pub uds: Vec<Udata>
-    pub free_clos: Vec<u32>
-    pub free_ups: Vec<u32>
     pub free_uds: Vec<u32>
     pub free_thrs: Vec<u32>
     pub free_protos: Vec<u32>
@@ -215,6 +240,8 @@ pub fn Exec.new(size: u64) -> Exec {
 /// A state with nothing in it, not even libraries: only good to hold the place of a real one.
 pub fn Vm.blank(stack: u64) -> Vm {
     Vm {
+        jc: [0; 8]
+        jat: [], jit: Jit.new()
         x: Exec.new(stack)
         code: [], k: [], hot: []
         clos: []
@@ -489,7 +516,13 @@ pub fn Vm.call_at(mut vm: Vm, func: u64, n: u64, want: i32) -> u64 needs { Sys }
         let me = vm.cur
         let begun = try { vm.precall(func, n, want, C_FRESH, 0, 0)?; true } catch { Throw { .. } => false }
         if !begun { vm.recover(me, floor)? }
-        if vm.exit { vm.exit = false } else { vm.exec(me, floor)? }
+        if vm.exit { vm.exit = false } else {
+            let f = vm.x.frames[vm.x.frames.len() - 1]
+            let at: u32 = if vm.jit.off || vm.x.hmask != 0 || f.kind != K_LUA { 0 } else { vm.jat[f.pc] }
+            // Straight into machine code; if that leaves early the interpreter goes on from there.
+            if at != 0 { Native.enter(mut vm, vm.jc[0] + at.to_u64()) }
+            if vm.jc[4] != 0 { vm.jc[4] = 0 } else { vm.exec(me, floor)? }
+        }
         true
     } catch { Throw { .. } => false }
     if !ok { vm.handle() }
@@ -744,7 +777,7 @@ pub fn Vm.new_closure(mut vm: Vm, proto: u32) -> u32 {
         vm.clos[id].live = true
         id
     } else {
-        vm.clos.push(Closure { proto, up: [], mark: 0, live: true })
+        vm.clos.push(Closure { up: [], proto, mark: 0, live: true })
         (vm.clos.len() - 1).to_u32()
     }
 }
@@ -792,9 +825,29 @@ pub fn Vm.new_thread(mut vm: Vm, f: Value) -> u32 {
 }
 
 /// Makes thread `to` the current one. The one that was keeps its state in its own slot.
+/// Field by field: copying the whole right after single fields were written would stall.
+@inline
+fn Exec.swap(mut a: Exec, mut b: Exec) {
+    std.mem.swap(mut a.stk, mut b.stk)
+    std.mem.swap(mut a.frames, mut b.frames)
+    std.mem.swap(mut a.open, mut b.open)
+    std.mem.swap(mut a.tbc, mut b.tbc)
+    let top = a.top; a.top = b.top; b.top = top
+    let nested = a.nested; a.nested = b.nested; b.nested = nested
+    // Hooks are rare.
+    if a.hmask | b.hmask != 0 || a.in_hook || b.in_hook || a.hook.tag | b.hook.tag != NIL {
+        let hook = a.hook; a.hook = b.hook; b.hook = hook
+        let hmask = a.hmask; a.hmask = b.hmask; b.hmask = hmask
+        let hcount = a.hcount; a.hcount = b.hcount; b.hcount = hcount
+        let hleft = a.hleft; a.hleft = b.hleft; b.hleft = hleft
+        let hpc = a.hpc; a.hpc = b.hpc; b.hpc = hpc
+        let in_hook = a.in_hook; a.in_hook = b.in_hook; b.in_hook = in_hook
+    }
+}
+
 fn Vm.switch_to(mut vm: Vm, to: u32) {
-    std.mem.swap(mut vm.x, mut vm.thrs[vm.cur].x)
-    std.mem.swap(mut vm.x, mut vm.thrs[to].x)
+    vm.x.swap(mut vm.thrs[vm.cur].x)
+    vm.x.swap(mut vm.thrs[to].x)
     vm.cur = to
 }
 
@@ -964,7 +1017,7 @@ pub fn Vm.install(mut vm: Vm, move list: Vec<Proto>) -> Value {
         } else {
             ids.push(vm.protos.len().to_u32())
             vm.protos.push(Proto.new(0, 0))
-            vm.hot.push(Hot { code: 0, ncode: 0, k: 0, nk: 0, params: 0, stack: 0, flags: 0 })
+            vm.hot.push(Hot { code: 0, ncode: 0, k: 0, nk: 0, entry: 0, heat: 0, params: 0, stack: 0, flags: 0 })
         }
     }
     let main: u32 = 0
@@ -978,7 +1031,7 @@ pub fn Vm.install(mut vm: Vm, move list: Vec<Proto>) -> Value {
         let code = take_range(mut vm.free_code, nc, vm.code.len().to_u32())
         for j in 0..p.code.len() {
             let at = code.to_u64() + j
-            if at < vm.code.len() { vm.code[at] = p.code[j] } else { vm.code.push(p.code[j]) }
+            if at < vm.code.len() { vm.code[at] = p.code[j]; vm.jat[at] = 0 } else { vm.code.push(p.code[j]); vm.jat.push(0) }
         }
         let k = take_range(mut vm.free_k, nk, vm.k.len().to_u32())
         for j in 0..p.k.len() {
@@ -986,7 +1039,7 @@ pub fn Vm.install(mut vm: Vm, move list: Vec<Proto>) -> Value {
             if at < vm.k.len() { vm.k[at] = p.k[j] } else { vm.k.push(p.k[j]) }
         }
         vm.t.fresh += (nc * 12 + nk * 16 + 200).to_u64()
-        vm.hot[id] = Hot { code, ncode: nc, k, nk, params: p.params, stack: p.stack, flags: p.flags }
+        vm.hot[id] = Hot { code, ncode: nc, k, nk, entry: 0, heat: 0, params: p.params, stack: p.stack, flags: p.flags }
         nups = p.ups.len()
         p.code = []
         p.k = []

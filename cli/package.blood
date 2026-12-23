@@ -2,5 +2,6 @@
 Package {
     name: "opp.cli"
     entry: "opp.cli.main"
-    deps: [Dep { name: "opp", source: .Path { path: "../lua" } }]
+    deps: [Dep { name: "opp", source: .Path { path: "../lua" } }, Dep { name: "opp.native", source: .Path { path: "../native" } }]
+    ffi: Ffi { symbols: ["@indirect"] }
 }

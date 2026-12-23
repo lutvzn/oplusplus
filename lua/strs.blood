@@ -2,7 +2,7 @@
 /// compare by id. All bytes live in one buffer, which makes a new string an append.
 namespace opp
 
-@derive(Copy)
+@repr(C) @derive(Copy)
 pub struct StrEnt {
     pub off: u64
     pub len: u32
@@ -15,6 +15,7 @@ pub struct StrEnt {
     pub word: u8
 }
 
+@repr(C)
 pub struct Strs {
     pub ents: Vec<StrEnt>
     pub blob: std.bytes.Bytes

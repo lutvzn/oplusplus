@@ -1,0 +1,1 @@
+local t={} for i=1,1000000 do table.insert(t,i) end local s=0 while #t>0 do s=s+table.remove(t) end print(s) local h={} for i=1,300000 do h[i*7%100003]=i end local c=0 for k in pairs(h) do c=c+k end print(c)

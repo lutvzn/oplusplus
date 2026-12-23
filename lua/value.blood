@@ -18,7 +18,7 @@ pub const LIGHT: u32 = 11
 
 /// One Lua value. Object payloads are indices into the state's slabs, so a stale one can name the
 /// wrong object but never reach memory the state does not own.
-@derive(Copy, Eq, Hash)
+@repr(C) @derive(Copy, Eq, Hash)
 pub struct Value { pub bits: u64, pub tag: u32 }
 
 pub const VNIL: Value = Value { bits: 0, tag: NIL }

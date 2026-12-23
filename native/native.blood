@@ -1,0 +1,41 @@
+namespace opp.native
+
+/// The code area of a state: pages are writable or executable, never both.
+pub extern service Sys {
+    priv fn map(at: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> u64 = "mmap";
+    priv fn protect(at: u64, len: u64, prot: i32) -> i32 = "mprotect";
+    priv fn unmap(at: u64, len: u64) -> i32 = "munmap";
+    priv fn copy(dst: u64, src: [u8]) -> u64 = "memcpy";
+    @indirect priv fn run(fp: u64, @ptr mut vm: [u64], to: u64);
+}
+
+priv const READ_WRITE: i32 = 3
+priv const READ_EXEC: i32 = 5
+priv const PRIVATE_ANON: i32 = 0x22
+priv const PAGE: u64 = 4096
+
+priv fn install(base: u64, at: u64, code: [u8]) -> u64 needs { Sys } {
+    if !(std.os.target() == std.os.Os.Linux && std.os.host_arch_raw() is .Some(.X86_64)) { return 0 }
+    let area = base
+    if area == 0 {
+        // Only address space until it is used.
+        area = Sys.map(0, opp.JIT_AREA, READ_EXEC, PRIVATE_ANON, -1, 0)
+        if area == 0 || area >= 0xffff_ffff_ffff_f000 { return 0 }
+    }
+    let from = (area + at) & ~(PAGE - 1)
+    let len = (area + at + code.len() - from + PAGE - 1) & ~(PAGE - 1)
+    // After a failure the caller runs no machine code any more.
+    if Sys.protect(from, len, READ_WRITE) != 0 { return 0 }
+    let _ = Sys.copy(area + at, code)
+    if Sys.protect(from, len, READ_EXEC) != 0 { return 0 }
+    area
+}
+
+/// The real `opp.Native`. On anything but x86-64 Linux it makes no code, and Lua is interpreted.
+pub layer X64: opp.Native needs { Sys } {
+    fn install(base: u64, at: u64, code: [u8]) -> u64 { install(base, at, code) }
+    /// `at` is an entry that `opp.Vm.jit_compile` made.
+    @inline(never)
+    fn enter(mut vm: opp.Vm, at: u64) { Sys.run(vm.jc[0] + vm.jit.enter, mut vm.jc, at) }
+    fn free(base: u64) { if base != 0 { let _ = Sys.unmap(base, opp.JIT_AREA) } }
+}

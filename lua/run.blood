@@ -78,6 +78,8 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
     let hk = false
     // Set when the locals above are already right for the next instruction.
     let keep = false
+    // A loop goes round, which counts for the compiler like the start of a function.
+    let warm = true
     loop {
         if keep { keep = false } else {
             if vm.exit { return }
@@ -89,6 +91,28 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
             hk = vm.x.hmask != 0
         }
         let one: u64 = 0
+        let jt = !vm.jit.off && !hk
+        if jt {
+            if vm.jat[pc] == 0 {
+                let p = vm.clos[cl].proto.to_u64()
+                if (warm || pc == vm.hot[p].code.to_u64()) && vm.hot[p].heat < JIT_HEAT {
+                    vm.hot[p].heat += 1
+                    if vm.hot[p].heat == JIT_HEAT { vm.jit_compile(p, base, cl) }
+                }
+            }
+            warm = false
+            let at = vm.jat[pc]
+            if at != 0 {
+                Native.enter(mut vm, vm.jc[0] + at.to_u64())
+                if vm.jc[4] != 0 { vm.jc[4] = 0; return }
+                fi = vm.x.frames.len() - 1
+                base = vm.x.frames[fi].base.to_u64()
+                pc = vm.x.frames[fi].pc.to_u64()
+                cl = vm.x.frames[fi].cl.to_u64()
+                kb = vm.x.frames[fi].kb.to_u64()
+                one = vm.code[pc]
+            }
+        }
         if hk {
             vm.x.frames[fi].pc = pc.to_u32()
             vm.trace(fi)?
@@ -96,8 +120,8 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
         }
         // These views live until an instruction needs `vm` itself, which then has to `break`.
         let r = vm.x.stk.items.slice_mut(base, base + 256)
-        // With a hook set the code view is empty, so that each instruction comes back here.
-        let code = vm.code.items.slice(0, if hk { 0 } else { vm.code.len() })
+        // With a hook set, or right after machine code, the code view is empty, so that each instruction comes back here.
+        let code = vm.code.items.slice(0, if hk || one != 0 { 0 } else { vm.code.len() })
         let ks = vm.k.items.slice(0, vm.k.len())
         loop {
             let i: u64 = 0
@@ -158,6 +182,10 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     }
                     vm.x.frames[fi].pc = pc.to_u32()
                     let t = vm.get_up(u)
+                    if t.tag == TAB {
+                        let v = vm.t.chain(t.bits, key)
+                        if v.tag != NONE { vm.put(base + a, v); keep = true; break }
+                    }
                     vm.index(t, Value.string(key.to_u32()), base + a, -2 - i_b(i).to_i64())?
                     break
                 }
@@ -222,6 +250,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     if vm.ups[u].thr == NONE && vm.ups[u].v.tag == TAB && vm.t.v[vm.ups[u].v.bits].update(STR, key.bits, v) { continue }
                     vm.x.frames[fi].pc = pc.to_u32()
                     let t = vm.get_up(u)
+                    if t.tag == TAB && vm.t.v[t.bits].update(STR, key.bits, v) { keep = true; break }
                     let _ = vm.set_index(t, key, v, -2 - a.to_i64())?
                     break
                 }
@@ -554,7 +583,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     vm.mark_tbc(base + a)?
                     break
                 }
-                OP_JMP => { pc += i_sbx(i).to_u64() }
+                OP_JMP => { pc += i_sbx(i).to_u64(); if jt && i_sbx(i) < 0 { warm = true; keep = true; break } }
                 OP_EQ => {
                     let b = i_rb(i).to_u64()
                     let x = r[a]
@@ -655,6 +684,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                             pc = h.code.to_u64()
                             cl = f.bits
                             kb = h.k.to_u64()
+                            if jt { warm = true; keep = true; break }
                             r = vm.x.stk.items.slice_mut(base, base + 256)
                             continue
                         }
@@ -706,6 +736,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                         vm.x.frames[fi].flags = FL_TAIL
                         vm.x.frames[fi].ext = 0
                         if hk { vm.hook_enter(true)?; break }
+                        warm = true
                         keep = true
                         break
                     }
@@ -764,6 +795,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     pc = vm.x.frames[fi].pc.to_u64()
                     cl = vm.x.frames[fi].cl.to_u64()
                     kb = vm.x.frames[fi].kb.to_u64()
+                    if jt { keep = true; break }
                     r = vm.x.stk.items.slice_mut(base, base + 256)
                 }
                 OP_FORLOOP => {
@@ -774,6 +806,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                             let idx = r[(a + 2) & 255].bits + r[(a + 1) & 255].bits
                             r[(a + 2) & 255].bits = idx
                             pc += i_sbx(i).to_u64()
+                            if jt { warm = true; keep = true; break }
                         }
                     } else {
                         let step = std.f64.from_bits(r[(a + 1) & 255].bits)
@@ -782,6 +815,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                         if (if step > 0.0 { idx <= lim } else { lim <= idx }) {
                             r[(a + 2) & 255].bits = idx.to_bits()
                             pc += i_sbx(i).to_u64()
+                            if jt { warm = true; keep = true; break }
                         }
                     }
                 }
@@ -834,7 +868,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     if vm.s.fresh > vm.s.limit && vm.x.frames.len() == fi + 1 { vm.collect_at(func + i_c(i)) }
                     break
                 }
-                OP_TFORLOOP => { if r[(a + 3) & 255].tag != NIL { pc += i_sbx(i).to_u64() } }
+                OP_TFORLOOP => { if r[(a + 3) & 255].tag != NIL { pc += i_sbx(i).to_u64(); if jt { warm = true; keep = true; break } } }
                 OP_SETLIST => {
                     let n = i_b(i)
                     if n == 0 { n = vm.x.top - (base + a) - 1 }

@@ -3,7 +3,7 @@
 namespace opp
 
 /// A key keeps its slot after its value goes nil, so `next` can continue from it.
-@derive(Copy)
+@repr(C) @derive(Copy)
 pub struct Node {
     pub kb: u64
     pub vb: u64
@@ -12,6 +12,7 @@ pub struct Node {
     pub next: u32
 }
 
+@repr(C)
 pub struct Table {
     pub arr: Vec<Value>
     pub nodes: Vec<Node>
@@ -31,6 +32,7 @@ pub struct Table {
     pub fin: bool
 }
 
+@repr(C)
 pub struct Tabs {
     pub v: Vec<Table>
     pub free: Vec<u32>
@@ -69,6 +71,8 @@ pub fn Tabs.alloc(mut t: Tabs) -> u32 {
         let id = t.free[k - 1]
         t.free.truncate(k - 1)
         t.v[id].live = true
+        // Appending is faster without any.
+        if t.v[id].nodes.len() > 0 { t.v[id].nodes = []; t.v[id].last_free = 0 }
         id
     } else {
         t.v.push(Table.new())
@@ -467,12 +471,13 @@ pub fn Table.val_at(t: Table, pos: u64) -> Value {
 
 pub fn Table.cost(t: Table) -> u64 { TAB_COST + t.arr.cap() * VAL_COST + t.nodes.len() * NODE_COST }
 
-/// Empties a dead table. A small array buffer stays for the next table that takes the slot.
+/// Empties a dead table. Small buffers stay for the next table that takes the slot.
 pub fn Table.reset(mut t: Table) {
     if t.arr.cap() > 16 { t.arr = [] } else { t.arr.clear() }
-    if t.nodes.len() > 0 { t.nodes = [] }
+    if t.nodes.len() > 4 { t.nodes = [] }
+    for i in 0..t.nodes.len() { t.nodes[i] = FREE_NODE }
     t.n = 0
-    t.last_free = 0
+    t.last_free = t.nodes.len().to_u32()
     t.meta = 0
     t.absent = 0
     t.mark = 0
