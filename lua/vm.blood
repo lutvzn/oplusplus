@@ -561,7 +561,7 @@ fn Vm.call_nested(mut vm: Vm, func: u64, n: u64, want: i32) needs { Sys } fails 
         let f = vm.x.frames[vm.x.frames.len() - 1]
         let at: u32 = if vm.jit.off || vm.x.hmask != 0 || f.kind != K_LUA { 0 } else { vm.jat[f.pc] }
         // Straight into machine code; if that leaves early the interpreter goes on from there.
-        if at != 0 { Native.enter(mut vm, vm.jc[0] + at.to_u64()) }
+        if at != 0 { vm.x.frames.reserve(8); Native.enter(mut vm, vm.jc[0] + at.to_u64()) }
         if vm.jc[4] != 0 { vm.jc[4] = 0 } else { vm.exec(me, floor)? }
     }
 }
@@ -581,6 +581,7 @@ fn Vm.test_nested(mut vm: Vm, f: Value, x: Value, y: Value) -> bool needs { Sys 
         let floor = vm.x.frames.len()
         vm.x.frames.push(Frame { func: p.to_u32(), base: p.to_u32() + 1, pc: h.code, cl: f.bits.to_u32(), kb: h.k, nvar: 2, want: 1, cdst: 0, saved: 0, nret: 0, kind: K_LUA, cont: C_FRESH, flags: 0, ext: 0 })
         let me = vm.cur
+        vm.x.frames.reserve(8)
         Native.enter(mut vm, vm.jc[0] + h.entry.to_u64())
         if vm.jc[4] != 0 { vm.jc[4] = 0 } else { vm.exec(me, floor)? }
     } else { vm.call_nested(p, 2, 1)? }

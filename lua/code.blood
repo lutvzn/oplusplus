@@ -128,6 +128,8 @@ pub struct Proto {
 pub const F_VARARG: u8 = 1
 /// The function needs its varargs in a table.
 pub const F_VATAB: u8 = 2
+/// Calls in it are to be compiled as calls: pasted functions were too often not the right ones.
+pub const F_SPLIT: u8 = 4
 
 pub struct Func {
     pub p: Proto

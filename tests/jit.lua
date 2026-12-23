@@ -284,3 +284,37 @@ do
   assert(not pcall(function() return mt() end))
   assert(select("#", (function() return setmetatable({}, { __call = select })(1) end)) == 1)
 end
+
+-- Methods that change their object, copied into the loop: errors, levels and replaced methods must be as with calls.
+do
+  local A = {} A.__index = A
+  local B = setmetatable({}, { __index = A }) B.__index = B
+  local calls, level = 0, nil
+  function A:get() return self.n end
+  function A:add(d) calls = calls + 1 self.n = self.n + d return self:get() end
+  function A:make(d) return setmetatable({ n = self.n + d }, A) end
+  function A:check(i) if i == 70 then level = debug.traceback("", 1) end return self:add(i) end
+  local function run(o, stop, change)
+    local s = 0
+    for i = 1, 100 do
+      if i == stop then change(o) end
+      s = s + o:check(i)
+      o = i % 10 == 0 and o:make(0) or o
+    end
+    return s, o.n
+  end
+  for _ = 1, 3 do
+    calls = 0
+    local s, n = run(setmetatable({ n = 0 }, B))
+    assert(s == 171700 and n == 5050 and calls == 100)
+    local _, lines = level:gsub("\n", "")
+    assert(lines >= 4 and level:find("in method 'check'", 1, true))
+    local ok, err = pcall(run, setmetatable({ n = 0 }, A), 50, function(o) o.n = nil end)
+    assert(not ok and err:find("attempt to perform arithmetic on a nil value (field 'n')", 1, true))
+    -- Only this object, which `make` replaces after round 50.
+    assert(run(setmetatable({ n = 0 }, A), 50, function(o) o.get = function() return 0 end end) == 171700 - 1275)
+    local get = A.get
+    assert(run(setmetatable({ n = 0 }, A), 50, function() A.get = function() return 0 end end) == 20825)
+    A.get = get
+  end
+end

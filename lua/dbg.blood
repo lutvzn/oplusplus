@@ -132,6 +132,11 @@ pub fn Vm.callee_name(mut vm: Vm, f: Frame) -> Option<Named> {
     let pc = vm.rel_pc(f)
     let i = vm.code[vm.hot[p].code.to_u64() + pc]
     let op = i_op(i)
+    if op == OP_MOD || op == OP_IDIV || op == OP_MODK || op == OP_IDIVK {
+        // With two numbers it divided by zero, and this is the message handler.
+        let b = vm.x.stk[f.base + i_b(i).to_u32()]
+        if b.is_num() && (op == OP_MODK || op == OP_IDIVK || vm.x.stk[f.base + i_c(i).to_u32()].is_num()) { return .None }
+    }
     let mm: u64 = match op {
         OP_CALL | OP_TAILCALL => return vm.obj_name(p, pc, i_a(i).to_u64()),
         OP_TFORCALL => { let n = vm.s.intern(b"for iterator"); return .Some(Named { kind: "for iterator", name: n }) }

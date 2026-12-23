@@ -46,6 +46,11 @@ priv const VM_FRAME_LIMIT: i64 = 24
 /// After a Ctrl-C the address of the state itself, else 0.
 priv const VM_STOP: i64 = 40
 pub const JC_STOP: u64 = 5
+/// 1 more than the function that is to be compiled again without pasted ones, or 0. `Hot.misses` counts by `ODD_ONE`
+/// how often a call or an object was not as expected, above the wrong guesses.
+pub const JC_SPLIT: u64 = 7
+priv const VM_SPLIT: i64 = 56
+pub const ODD_ONE: u32 = 0x10000
 /// Where the signal handler is.
 pub const JC_HANDLER: u64 = 6
 
@@ -77,6 +82,7 @@ pub const FRAME_SIZE: i64 = 44
 
 priv const H_K: i64 = 8
 priv const H_ENTRY: i64 = 16
+priv const H_MISSES: i64 = 24
 pub const HOT_SIZE: i64 = 32
 
 priv const T_ARR: i64 = 0
@@ -645,6 +651,7 @@ priv fn Asm.limits(mut j: Asm) {
     j.ld(RAX, RBX, VM_FRAMES + 16)
     j.r(0, true, 0x6b, RAX, RAX); j.b(FRAME_SIZE.to_u8())
     j.rm(true, X_ADD, RAX, RBX, VM_FRAMES)
+    j.ri(true, X_SUB, RAX, PASTE_DEPTH * FRAME_SIZE)
     j.st(RBX, VM_FRAME_LIMIT, RAX)
     // A callee needs its arguments (up to 255), its registers and SLACK. The stack is never shorter than that.
     j.ld(RAX, RBX, VM_STK + 8)
@@ -801,6 +808,10 @@ priv fn Asm.switch_code(mut j: Asm, g: Jit, resume: bool) {
         j.mi(false, X_CMP, RBX, VM_DEPTH, (MAX_DEPTH_CALLS - 5).to_i64())
         j.jcc(CC_AE, no)
     }
+    j.ld(RDX, RSI, X_FRAMES + 8)
+    j.ri(true, X_ADD, RDX, PASTE_DEPTH)
+    j.rm(true, X_CMP, RDX, RSI, X_FRAMES + 16)
+    j.jcc(CC_A, no)
     // No hooks on either side.
     j.m(0, false, 0x0fb6, RDX, RSI, X_HMASK)
     j.m(0, false, 0x0a, RDX, RBX, VM_X + X_HMASK)
@@ -1020,10 +1031,20 @@ priv struct Gen {
     orig: Vec<u64>
     /// Whether the interpreter may come in here: not in pasted code, nor in a loop's first round.
     way_in: Vec<bool>
-    /// For each instruction, the call in whose place it is, or 0. The interpreter makes the whole call again.
+    /// For each instruction, the pasted function that it is from, by place in `inl`, or 0.
     call: Vec<u64>
-    /// The registers from here on are for pasted code.
+    inl: Vec<Inl>
+    /// What the registers a, b and c of a pasted instruction probably hold.
+    was: Vec<[Value; 3]>
+    /// The registers from here on are only for pasted code.
     temps: u64
+    /// Ways out because an object or a function was not the expected one: the label and the instruction.
+    odd: Vec<(u32, u64)>
+    /// For each of `inl`, the code that makes its frame and leaves.
+    stubs: Vec<u32>
+    /// For each method lookup in `found`, the metatable to expect, or 0 if the object is always the same one.
+    via: Vec<u32>
+    proto: u64
     /// The function's own instructions.
     redone: Vec<u64>
     /// For each instruction with a field's name: the node that has it in the table seen, if not the first to look at, or `NONE`.
@@ -1032,18 +1053,43 @@ priv struct Gen {
     mm: [u32; 32]
 }
 
-/// `OP_CALL a` is about to be replaced by the code of function `bx`: leaves if register `a` has another one.
+/// `OP_CALL a` is about to be replaced by the code of function `inl[bx]`: leaves if register `a` has another one.
 priv const OP_SAME: u8 = 250
+/// How deep pasted calls nest. Machine code always leaves room for this many frames.
+priv const PASTE_DEPTH: i64 = 4
+
+/// A function whose code took the place of a call. Its registers are where a real call would have them.
+priv struct Inl {
+    /// The one that has the call, and the call's place in `Vm.code`.
+    up: u64
+    at: u64
+    /// The register with the function; how many arguments and results the call has.
+    a: u64
+    n: u64
+    want: i64
+    proto: u64
+    first: u64
+    kb: u64
+    /// The closure, which matters if it uses upvalues, and their values.
+    cl: u64
+    exact: bool
+    ups: Vec<Value>
+    tail: bool
+}
 
 // Changing the bytecode before it is compiled.
 
 /// Instructions that take the place of a function's own. `aim` is where a jump goes, or `NONE`.
-priv struct Draft { code: Vec<u64>, orig: Vec<u64>, way_in: Vec<bool>, call: Vec<u64>, aim: Vec<u64> }
+priv struct Draft { code: Vec<u64>, orig: Vec<u64>, way_in: Vec<bool>, call: Vec<u64>, aim: Vec<u64>, was: Vec<[Value; 3]> }
 
-priv fn Draft.new() -> Draft { Draft { code: [], orig: [], way_in: [], call: [], aim: [] } }
-priv fn Draft.push(mut d: Draft, i: u64, orig: u64, way_in: bool, call: u64, aim: u64) {
-    d.code.push(i); d.orig.push(orig); d.way_in.push(way_in); d.call.push(call); d.aim.push(aim)
+priv fn Draft.new() -> Draft { Draft { code: [], orig: [], way_in: [], call: [], aim: [], was: [] } }
+priv fn Draft.push(mut d: Draft, i: u64, orig: u64, way_in: bool, call: u64, aim: u64, was: [Value; 3]) {
+    d.code.push(i); d.orig.push(orig); d.way_in.push(way_in); d.call.push(call); d.aim.push(aim); d.was.push(was)
 }
+priv fn Draft.cut(mut d: Draft, n: u64) {
+    d.code.truncate(n); d.orig.truncate(n); d.way_in.truncate(n); d.call.truncate(n); d.aim.truncate(n); d.was.truncate(n)
+}
+priv const NO_VALUES: [Value; 3] = [VNIL; 3]
 
 /// Where the jump `i` at `pc` goes, or `NONE` for other instructions.
 priv fn aim_of(i: u64, pc: u64) -> u64 {
@@ -1059,39 +1105,27 @@ priv fn Gen.redo(mut s: Gen, mut d: Draft) {
     for i in 0..d.code.len() {
         if d.aim[i] == NONE.to_u64() { continue }
         let by = d.aim[i].to_i64() - i.to_i64() - (if i_op(d.code[i]) == OP_FORPREP { 2 } else { 1 })
-        d.code[i] = mkx(i_op(d.code[i]), i_a(d.code[i]).to_i64(), by)
+        d.code[i] = set_k(mkx(i_op(d.code[i]), i_a(d.code[i]).to_i64(), by), i_k(d.code[i]))
     }
     s.code = d.code.clone()
     s.orig = d.orig.clone()
     s.way_in = d.way_in.clone()
     s.call = d.call.clone()
+    s.was = d.was.clone()
 }
 
-/// The function that the call at `pc` most likely calls, if an upvalue or a global variable has it.
-priv fn Vm.called(vm: Vm, s: Gen, pc: u64) -> Value {
-    let a = i_a(s.code[pc])
-    let at = pc
-    while at > 0 {
-        at -= 1
-        let i = s.code[at]
-        if i_a(i) != a || !sets_a(i_op(i)) { continue }
-        if i_op(i) == OP_GETUPVAL && i_b(i) < s.upvals.len() { return s.upvals[i_b(i)] }
-        if i_op(i) == OP_GETTABUP && i_b(i) < s.upvals.len() && i_c(i) < s.ks.len() && s.upvals[i_b(i)].tag == TAB { return vm.t.v[s.upvals[i_b(i)].bits].get_str(s.ks[i_c(i)].bits) }
-        return VNIL
-    }
-    VNIL
-}
-
-/// Whether function `p` is short and changes nothing, so that its code can take the place of a call.
+/// Whether function `p` is short and simple enough to take the place of a call.
 priv fn Vm.pastes(vm: Vm, p: u64) -> bool {
     let h = vm.hot[p]
-    if h.ncode == 0 || h.ncode > 40 || h.flags & F_VARARG != 0 { return false }
+    if h.ncode == 0 || h.ncode > 60 || h.flags & F_VARARG != 0 { return false }
     for i in 0..h.ncode.to_u64() {
         let c = vm.code[h.code.to_u64() + i]
         let fine = match i_op(c) {
-            OP_GETUPVAL | OP_GETTABUP | OP_LEN => false,
             OP_JMP => i_sbx(c) >= 0,
-            OP_RETURN0 | OP_RETURN1 => true,
+            OP_RETURN0 | OP_RETURN1 | OP_SETUPVAL | OP_SETTABUP | OP_SETTABLE | OP_SETI | OP_SETFIELD => true,
+            OP_CALL | OP_TAILCALL => i_b(c) != 0 && !i_k(c),
+            // Only after a tail call, which has already returned.
+            OP_RETURN => i > 0 && i_op(vm.code[h.code.to_u64() + i - 1]) == OP_TAILCALL,
             _ => stays(i_op(c)),
         }
         if !fine { return false }
@@ -1099,83 +1133,205 @@ priv fn Vm.pastes(vm: Vm, p: u64) -> bool {
     true
 }
 
-/// Instruction `i` with its registers changed as in `to`, and its constants moved up by `k`.
-priv fn moved(i: u64, to: Vec<u64>, k: i64) -> u64 {
+/// Instruction `i` with its registers moved up by `by`, and its constants by `k`.
+priv fn moved(i: u64, by: i64, k: i64) -> u64 {
     let op = i_op(i)
     if op == OP_JMP { return i }
-    let x = set_a(i, to[i_a(i)].to_i64())
+    let a = i_a(i).to_i64() + by
+    let b = i_b(i).to_i64()
+    let c = i_c(i).to_i64()
+    if op == OP_SETTABUP { return set_c(set_b(i, b + k), if i_k(i) { c + k } else { c + by }) }
+    let x = set_a(i, a)
     match op {
         OP_LOADI | OP_LOADF | OP_LOADTRUE | OP_LOADFALSE | OP_LFALSESKIP | OP_LOADNIL | OP_EQI | OP_LTI | OP_LEI | OP_GTI | OP_GEI | OP_TEST => x,
-        OP_LOADK => mkx(OP_LOADK, i_a(x).to_i64(), i_bx(i).to_i64() + k),
-        OP_EQK => set_b(x, i_b(i).to_i64() + k),
-        OP_GETFIELD | OP_ADDK | OP_SUBK | OP_MULK | OP_MODK | OP_POWK | OP_DIVK | OP_IDIVK | OP_BANDK | OP_BORK | OP_BXORK => set_c(set_b(x, to[i_rb(i)].to_i64()), i_c(i).to_i64() + k),
-        OP_MOVE | OP_ADDI | OP_SHLI | OP_SHRI | OP_UNM | OP_BNOT | OP_NOT | OP_GETI | OP_EQ | OP_LT | OP_LE | OP_TESTSET => set_b(x, to[i_rb(i)].to_i64()),
-        _ => set_c(set_b(x, to[i_rb(i)].to_i64()), to[i_rc(i)].to_i64()),
+        OP_GETUPVAL | OP_SETUPVAL | OP_NEWTABLE | OP_CALL | OP_TAILCALL => x,
+        OP_LOADK => mkx(OP_LOADK, a, i_bx(i).to_i64() + k),
+        OP_EQK => set_b(x, b + k),
+        OP_GETTABUP => set_c(x, c + k),
+        OP_SETFIELD => set_c(set_b(x, b + k), if i_k(i) { c + k } else { c + by }),
+        OP_SETI => set_c(x, if i_k(i) { c + k } else { c + by }),
+        OP_SETTABLE => set_c(set_b(x, b + by), if i_k(i) { c + k } else { c + by }),
+        OP_SELF | OP_GETFIELD | OP_ADDK | OP_SUBK | OP_MULK | OP_MODK | OP_POWK | OP_DIVK | OP_IDIVK | OP_BANDK | OP_BORK | OP_BXORK => set_c(set_b(x, b + by), c + k),
+        OP_MOVE | OP_ADDI | OP_SHLI | OP_SHRI | OP_UNM | OP_BNOT | OP_NOT | OP_LEN | OP_GETI | OP_EQ | OP_LT | OP_LE | OP_TESTSET => set_b(x, b + by),
+        _ => set_c(set_b(x, b + by), c + by),
     }
 }
 
-/// Puts the code of small functions in the place of their calls.
-/// shortcut: only functions that change nothing, a way to go on in the middle of one could take more.
-priv fn Vm.paste(mut vm: Vm, mut s: Gen, p: u64) {
+/// Follows what the registers hold through instruction `i`, whose register 0 is `base`. Only a guess: it knows
+/// nothing of jumps. What it can't tell is as `seen` in the function itself, and nil in a pasted one.
+priv fn Vm.follow(vm: Vm, mut now: Vec<Value>, i: u64, base: u64, ks: Vec<Value>, ups: Vec<Value>, seen: Vec<Value>) {
+    let op = i_op(i)
+    if !sets_a(op) || op == OP_SAME { return }
+    let a = (base + i_a(i).to_u64()) & 255; let b = (base + i_rb(i).to_u64()) & 255; let c = (base + i_rc(i).to_u64()) & 255
+    let kc = if i_c(i) < ks.len() { ks[i_c(i)] } else { VNIL }
+    let v = VNIL
+    match op {
+        OP_MOVE => v = now[b],
+        OP_LOADI => v = Value.int(i_sbx(i)),
+        OP_LOADF => v = Value.float(i_sbx(i).to_f64()),
+        OP_LOADK => if i_bx(i) < ks.len() { v = ks[i_bx(i)] },
+        OP_GETUPVAL => if i_b(i) < ups.len() { v = ups[i_b(i)] },
+        OP_GETTABUP => if i_b(i) < ups.len() && ups[i_b(i)].tag == TAB { v = vm.t.chain(ups[i_b(i)].bits, kc.bits) },
+        OP_GETFIELD => if now[b].tag == TAB { v = vm.t.chain(now[b].bits, kc.bits) },
+        OP_SELF => { let o = now[b]; if o.tag == TAB { v = vm.t.chain(o.bits, kc.bits) }; if a < 255 { now[a + 1] = o } }
+        OP_DIV | OP_DIVK | OP_POW | OP_POWK => if now[b].is_num() { v = Value.float(0.5) },
+        OP_ADDI => if now[b].is_num() { v = now[b] },
+        OP_ADDK | OP_SUBK | OP_MULK => if now[b].is_num() && kc.is_num() { v = if kc.tag == FLT { kc } else { now[b] } },
+        OP_ADD | OP_SUB | OP_MUL => if now[b].is_num() && now[c].is_num() { v = if now[c].tag == FLT { now[c] } else { now[b] } },
+        _ => (),
+    }
+    if v.tag == NONE { v = VNIL }
+    now[a] = v
+    if base != 0 || v.tag != NIL { return }
+    let last = if op == OP_CALL || op == OP_TFORCALL || op == OP_VARARG { 255 } else if op == OP_LOADNIL { std.num.min(a + i_b(i), 255) } else { a }
+    for r in a..last + 1 { now[r] = seen[r] }
+}
+
+/// Whether machine code can call built-in function `id` in the way of `i`, and that enters no other frame.
+priv fn plain_call(id: u32, i: u64) -> bool {
+    let b = i_b(i)
+    let one = i_op(i) == OP_TAILCALL || i_c(i) == 2
+    match id {
+        N_SETMETATABLE => b == 3 && one,
+        N_BYTE => (b == 2 || b == 3) && one,
+        N_INSERT => b == 3 && i_op(i) == OP_CALL && i_c(i) == 1,
+        N_REMOVE => b == 2 && (one || i_c(i) == 1),
+        N_RANDOM => b <= 3 && one,
+        _ => is_math(id) && b >= 2 && one,
+    }
+}
+
+/// Puts function `f` in the place of the call `c`, which is instruction `orig` of `inl[up]` and has its function in
+/// register `a`. False if that can't be done; then nothing has changed.
+priv fn Vm.paste_call(mut vm: Vm, mut s: Gen, mut d: Draft, f: Value, c: u64, a: u64, up: u64, orig: u64, mut now: Vec<Value>) -> bool {
+    if f.tag != FN { return false }
+    let which = vm.clos[f.bits].proto.to_u64()
+    if which >= NATIVE.to_u64() || which == s.proto || d.code.len() > 2000 || s.inl.len() > 200 || !vm.pastes(which) { return false }
+    let tail = i_op(c) == OP_TAILCALL
+    // A tail call's function takes the place of the one that calls it.
+    let to = if tail { s.inl[up].a } else { a }
+    let h = vm.hot[which]
+    let nk = s.ks.len()
+    if to + h.stack.to_u64() + 8 > 250 || a + i_b(c) > 250 || nk + h.nk.to_u64() > 60000 { return false }
+    let depth: i64 = 1
+    let x = up
+    while x != 0 {
+        if s.inl[x].proto == which { return false }
+        depth += 1
+        x = s.inl[x].up
+    }
+    if depth > PASTE_DEPTH { return false }
+    let (size, count, marks) = (d.code.len(), s.inl.len(), vm.protos[s.proto].pasted.len())
+    let ks: Vec<Value> = []
+    for k in 0..h.nk.to_u64() { let v = vm.k[h.k.to_u64() + k]; ks.push(v); s.ks.push(v) }
+    let ups: Vec<Value> = []
+    for k in 0..vm.clos[f.bits].up.len() { let u = vm.clos[f.bits].up[k]; ups.push(vm.get_up(u)) }
+    let exact = false
+    for k in 0..h.ncode.to_u64() { match i_op(vm.code[h.code.to_u64() + k]) { OP_GETUPVAL | OP_GETTABUP | OP_SETUPVAL | OP_SETTABUP => exact = true, _ => () } }
+    let no = NONE.to_u64()
+    let id = count
+    let n = i_b(c) - 1
+    let one = Inl {
+        up, at: s.inl[up].first + orig, a: to, n, want: i_c(c).to_i64() - 1, proto: which, first: h.code.to_u64(), kb: h.k.to_u64()
+        cl: f.bits, exact, ups: ups.clone(), tail
+    }
+    if tail { one.up = s.inl[up].up; one.at = s.inl[up].at; one.want = s.inl[up].want }
+    let want = one.want
+    s.inl.push(move one)
+    vm.protos[s.proto].pasted.push(which.to_u32())
+    d.push(mkx(OP_SAME, a.to_i64(), id.to_i64()), orig, up == 0, up, no, NO_VALUES)
+    if tail {
+        for k in 0..n + 1 {
+            d.push(mk(OP_MOVE, (to + k).to_i64(), (a + k).to_i64(), 0, 0), 0, false, id, no, [VNIL, now[a + k], VNIL])
+            now[to + k] = now[a + k]
+        }
+    }
+    let base = to + 1
+    for k in n..h.params.to_u64() { d.push(mk(OP_LOADNIL, (base + k).to_i64(), 0, 0, 0), 0, false, id, no, NO_VALUES); now[base + k] = VNIL }
+    for k in base + std.num.max(n, h.params.to_u64())..256 { now[k] = VNIL }
+    // Where each instruction went, the jumps with where they went from, and the ones to the end.
+    let at: Vec<u64> = []
+    let jumps: Vec<(u64, u64)> = []
+    let ends: Vec<u64> = []
+    let fine = true
+    let k: u64 = 0
+    while fine && k < h.ncode.to_u64() {
+        at.push(d.code.len())
+        let i = vm.code[h.code.to_u64() + k]
+        let op = i_op(i)
+        let ra = base + i_a(i).to_u64()
+        let i2 = moved(i, base.to_i64(), nk.to_i64())
+        let was = [now[ra & 255], now[(base + i_rb(i).to_u64()) & 255], now[(base + i_rc(i).to_u64()) & 255]]
+        match op {
+            OP_RETURN0 | OP_RETURN1 => {
+                if want == 1 { d.push(if op == OP_RETURN1 { mk(OP_MOVE, to.to_i64(), ra.to_i64(), 0, 0) } else { mk(OP_LOADNIL, to.to_i64(), 0, 0, 0) }, k, false, id, no, [VNIL, was[0], VNIL]) }
+                ends.push(d.code.len())
+                d.push(set_k(mkx(OP_JMP, to.to_i64(), 0), true), k, false, id, no, NO_VALUES)
+            }
+            OP_CALL | OP_TAILCALL => {
+                let v = now[ra]
+                if v.tag == NAT && plain_call(v.bits.to_u32(), i) {
+                    d.push(if op == OP_CALL { i2 } else { mk(OP_CALL, ra.to_i64(), i_b(i).to_i64(), 2, 0) }, k, false, id, no, was)
+                    if op == OP_TAILCALL {
+                        if want == 1 { d.push(mk(OP_MOVE, to.to_i64(), ra.to_i64(), 0, 0), k, false, id, no, NO_VALUES) }
+                        ends.push(d.code.len())
+                        d.push(set_k(mkx(OP_JMP, to.to_i64(), 0), true), k, false, id, no, NO_VALUES)
+                    }
+                } else if (op == OP_TAILCALL || i_c(i) == 1 || i_c(i) == 2) && vm.paste_call(mut s, mut d, v, i, ra, id, k, mut now) {
+                    if op == OP_TAILCALL { ends.push(d.code.len()); d.push(set_k(mkx(OP_JMP, to.to_i64(), 0), true), k, false, id, no, NO_VALUES) }
+                } else { fine = false }
+                for r in ra..256 { now[r] = VNIL }
+            }
+            OP_RETURN => (),
+            _ => {
+                if op == OP_JMP { jumps.push((d.code.len(), aim_of(i, k))) }
+                d.push(i2, k, false, id, no, was)
+                vm.follow(mut now, i, base, ks, ups, s.seen)
+            }
+        }
+        k += 1
+    }
+    if !fine {
+        d.cut(size)
+        s.inl.truncate(count)
+        s.ks.truncate(nk)
+        vm.protos[s.proto].pasted.truncate(marks)
+        return false
+    }
+    for j in 0..jumps.len() { let (x, y) = jumps[j]; d.aim[x] = at[y] }
+    for j in 0..ends.len() { d.aim[ends[j]] = d.code.len() }
+    s.regs = std.num.max(s.regs, std.num.max(base + h.stack.to_u64(), a + i_b(c)) + 1)
+    for r in to..256 { now[r] = VNIL }
+    true
+}
+
+/// Puts the code of small functions and methods in the place of their calls.
+priv fn Vm.paste(mut vm: Vm, mut s: Gen) {
     let n = s.code.len()
     let no = NONE.to_u64()
     let d = Draft.new()
     let from: Vec<u64> = []
-    let inner = Vec.filled<bool>(0, false)
+    let own: Vec<bool> = []
+    let now = s.seen.clone()
     for i in 0..n {
         from.push(d.code.len())
         let c = s.code[i]
-        let f = if i_op(c) == OP_CALL && i_b(c) != 0 && i_c(c) == 2 { vm.called(s, i) } else { VNIL }
-        let which = if f.tag == FN { vm.clos[f.bits].proto.to_u64() } else { p }
-        let fine = which < vm.hot.len() && which != p && d.code.len() < 2000 && vm.pastes(which)
-        let h = if fine { vm.hot[which] } else { vm.hot[p] }
-        let nk = s.ks.len()
-        if !fine || s.temps + h.stack.to_u64() + 6 > 250 || nk + h.nk.to_u64() > 60000 {
-            d.push(c, i, true, 0, aim_of(c, i))
-            inner.push(false)
+        let a = i_a(c).to_u64()
+        let was = now.clone()
+        if i_op(c) == OP_CALL && i_b(c) != 0 && (i_c(c) == 1 || i_c(c) == 2) && vm.paste_call(mut s, mut d, now[a], c, a, 0, i, mut now) {
+            while own.len() < d.code.len() { own.push(false) }
+            now = move was
+            for r in a..256 { now[r] = s.seen[r] }
             continue
         }
-        for k in 0..h.nk.to_u64() { s.ks.push(vm.k[h.k.to_u64() + k]) }
-        s.regs = std.num.max(s.regs, s.temps + h.stack.to_u64() + 1)
-        let a = i_a(c).to_i64()
-        let t = s.temps.to_i64()
-        d.push(mkx(OP_SAME, a, which.to_i64()), i, true, i, no)
-        // Where the function's registers are: an argument that it never changes stays where it is.
-        let to: Vec<u64> = []
-        for r in 0..256 { to.push(s.temps + r) }
-        for k in 0..h.params.to_i64() {
-            let same = k + 1 < i_b(c).to_i64()
-            for x in 0..h.ncode.to_u64() {
-                let w = vm.code[h.code.to_u64() + x]
-                if sets_a(i_op(w)) && k >= i_a(w).to_i64() && k <= i_a(w).to_i64() + (if i_op(w) == OP_LOADNIL { i_b(w).to_i64() } else { 0 }) { same = false }
-            }
-            if same { to[k.to_u64()] = (a + 1 + k).to_u64(); continue }
-            d.push(if k + 1 < i_b(c).to_i64() { mk(OP_MOVE, t + k, a + 1 + k, 0, 0) } else { mk(OP_LOADNIL, t + k, 0, 0, 0) }, i, false, i, no)
-        }
-        let start = d.code.len()
-        // A return takes two instructions.
-        let at: Vec<u64> = []
-        let size: u64 = 0
-        for k in 0..h.ncode.to_u64() {
-            at.push(start + size)
-            let op = i_op(vm.code[h.code.to_u64() + k])
-            size += if op == OP_RETURN0 || op == OP_RETURN1 { 2 } else { 1 }
-        }
-        at.push(start + size)
-        for k in 0..h.ncode.to_u64() {
-            let x = vm.code[h.code.to_u64() + k]
-            let op = i_op(x)
-            if op == OP_RETURN0 || op == OP_RETURN1 {
-                d.push(if op == OP_RETURN1 { mk(OP_MOVE, a, to[i_a(x)].to_i64(), 0, 0) } else { mk(OP_LOADNIL, a, 0, 0, 0) }, i, false, i, no)
-                d.push(mkx(OP_JMP, 0, 0), i, false, i, start + size)
-            } else { d.push(moved(x, to, nk.to_i64()), i, false, i, if op == OP_JMP { at[aim_of(x, k)] } else { no }) }
-        }
-        while inner.len() < d.code.len() { inner.push(true) }
-        vm.protos[p].pasted.push(which.to_u32())
+        now = move was
+        d.push(c, i, true, 0, aim_of(c, i), NO_VALUES)
+        own.push(true)
+        vm.follow(mut now, c, 0, s.ks, s.upvals, s.seen)
     }
     if d.code.len() == n { return }
     s.guessed = true
-    for i in 0..d.code.len() { if !inner[i] && d.aim[i] != no { if d.aim[i] >= n { return }; d.aim[i] = from[d.aim[i]] } }
+    for i in 0..d.code.len() { if own[i] && d.aim[i] != no { if d.aim[i] >= n { return }; d.aim[i] = from[d.aim[i]] } }
     s.redo(mut d)
 }
 
@@ -1231,15 +1387,15 @@ priv fn Gen.peel(mut s: Gen) -> bool {
             let start = d.code.len()
             for x in from..to + 1 {
                 let aim = aim_of(s.code[x], x)
-                d.push(s.code[x], s.orig[x], false, s.call[x], if aim == no { no } else if x == to { main[from] } else if aim >= from && aim <= to { start + aim - from } else { place[aim] })
+                d.push(s.code[x], s.orig[x], false, s.call[x], if aim == no { no } else if x == to { main[from] } else if aim >= from && aim <= to { start + aim - from } else { place[aim] }, s.was[x])
             }
             // Out of the loop when the first round was the last.
-            d.push(mkx(OP_JMP, 0, 0), s.orig[to], false, 0, main[to] + 1)
+            d.push(mkx(OP_JMP, 0, 0), s.orig[to], false, 0, main[to] + 1, NO_VALUES)
         }
         let aim = aim_of(s.code[i], i)
         let back = false
         for k in 0..loops.len() { if loops[k].1 == i { back = true } }
-        d.push(s.code[i], s.orig[i], s.way_in[i], s.call[i], if aim == no { no } else if back { main[aim] } else { place[aim] })
+        d.push(s.code[i], s.orig[i], s.way_in[i], s.call[i], if aim == no { no } else if back { main[aim] } else { place[aim] }, s.was[i])
     }
     s.redo(mut d)
     true
@@ -1259,7 +1415,28 @@ priv fn Gen.clear(mut s: Gen) {
     s.made = Vec.filled<u8>(n, ANY)
     s.lost = []
     s.final = false
+    s.via = Vec.filled<u32>(n, 0)
 }
+/// What register `r` of instruction `at` probably holds before it.
+priv fn Gen.saw_at(s: Gen, at: u64, r: u64) -> Value {
+    if s.call[at] == 0 { return s.seen[r] }
+    let i = s.code[at]
+    if r == i_rb(i).to_u64() { s.was[at][1] } else if r == i_rc(i).to_u64() { s.was[at][2] } else if r == i_a(i).to_u64() { s.was[at][0] } else { VNIL }
+}
+priv fn Gen.saw(s: Gen, r: u64) -> Value { s.saw_at(s.pc, r) }
+/// The value that upvalue `u` had for instruction `at`.
+priv fn Gen.up_at(s: Gen, at: u64, u: u64) -> Value {
+    let f = s.call[at]
+    if f == 0 { if u < s.upvals.len() { s.upvals[u] } else { VNIL } } else if u < s.inl[f].ups.len() { s.inl[f].ups[u] } else { VNIL }
+}
+/// Whether instruction `i` is from pasted function `f`, or from one pasted into that.
+priv fn Gen.within(s: Gen, i: u64, f: u64) -> bool {
+    let x = s.call[i]
+    while x != 0 { if x == f { return true }; x = s.inl[x].up }
+    false
+}
+/// The number of instruction `at` in `Vm.code`.
+priv fn Gen.number(s: Gen, at: u64) -> u64 { s.inl[s.call[at]].first + s.orig[at] }
 /// The `OP_SAME` that looks at what instruction `i` puts in its register, or 0.
 priv fn Gen.pasted_at(s: Gen, i: u64) -> u64 {
     let a = i_a(s.code[i])
@@ -1276,7 +1453,7 @@ priv fn Vm.find(vm: Vm, mut gen: Gen) {
     for i in 0..gen.code.len() {
         let c = gen.code[i]
         let set = i_op(c) == OP_SETFIELD
-        let t = gen.seen[if set { i_a(c) } else { i_rb(c) }]
+        let t = gen.saw_at(i, (if set { i_a(c) } else { i_rb(c) }).to_u64())
         let k = if set { i_b(c) } else { i_c(c) }
         if (set || i_op(c) == OP_GETFIELD) && t.tag == TAB && k < gen.ks.len() {
             let len = vm.t.v[t.bits].nodes.len()
@@ -1284,9 +1461,18 @@ priv fn Vm.find(vm: Vm, mut gen: Gen) {
             if at != NONE && at.to_u64() != hash32(gen.ks[k].bits).to_u64() & (len - 1) { gen.place[i] = at }
         }
         let v = VNIL
-        if i_op(c) == OP_GETUPVAL && i_b(c) < gen.upvals.len() { v = gen.upvals[i_b(c)] }
-        else if i_op(c) == OP_GETTABUP && i_b(c) < gen.upvals.len() && i_c(c) < gen.ks.len() {
-            let t = gen.upvals[i_b(c)]
+        if i_op(c) == OP_GETUPVAL { v = gen.up_at(i, i_b(c)) }
+        else if i_op(c) == OP_SELF && i_c(c) < gen.ks.len() && gen.saw_at(i, i_rb(c).to_u64()).tag == TAB {
+            let o = gen.saw_at(i, i_rb(c).to_u64()).bits
+            let m = vm.t.v[o].meta
+            let got = vm.t.chain(o, gen.ks[i_c(c)].bits)
+            if got.tag == FN {
+                v = got
+                // `NONE` if the method is the object's own.
+                gen.via[i] = if m == 0 || !vm.t.v[o].get_str(gen.ks[i_c(c)].bits).is_nil() { NONE } else { m }
+            }
+        } else if i_op(c) == OP_GETTABUP && i_c(c) < gen.ks.len() {
+            let t = gen.up_at(i, i_b(c))
             if t.tag == TAB { v = vm.t.v[t.bits].get_str(gen.ks[i_c(c)].bits) }
         } else if i_op(c) == OP_GETFIELD && i > 0 && gen.found[i - 1].tag == TAB && i_a(gen.code[i - 1]) == i_a(c) && i_rb(c) == i_a(c) && i_c(c) < gen.ks.len() {
             v = vm.t.v[gen.found[i - 1].bits].get_str(gen.ks[i_c(c)].bits)
@@ -1319,7 +1505,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
     if n == 0 || n * regs > 1 << 21 { return }
     let gen = Gen {
         j: Asm.new((vm.jit.used + 15) & ~15u64), g: vm.jit
-        code: [], ks: [], first: h.code.to_u64(), pc: 0, regs, orig: [], way_in: [], call: [], temps: regs, redone: [], place: [], mm: vm.mm
+        code: [], ks: [], first: h.code.to_u64(), pc: 0, regs, orig: [], way_in: [], call: [], inl: [], was: [], temps: regs, odd: [], stubs: [], via: [], proto: p, redone: [], place: [], mm: vm.mm
         facts: [], shared: Vec.filled<bool>(256, false), seen: [], upvals: [], names: [], count: NONE.to_u64()
         params: h.params.to_u64(), flags: h.flags
         body: [], out: [], nups: vm.protos[p].ups.len(), kids: [], bad: false
@@ -1328,12 +1514,14 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         lazy: [], made: [], lost: [], final: false, edges: [], raw: [], stops: [], early: false, cold: []
     }
     for f in 0..12 { gen.libm[f] = vm.libm_at(f) }
-    for i in 0..n { gen.code.push(vm.code[gen.first + i]); gen.redone.push(vm.code[gen.first + i]); gen.orig.push(i); gen.way_in.push(true); gen.call.push(0) }
+    for i in 0..n { gen.code.push(vm.code[gen.first + i]); gen.redone.push(vm.code[gen.first + i]); gen.orig.push(i); gen.way_in.push(true); gen.call.push(0); gen.was.push(NO_VALUES) }
+    // The function itself.
+    gen.inl.push(Inl { up: 0, at: 0, a: 0, n: 0, want: 0, proto: p, first: gen.first, kb: 0, cl, exact: true, ups: [], tail: false })
     for i in 0..h.nk.to_u64() { gen.ks.push(vm.k[h.k.to_u64() + i]) }
     for i in 0..256 { gen.seen.push(vm.x.stk[base + i]) }
     for i in 0..vm.clos[cl].up.len() { let u = vm.clos[cl].up[i]; gen.upvals.push(vm.get_up(u)) }
     vm.protos[p].pasted = []
-    if guess { vm.paste(mut gen, p) }
+    if guess && h.flags & F_SPLIT == 0 { vm.paste(mut gen) }
     for i in 0..gen.ks.len() {
         let k = gen.ks[i]
         gen.names.push(if k.tag == STR { inline_id(vm.s.view(k.bits)) } else { NONE })
@@ -1359,6 +1547,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
     gen.find_homes()
     if gen.bad { return }
     for i in 0..n { gen.body[i] = gen.j.label(); let l = gen.j.label(); gen.lead.push(l) }
+    for _i in 0..gen.inl.len() { let l = gen.j.label(); gen.stubs.push(l) }
     let again = Vec.filled<bool>(n, false)
     for (from, to) in gen.jumps() { if to <= from { again[to] = true } }
     let entry = gen.j.here()
@@ -1449,6 +1638,22 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         gen.restore(i)
         gen.go_out()
     }
+    for k in 0..gen.odd.len() {
+        let (l, i) = gen.odd[k]
+        gen.j.bind(l)
+        gen.restore(i)
+        let few = gen.j.label()
+        gen.j.ld(RCX, RBX, VM_HOT)
+        let at = p.to_i64() * HOT_SIZE + H_MISSES
+        gen.j.mi(false, X_ADD, RCX, at, ODD_ONE.to_i64())
+        gen.j.mi(false, X_CMP, RCX, at, (ODD_ONE * JIT_MISSES).to_i64())
+        gen.j.jcc(CC_B, few)
+        gen.j.movi(RCX, p + 1)
+        gen.j.st(RBX, VM_SPLIT, RCX)
+        gen.j.bind(few)
+        gen.go_out()
+    }
+    for f in 1..gen.stubs.len() { gen.stub(f) }
     gen.j.finish()
     let at = gen.j.at
     if at + gen.j.buf.len() > JIT_AREA { return }
@@ -1483,9 +1688,10 @@ priv fn arith_type(a: u8, b: u8) -> u8 {
 /// The code then leaves for any other result. The ways in check types, so that a wrong guess only costs time.
 priv fn Gen.guess_float(s: Gen, x: u32, y: u32, b: u64, c: Src) -> bool {
     if !s.guessing || (x == INT && y == INT) || (x < 128 && x != INT && x != FLT) || (y < 128 && y != INT && y != FLT) { return false }
-    let other = match c { .Reg(r) => s.seen[r].tag, .K(k) => k.tag }
-    let fine = s.seen[b].tag != TAB && other != TAB
-    x == FLT || y == FLT || (fine && ((x > 128 && s.seen[b].tag == FLT) || (y > 128 && other == FLT)))
+    let other = match c { .Reg(r) => s.saw(r).tag, .K(k) => k.tag }
+    let mine = s.saw(b).tag
+    let fine = mine != TAB && other != TAB
+    x == FLT || y == FLT || (fine && ((x > 128 && mine == FLT) || (y > 128 && other == FLT)))
 }
 priv fn Gen.arith_guess(mut s: Gen, x: u8, y: u8, b: u64, c: Src) -> u8 {
     let t = arith_type(x, y)
@@ -1495,7 +1701,7 @@ priv fn Gen.arith_guess(mut s: Gen, x: u8, y: u8, b: u64, c: Src) -> u8 {
 }
 /// `t` if it is known, or else a guess.
 priv fn Gen.or_guess(mut s: Gen, t: u8, b: u64, guess: u32) -> u8 {
-    if t != ANY || !s.guessing || s.seen[b].tag == TAB { return t }
+    if t != ANY || !s.guessing || s.saw(b).tag == TAB { return t }
     s.guessed = true
     guess.to_u8()
 }
@@ -1575,7 +1781,8 @@ priv fn Gen.infer(mut s: Gen) {
             OP_CALL => { result = s.call_type(i, a, t); from = a }
             OP_CONCAT | OP_TAILCALL | OP_VARARG => from = a,
             OP_VARARGPREP => from = 0,
-            OP_JMP => next += i_sbx(i),
+            // The end of a pasted function.
+            OP_JMP => { next += i_sbx(i); if i_k(i) { from = a + 1 } }
             OP_EQ | OP_LT | OP_LE | OP_EQK | OP_EQI | OP_LTI | OP_LEI | OP_GTI | OP_GEI | OP_TEST | OP_TESTSET => {
                 if op == OP_TESTSET && t[a] != t[b] { t[a] = ANY }
                 if pc + 1 >= n { s.bad = true; return }
@@ -1649,7 +1856,48 @@ priv fn reads(i: u64) -> [u64; 3] {
 
 // Looking up `math.sin` once per loop.
 
-priv fn Gen.go_out(mut s: Gen) { s.j.movi(RAX, s.first + s.orig[s.pc]); s.j.far(0xe9, s.g.exit) }
+priv fn Gen.go_out(mut s: Gen) {
+    s.j.movi(RAX, s.number(s.pc))
+    let f = s.call[s.pc]
+    if f == 0 { s.j.far(0xe9, s.g.exit) } else { let l = s.stubs[f]; s.j.jmp(l) }
+}
+/// Makes the frames of pasted function `f` and of those around it, and leaves; eax has the instruction's number.
+priv fn Gen.stub(mut s: Gen, f: u64) {
+    let l = s.stubs[f]
+    s.j.bind(l)
+    let list: Vec<u64> = []
+    let x = f
+    while x != 0 { list.push(x); x = s.inl[x].up }
+    s.j.ldw(R10, R14, F_BASE)
+    s.j.movi(RDX, 0)
+    let k = list.len()
+    while k > 0 {
+        k -= 1
+        let x = list[k]
+        let a = s.inl[x].a.to_i64()
+        s.j.stwi(R14, F_PC, s.inl[x].at.to_i64() + 1)
+        s.j.lea(R14, R14, FRAME_SIZE)
+        s.j.lea(R9, R10, a)
+        s.j.stw(R14, 0, R9)
+        s.j.ri(false, X_ADD, R9, 1)
+        s.j.stw(R14, F_BASE, R9)
+        s.j.ldw(R9, RBP, rb(a.to_u64()))
+        s.j.stw(R14, F_CL, R9)
+        s.j.stwi(R14, F_KB, s.inl[x].kb.to_i64())
+        s.j.stwi(R14, F_NVAR, s.inl[x].n.to_i64())
+        s.j.stwi(R14, F_WANT, s.inl[x].want)
+        for at in [F_CDST, F_SAVED, F_NRET] { s.j.stw(R14, at, RDX) }
+        s.j.stwi(R14, F_KIND, K_LUA.to_i64() | C_CALL.to_i64() << 8 | (if s.inl[x].tail { FL_TAIL.to_i64() << 16 } else { 0 }))
+    }
+    s.j.far(0xe9, s.g.exit)
+}
+/// Leaves if `cc` holds, because of an object or function that was not expected.
+priv fn Gen.leave_odd(mut s: Gen, cc: u8) {
+    if s.early { s.leave(cc); return }
+    let l = s.j.label()
+    s.j.jcc(cc, l)
+    s.odd.push((l, s.pc))
+}
 
 /// The way out of an instruction that may have to call a metamethod, with everything in memory.
 priv fn Gen.go_meta(mut s: Gen) {
@@ -1744,6 +1992,7 @@ priv fn Gen.prove(mut s: Gen, jumps: Vec<(u64, u64)>, from: u64, to: u64, id: u6
         let v = s.found[i]
         let first = i_op(c) != OP_GETFIELD
         if v.tag == NIL || (!first && (i == from || s.known[i - 1].tag != TAB)) { continue }
+        if i_op(c) == OP_SELF { if s.fixed(i_rb(c).to_u64(), from, to) { s.via[i] = 0 } else if s.via[i] == NONE { continue } }
         if v.tag == TAB && (i == to || s.found[i + 1].tag != NAT || i_op(s.code[i + 1]) != OP_GETFIELD || !follows(jumps, i, i + 1)) { continue }
         s.known[i] = v
         if v.tag != TAB { uses += 1 }
@@ -1799,14 +2048,34 @@ priv fn Gen.prove(mut s: Gen, jumps: Vec<(u64, u64)>, from: u64, to: u64, id: u6
     for i in from..to {
         if s.known[i].tag != FN { continue }
         let at = s.pasted_at(i)
-        // Up to the end of the pasted code: the interpreter makes the call again from anywhere in it.
+        // Up to the end of the pasted code, whose frame needs it.
         let end = at
-        while end < to && s.call[end + 1] == s.call[at] { end += 1 }
         if at == 0 || at > to || !follows(jumps, i, at) { continue }
+        let id = i_bx(s.code[at])
+        while end < to && s.within(end + 1, id) { end += 1 }
         s.sure[at] = 0
-        s.spans.push((i, end))
+        // A tail call moves the function first.
+        if !s.inl[id].tail { s.spans.push((i, end)) }
     }
     for i in from..to { if s.known[i].tag == TAB { s.spans.push((i, i + 1)) } }
+}
+
+/// Whether nothing in the loop `from`..`to` changes register `r`.
+priv fn Gen.fixed(s: Gen, r: u64, from: u64, to: u64) -> bool {
+    if s.shared[r] { return false }
+    for i in from..to + 1 {
+        let op = i_op(s.code[i])
+        let a = i_a(s.code[i]).to_u64()
+        let last = match op {
+            OP_FORLOOP | OP_FORPREP | OP_TFORPREP | OP_TFORLOOP => a + 3,
+            OP_CALL | OP_TAILCALL | OP_TFORCALL | OP_CONCAT | OP_VARARG => 255,
+            OP_LOADNIL => a + i_b(s.code[i]),
+            OP_SELF => a + 1,
+            _ => if sets_a(op) && op != OP_SAME { a } else { continue },
+        }
+        if r >= a && r <= last { return false }
+    }
+    true
 }
 
 /// Built-in functions that `natives` has code for, which runs no other function.
@@ -1820,7 +2089,7 @@ priv fn enters(id: u32) -> bool { id == N_PCALL || id == N_YIELD || id == N_RESU
 priv fn stays(op: u8) -> bool {
     match op {
         OP_MOVE | OP_LOADI | OP_LOADF | OP_LOADK | OP_LOADNIL | OP_LOADTRUE | OP_LOADFALSE | OP_LFALSESKIP | OP_JMP | OP_LEN | OP_NOT | OP_UNM | OP_BNOT => true,
-        OP_GETUPVAL | OP_GETTABUP | OP_GETFIELD | OP_GETTABLE | OP_GETI => true,
+        OP_GETUPVAL | OP_GETTABUP | OP_GETFIELD | OP_GETTABLE | OP_GETI | OP_SELF | OP_NEWTABLE => true,
         OP_EQ | OP_LT | OP_LE | OP_EQK | OP_EQI | OP_LTI | OP_LEI | OP_GTI | OP_GEI | OP_TEST | OP_TESTSET | OP_SAME => true,
         _ => op >= OP_ADDI && op <= OP_SHR,
     }
@@ -1828,7 +2097,7 @@ priv fn stays(op: u8) -> bool {
 
 priv fn Gen.same_lookup(s: Gen, a: u64, b: u64) -> bool {
     let x = s.code[a]; let y = s.code[b]
-    if i_op(x) != i_op(y) || i_b(x) != i_b(y) || (i_op(x) == OP_GETTABUP && i_c(x) != i_c(y)) || s.known[a].tag != s.known[b].tag { return false }
+    if s.call[a] != s.call[b] || s.via[a] != s.via[b] || i_op(x) != i_op(y) || i_b(x) != i_b(y) || (i_op(x) != OP_GETUPVAL && i_c(x) != i_c(y)) || s.known[a].tag != s.known[b].tag { return false }
     s.known[a].tag != TAB || i_c(s.code[a + 1]) == i_c(s.code[b + 1])
 }
 
@@ -1855,6 +2124,15 @@ priv fn Gen.check_code(mut s: Gen) {
                 s.upval_at(up)
                 s.j.ld(RCX, RAX, 0)
                 s.j.ldw(RDX, RAX, 8)
+            } else if i_op(s.code[i]) == OP_SELF {
+                let k = s.key(i_c(s.code[i]))
+                if s.via[i] == 0 { s.table_of(i_rb(s.code[i]).to_u64()); s.field(k) } else {
+                    s.j.movi(RAX, s.via[i].to_u64())
+                    s.j.movi(RSI, k.to_u64())
+                    s.j.movi(RDI, hash32(k.to_u64()).to_u64())
+                    s.j.movi(R9, STR.to_u64())
+                    s.shared_call(s.g.chain_from)
+                }
             } else { let k = s.key(i_c(s.code[i])); s.table_up(up); s.field(k) }
             s.expect(s.known[i])
             if s.known[i].tag == FN {
@@ -1862,7 +2140,7 @@ priv fn Gen.check_code(mut s: Gen) {
                 s.j.movi(RAX, s.known[i].bits)
                 s.j.shift(true, 4, RAX, 5)
                 s.j.rm(true, X_ADD, RAX, RBX, VM_CLOS)
-                s.j.mi(false, X_CMP, RAX, 24, i_bx(s.code[s.pasted_at(i)]).to_i64())
+                s.j.mi(false, X_CMP, RAX, 24, s.inl[i_bx(s.code[s.pasted_at(i)])].proto.to_i64())
                 s.leave(CC_NE)
             }
             if s.known[i].tag == TAB {
@@ -1874,9 +2152,10 @@ priv fn Gen.check_code(mut s: Gen) {
             }
             // The loop assigns to another upvalue: not to this one by another name.
             for k in 0..n {
-                if s.loops[k] != id.to_u32() || i_op(s.code[k]) != OP_SETUPVAL { continue }
-                s.j.ldw(RAX, R13, up.to_i64() * 4)
-                s.j.rm(false, X_CMP, RAX, R13, i_b(s.code[k]).to_i64() * 4)
+                if s.loops[k] != id.to_u32() || i_op(s.code[k]) != OP_SETUPVAL || i_op(s.code[i]) == OP_SELF { continue }
+                s.up_id(RAX, i, up)
+                s.up_id(RCX, k, i_b(s.code[k]))
+                s.j.rr(false, X_CMP, RAX, RCX)
                 s.leave(CC_E)
             }
             s.out[i] = out
@@ -1942,7 +2221,7 @@ priv fn Gen.find_homes(mut s: Gen) {
             let op = i_op(s.code[i])
             let light = s.known[i].tag != NIL || is_math(s.sure[i])
             match op {
-                OP_NEWTABLE | OP_CLOSURE | OP_CLOSE | OP_SETLIST | OP_VARARGPREP => ints.truncate(1),
+                OP_CLOSURE | OP_CLOSE | OP_SETLIST | OP_VARARGPREP => ints.truncate(1),
                 OP_MOVE | OP_LOADI | OP_LOADF | OP_LOADK | OP_LOADNIL | OP_LOADTRUE | OP_LOADFALSE | OP_LFALSESKIP | OP_JMP | OP_FORLOOP | OP_SAME
                 | OP_EQ | OP_LT | OP_LE | OP_EQK | OP_EQI | OP_LTI | OP_LEI | OP_GTI | OP_GEI | OP_TEST | OP_TESTSET => (),
                 _ => if !light && (op < OP_ADDI || op > OP_SHR) && op != OP_UNM && op != OP_BNOT && op != OP_NOT && ints.len() > 3 { ints.truncate(3) },
@@ -1985,7 +2264,7 @@ priv fn Gen.find_lazy(mut s: Gen, jumps: Vec<(u64, u64)>, from: u64, to: u64, id
         if s.facts[i * s.regs] == UNSEEN { continue }
         let op = i_op(s.code[i])
         if stays(op) || op == OP_FORLOOP || op == OP_SETTABLE || op == OP_SETI || op == OP_SETFIELD || op == OP_SETTABUP || op == OP_SETUPVAL { continue }
-        if op == OP_CALL && is_math(s.sure[i]) && i_b(s.code[i]) != 0 { continue }
+        if op == OP_CALL && (is_math(s.sure[i]) || s.sure[i] == N_SETMETATABLE) && i_b(s.code[i]) != 0 { continue }
         return
     }
     let live = s.needed(jumps, from, to)
@@ -2051,11 +2330,11 @@ priv fn Gen.needed(s: Gen, jumps: Vec<(u64, u64)>, from: u64, to: u64) -> Vec<bo
                     if op == OP_SETTABLE { now[b] = true }
                     if !i_k(c) { now[cc] = true }
                 }
-                OP_JMP | OP_SAME => (),
+                OP_JMP => if i_k(c) { for r in a + 1..n { now[r] = false } },
+                OP_SAME => (),
                 OP_LOADI | OP_LOADF | OP_LOADK | OP_LOADTRUE | OP_LOADFALSE | OP_LFALSESKIP | OP_GETUPVAL | OP_GETTABUP => now[a] = false,
                 _ => { now[a] = false; now[b] = true; if op >= OP_ADD && op <= OP_SHR { now[cc] = true } }
             }
-            if s.call[i] != 0 { let x = s.orig[i]; let c = s.redone[x]; for r in i_a(c).to_u64()..i_a(c).to_u64() + i_b(c) { now[r] = true } }
             for r in 0..n { if now[r] && !live[(i - from) * n + r] { live[(i - from) * n + r] = true; changed = true } }
         }
     }
@@ -2311,7 +2590,7 @@ priv fn Gen.arith(mut s: Gen, op: u8, a: u64, b: u64, c: Src) {
     let guess = arith_type(s.fact(b).to_u8(), tc.to_u8()) == ANY && s.guess_float(s.fact(b), tc, b, c)
     let ints = s.may(b, INT) && s.may_src(c, INT) && !guess
     let floats = s.may(b, FLT) && s.may_src(c, FLT)
-    let hint = s.seen[b].tag == FLT || (match c { .Reg(r) => s.seen[r].tag == FLT, .K(k) => k.tag == FLT })
+    let hint = s.saw(b).tag == FLT || (match c { .Reg(r) => s.saw(r).tag == FLT, .K(k) => k.tag == FLT })
     if floats && (hint || !ints) && c is .Reg(r) {
         let l = s.j.label()
         s.guard(b, FLT, l)
@@ -2630,10 +2909,22 @@ priv fn Gen.table_up(mut s: Gen, u: u64) {
     s.j.table(RAX)
 }
 
+/// `reg` = the number in `Vm.ups` of upvalue `u` of the function that instruction `at` is from.
+priv fn Gen.up_id(mut s: Gen, reg: u8, at: u64, u: u64) {
+    let f = s.call[at]
+    if u >= (if f == 0 { s.nups } else { s.inl[f].ups.len() }) { s.bad = true }
+    if f == 0 { s.j.ldw(reg, R13, u.to_i64() * 4); return }
+    // `OP_SAME` made sure of the closure, but the loop's check runs before that.
+    s.j.movi(reg, s.inl[f].cl)
+    s.j.shift(true, 4, reg, 5)
+    s.j.rm(true, X_ADD, reg, RBX, VM_CLOS)
+    if s.early { s.j.mi(false, X_CMP, reg, 24, s.inl[f].proto.to_i64()); s.leave(CC_NE) }
+    s.j.ld(reg, reg, 0)
+    s.j.ldw(reg, reg, u.to_i64() * 4)
+}
 /// `rax` = the address of upvalue `u`.
 priv fn Gen.upval(mut s: Gen, u: u64) {
-    if u >= s.nups { s.bad = true }
-    s.j.ldw(RAX, R13, u.to_i64() * 4)
+    s.up_id(RAX, s.pc, u)
     s.j.shift(true, 4, RAX, 5)
     s.j.rm(true, X_ADD, RAX, RBX, VM_UPS)
 }
@@ -2916,8 +3207,8 @@ priv fn Gen.guess(s: Gen, a: u64) -> u32 {
         let v = match i_op(i) {
             OP_GETFIELD | OP_GETTABUP if s.found[at].tag == NAT => return s.found[at].bits.to_u32(),
             OP_GETFIELD | OP_GETTABUP | OP_SELF => return if i_c(i) < s.names.len() { s.names[i_c(i)] } else { NONE },
-            OP_MOVE => s.seen[i_rb(i)],
-            OP_GETUPVAL => if i_b(i) < s.upvals.len() { s.upvals[i_b(i)] } else { VNIL },
+            OP_MOVE => s.saw_at(at, i_rb(i).to_u64()),
+            OP_GETUPVAL => s.up_at(at, i_b(i)),
             _ => VNIL,
         }
         return if v.tag == NAT { v.bits.to_u32() } else { NONE }
@@ -3718,6 +4009,37 @@ priv fn Gen.ret(mut s: Gen, a: u64, n: u64) {
     s.j.r(0, false, 0xff, 4, RCX)
 }
 
+/// `OP_SELF` when the loop's check has found the method: makes sure of the object's metatable and that it has no field
+/// with that name, unless it is always the same object.
+priv fn Gen.known_method(mut s: Gen, a: u64, b: u64, i: u64) {
+    if s.via[s.pc] != 0 {
+        let k = s.key(i_c(i))
+        let look = s.j.label(); let step = s.j.label(); let none = s.j.label()
+        if s.fact(b) != TAB { s.j.mi(false, X_CMP, RBP, rt(b), TAB.to_i64()); s.leave_odd(CC_NE) }
+        s.get(RAX, b)
+        s.j.table(RAX)
+        s.j.mi(false, X_CMP, RAX, T_META, s.via[s.pc].to_i64())
+        s.leave_odd(CC_NE)
+        s.j.movi(RDX, hash32(k.to_u64()).to_u64())
+        s.j.main_node(RDX, none)
+        s.j.bind(look)
+        s.j.mi(true, X_CMP, RCX, 0, k)
+        s.j.jcc(CC_NE, step)
+        s.j.mi(false, X_CMP, RCX, N_KT, STR.to_i64())
+        s.j.jcc(CC_NE, step)
+        s.j.mi(false, X_CMP, RCX, N_VT, 0)
+        s.leave_odd(CC_NE)
+        s.j.jmp(none)
+        s.j.bind(step)
+        s.j.next_node(none)
+        s.j.jmp(look)
+        s.j.bind(none)
+    }
+    s.get(RDX, b)
+    s.j.st(RBP, rb(a + 1), RDX)
+    s.tag(a + 1, TAB)
+}
+
 /// The code of one instruction.
 @overflow(wrap)
 priv fn Gen.one(mut s: Gen, i: u64) {
@@ -3731,6 +4053,7 @@ priv fn Gen.one(mut s: Gen, i: u64) {
     let v: Src = if i_k(i) { .K(kc) } else { .Reg(c) }
     if a + 4 >= 256 { s.stop(); return }
     if s.known[s.pc].tag != NIL {
+        if op == OP_SELF { s.known_method(a, b, i) }
         for k in 0..s.spans.len() { if s.spans[k].0 == s.pc { return } }
         s.put_bits(RBP, rb(a), s.known[s.pc].bits)
         s.tag(a, s.known[s.pc].tag)
@@ -3739,12 +4062,14 @@ priv fn Gen.one(mut s: Gen, i: u64) {
     match op {
         OP_SAME => {
             if s.sure[s.pc] != NONE { return }
-            s.need(a, FN)
+            let f = i_bx(i)
+            if s.fact(a) != FN { s.j.mi(false, X_CMP, RBP, rt(a), FN.to_i64()); s.leave_odd(CC_NE) }
+            if s.inl[f].exact { s.j.mi(true, X_CMP, RBP, rb(a), s.inl[f].cl.to_i64()); s.leave_odd(CC_NE) }
             s.get(RAX, a)
             s.j.shift(true, 4, RAX, 5)
             s.j.rm(true, X_ADD, RAX, RBX, VM_CLOS)
-            s.j.mi(false, X_CMP, RAX, 24, i_bx(i).to_i64())
-            s.leave(CC_NE)
+            s.j.mi(false, X_CMP, RAX, 24, s.inl[f].proto.to_i64())
+            s.leave_odd(CC_NE)
         }
         OP_MOVE => {
             let t = s.fact(b)

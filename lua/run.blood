@@ -115,6 +115,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
             let at = vm.jat[pc]
             let from = pc
             if at != 0 {
+                vm.x.frames.reserve(8)
                 Native.enter(mut vm, vm.jc[0] + at.to_u64())
                 if vm.jc[4] != 0 { vm.jc[4] = 0; return }
                 fi = vm.x.frames.len() - 1
@@ -123,11 +124,19 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 cl = vm.x.frames[fi].cl.to_u64()
                 kb = vm.x.frames[fi].kb.to_u64()
                 one = vm.code[pc]
-                if pc == from {
+                if vm.jc[JC_SPLIT] != 0 {
+                    let p = vm.jc[JC_SPLIT] - 1
+                    vm.jc[JC_SPLIT] = 0
+                    vm.hot[p].flags |= F_SPLIT
+                    for up in 0..std.num.min(vm.x.frames.len(), 8) {
+                        let f = vm.x.frames[fi - up]
+                        if f.kind == K_LUA && vm.clos[f.cl].proto.to_u64() == p { vm.jit_compile(p, f.base.to_u64(), f.cl.to_u64(), true); break }
+                    }
+                } else if pc == from {
                     let p = vm.clos[cl].proto.to_u64()
-                    if vm.hot[p].misses < JIT_MISSES {
+                    if vm.hot[p].misses != NONE && vm.hot[p].misses % ODD_ONE < JIT_MISSES {
                         vm.hot[p].misses += 1
-                        if vm.hot[p].misses == JIT_MISSES { vm.jit_compile(p, base, cl, false) }
+                        if vm.hot[p].misses % ODD_ONE == JIT_MISSES { vm.jit_compile(p, base, cl, false) }
                     }
                 }
             }

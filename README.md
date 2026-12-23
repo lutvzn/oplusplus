@@ -35,7 +35,7 @@ Provide `opp.Native.Off` to only interpret. For machine code, also depend on `na
 
 ## How it gets fast
 
-A function or loop that has run 40 times becomes x86-64 machine code (`lua/jit.blood`), on Linux only; elsewhere everything is interpreted. The busiest numbers of each innermost loop stay in CPU registers. The code of short functions that change nothing goes straight into the loops that call them. What the machine code does not cover, it hands to the interpreter one instruction at a time. Code memory is never writable and executable at once.
+A function or loop that has run 40 times becomes x86-64 machine code (`lua/jit.blood`), on Linux only; elsewhere everything is interpreted. The busiest numbers of each innermost loop stay in CPU registers. The code of short functions and methods goes straight into the code that calls them, and a loop looks up the methods it uses only once. What the machine code does not cover, it hands to the interpreter one instruction at a time. Code memory is never writable and executable at once.
 
 ## Use from C, Python and others
 
@@ -65,29 +65,29 @@ Each part runs on the normal build and on one that compiles everything the first
 
 ## Speed
 
-O++ is faster than PUC Lua in all 24 benchmarks, from **1.6×** to **12.5×**.
+O++ is faster than PUC Lua in all 24 benchmarks, from **1.6×** to **17.1×**.
 
 Speedup is the CPU cycles used by PUC Lua 5.5.1 (`-O2`) divided by those used by profile-guided O++, the median of 3 runs on an Intel Core i7-13620H. The dashed **1×** line marks parity. [`bench/run.sh`](bench/run.sh) measures wall time.
 
-![Bar chart of O++ speedup over PUC Lua on 24 benchmarks: from 12.5× for loop down to 1.6× for sieve.](assets/speed-dark.svg)
+![Bar chart of O++ speedup over PUC Lua on 24 benchmarks: from 17.1× for inherit down to 1.6× for sieve.](assets/speed-dark.svg)
 
 <details>
 <summary>Benchmark values</summary>
 
 | Benchmark | Speedup | Benchmark | Speedup |
 |:--|--:|:--|--:|
-| loop | 12.5× | oop | 3.5× |
-| spectral | 11.2× | sort | 3.3× |
-| mathy | 10.6× | coro | 3.2× |
-| mandel | 9.0× | strops | 2.8× |
-| pairs | 6.4× | queens | 2.7× |
-| insert | 6.0× | fib | 2.4× |
-| vararg | 4.6× | strbuild | 2.2× |
-| nbody | 4.5× | inherit | 2.2× |
-| pcall | 4.2× | strings | 2.2× |
-| meta | 3.6× | gc | 2.2× |
-| closures | 3.6× | trees | 1.9× |
-| matmul | 3.5× | sieve | 1.6× |
+| inherit | 17.1× | meta | 3.6× |
+| loop | 12.5× | matmul | 3.5× |
+| spectral | 11.1× | coro | 3.2× |
+| mathy | 10.5× | sort | 3.1× |
+| mandel | 9.0× | queens | 2.7× |
+| pairs | 6.8× | strops | 2.7× |
+| insert | 5.8× | fib | 2.4× |
+| vararg | 5.0× | strbuild | 2.2× |
+| nbody | 4.5× | gc | 2.2× |
+| oop | 4.5× | strings | 2.2× |
+| pcall | 4.2× | trees | 1.9× |
+| closures | 3.8× | sieve | 1.6× |
 
 </details>
 
