@@ -221,6 +221,9 @@ pub struct Vm {
     pub uds: Vec<Udata>
     pub free_uds: Vec<u32>
     pub free_thrs: Vec<u32>
+    /// The last coroutines that got a whole stack; the next one takes that of the first of them. `lender` is its place.
+    pub lent: [u32; 64]
+    pub lender: u64
     pub free_protos: Vec<u32>
     pub free_code: Vec<(u32, u32)>
     pub free_k: Vec<(u32, u32)>
@@ -256,6 +259,8 @@ priv const MM_NAMES: str = "__index __newindex __gc __mode __len __eq __add __su
 
 /// Slots kept free above every frame, so a frame's 256 registers and a native's results always fit.
 pub const SLACK: u64 = 600
+/// How long a coroutine's stack is while it runs, at least. Most of those that wait have only what they need.
+const WHOLE: u64 = SLACK * 2
 priv const MAX_STACK: u64 = 1000000
 pub const MAX_DEPTH_CALLS: u32 = 200
 
@@ -282,7 +287,7 @@ pub fn Vm.blank(stack: u64) -> Vm {
         basemeta: [0; 12]
         buf: std.bytes.Bytes.new()
         protos: [], thrs: [], uds: []
-        free_clos: [], free_ups: [], free_uds: [], free_thrs: [], free_protos: [], free_code: [], free_k: []
+        free_clos: [], free_ups: [], free_uds: [], free_thrs: [], lent: [0; 64], lender: 0, free_protos: [], free_code: [], free_k: []
         globals: 0, registry: 0, loaded: 0
         gc: Gc.new()
         lib: Lib.new()
@@ -290,8 +295,18 @@ pub fn Vm.blank(stack: u64) -> Vm {
     }
 }
 
+/// Address space for each of the long lists, which takes no memory until it is used. A list this long also grows without
+/// being copied, as the C library moves blocks of over 32 MB by their pages.
+priv const ROOM: u64 = 40 << 20
+
 pub fn Vm.new() -> Vm {
     let vm = Vm.blank(SLACK * 2)
+    vm.t.v.reserve(ROOM / std.mem.size_of<Table>())
+    vm.t.free.reserve(ROOM / 4)
+    vm.s.ents.reserve(ROOM / std.mem.size_of<StrEnt>())
+    vm.s.blob.reserve(ROOM)
+    vm.clos.reserve(ROOM / std.mem.size_of<Closure>())
+    vm.ups.reserve(ROOM / std.mem.size_of<Upval>())
     intern_words(mut vm.s)
     let i: u64 = 0
     for w in std.text.split(MM_NAMES, " ") {
@@ -677,6 +692,8 @@ fn Vm.unwind(mut vm: Vm) needs { Sys } fails { Throw } {
     vm.close_ups(level)
     vm.x.frames.truncate(vm.x.frames.len() - 1)
     vm.overflow = false
+    // The room above the limit was only for the handler.
+    if vm.x.stk.len() > MAX_STACK + SLACK { vm.x.stk.truncate(MAX_STACK + SLACK) }
     vm.put(p.func.to_u64(), Value.bool(false))
     vm.put(p.func.to_u64() + 1, vm.err)
     vm.err = VNIL
@@ -883,7 +900,7 @@ pub fn Vm.new_thread(mut vm: Vm, f: Value) -> u32 {
     x.hmask = vm.x.hmask
     x.hcount = vm.x.hcount
     x.hleft = vm.x.hcount
-    vm.t.fresh += 1000 + SLACK * 2 * VAL_COST
+    vm.t.fresh += 1000
     let th = Thread { x: move x, status: T_NEW, from: 0, err: VNIL, mark: vm.t.born, live: true, idle: false }
     let n = vm.free_thrs.len()
     if n > 0 {
@@ -932,9 +949,45 @@ fn Vm.room(mut vm: Vm, co: u32, n: u64) {
     let top = vm.thrs[co].x.top + n
     // Machine code checks for the same.
     if size >= top + SLACK + 256 { return }
-    let stk = Vec.filled<Value>(top + SLACK * 2, VNIL)
+    if top + SLACK + 256 <= WHOLE {
+        // Best that of the last one, if it is done already.
+        let last = (vm.lender + vm.lent.len() - 1) % vm.lent.len()
+        let old = vm.lent[last].to_u64()
+        if old < vm.thrs.len() && vm.thrs[old].status == T_DEAD && vm.has_spare(old) { vm.lent[last] = co; vm.trade(old, co.to_u64()); return }
+        old = vm.lent[vm.lender].to_u64()
+        vm.lent[vm.lender] = co
+        vm.lender = (vm.lender + 1) % vm.lent.len()
+        if vm.has_spare(old) { vm.trade(old, co.to_u64()); return }
+    }
+    let stk = Vec.filled<Value>(top + WHOLE, VNIL)
+    vm.t.fresh += (top + WHOLE) * VAL_COST
     for i in 0..size { stk[i] = vm.thrs[co].x.stk[i] }
     vm.thrs[co].x.stk = move stk
+}
+
+/// Whether thread `id` waits, or is done, with a whole stack. Not one that is about to be swept: what is on its stack
+/// may be gone already.
+fn Vm.has_spare(vm: Vm, id: u64) -> bool {
+    if id >= vm.thrs.len() || id.to_u32() == vm.cur || !vm.thrs[id].live { return false }
+    let st = vm.thrs[id].status
+    let size = vm.thrs[id].x.stk.len()
+    (st == T_YIELDED || st == T_DEAD) && size >= WHOLE && size < WHOLE * 2 && vm.thrs[id].x.top <= WHOLE
+        && (vm.t.phase != GC_SWEEP || vm.thrs[id].mark == vm.gc.mark)
+}
+
+/// Thread `a` gives its whole stack to `b`, and gets the small one of `b` for the values that it needs to keep.
+fn Vm.trade(mut vm: Vm, a: u64, b: u64) {
+    let whole = std.mem.replace(mut vm.thrs[a].x.stk, [])
+    let small = std.mem.replace(mut vm.thrs[b].x.stk, [])
+    let keep = vm.thrs[a].x.top
+    let n = small.len()
+    for i in 0..std.num.min(keep, n) { let v = small[i]; small[i] = whole[i]; whole[i] = v }
+    if keep > n { small.reserve(keep - n) }
+    for i in n..keep { small.push(whole[i]) }
+    for i in keep..n { whole[i] = small[i] }
+    small.truncate(keep)
+    vm.thrs[a].x.stk = move small
+    vm.thrs[b].x.stk = move whole
 }
 
 /// Starts or continues thread `co` with the `n` values from slot `from` on. `kind` says who asks:

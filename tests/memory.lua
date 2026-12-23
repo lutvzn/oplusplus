@@ -1,6 +1,25 @@
 -- Memory must not grow without end in programs that run for long.
 local function used() collectgarbage() collectgarbage() return collectgarbage("count") / 1024 end
 
+-- Waiting coroutines are small from the start, not only after a collection.
+do
+  local function rss()
+    local f = io.open("/proc/self/status")
+    if not f then return 0 end
+    local s = f:read("a") f:close()
+    return tonumber(s:match("VmRSS:%s+(%d+)")) * 1024
+  end
+  used()
+  local list, before = {}, rss()
+  collectgarbage("stop")
+  for i = 1, 30000 do list[i] = coroutine.wrap(function(a) while true do a = a + coroutine.yield(a) end end) list[i](i) end
+  local each = (rss() - before) / 30000
+  collectgarbage("restart")
+  assert(each < 3000, each)
+  for round = 1, 3 do for i = 1, 30000 do assert(list[i](1) == i + round) end end
+end
+used()
+
 -- Garbage with finalizers: waiting for them must not make every cycle longer than the last.
 do
   local done, most = 0, 0
@@ -53,6 +72,18 @@ do
   used()
   for i = 1, 100 do assert(not pcall(list[i])) assert(coroutine.close(two[i])) end
   assert(closed == 200)
+end
+
+-- The stack's limit is the same again after a message handler had some room above it.
+do
+  collectgarbage("stop")
+  local function fits(n) return (pcall(function() return select("#", table.unpack({}, 1, n)) end)) end
+  local function deep() return 1 + deep() end
+  local low, high = 1, 1 << 21
+  while high - low > 1 do local mid = (low + high) // 2 if fits(mid) then low = mid else high = mid end end
+  assert(not xpcall(deep, function() return pcall(deep) end))
+  assert(fits(low) and not fits(low + 1))
+  collectgarbage("restart")
 end
 
 -- Code that comes and goes, more than the area for machine code can hold.
