@@ -29,7 +29,7 @@
       <path d="M112 513h67.4a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
       <path d="M112 535h66.1a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
       <path d="M112 557h65.7a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 579h56.5a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
+      <path d="M112 579h49.9a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
       <path d="M112 601h48.5a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
     </g>
     <path d="M144 86V620" stroke="#b8b0ac" stroke-width="1.5" stroke-dasharray="6 4"/>
@@ -82,7 +82,7 @@
       <text x="193.4" y="524">2.2×</text>
       <text x="192.1" y="546">2.2×</text>
       <text x="191.7" y="568">2.2×</text>
-      <text x="182.5" y="590">1.9×</text>
+      <text x="175.9" y="590">1.7×</text>
       <text x="174.5" y="612">1.6×</text>
     </g>
     <g font-size="13" text-anchor="middle" fill="#b8b0ac">

@@ -86,7 +86,7 @@ Speedup is the CPU cycles used by PUC Lua 5.5.1 (`-O2`) divided by those used by
 | vararg | 5.0× | strbuild | 2.2× |
 | nbody | 4.5× | gc | 2.2× |
 | oop | 4.5× | strings | 2.2× |
-| pcall | 4.2× | trees | 1.9× |
+| pcall | 4.2× | trees | 1.7× |
 | closures | 3.8× | sieve | 1.6× |
 
 </details>
