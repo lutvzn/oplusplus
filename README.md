@@ -58,3 +58,7 @@ CPU cycles of PUC Lua 5.5.1 (`-O2`) divided by those of the profile-guided O++, 
 - `io.popen` runs the command to its end before the script goes on.
 - The collector stops the program for a full collection each time.
 - `os.clock` is wall time, and `%Z` in `os.date` prints an offset.
+
+## License
+
+MIT, see `LICENSE`. O++ follows the design of [PUC Lua](https://www.lua.org), which has the same license, so its copyright notice is included.
