@@ -1,0 +1,26 @@
+#!/bin/bash
+# Random programs: tests/fuzz.sh LUA OPP..., with a reference lua and one or more builds of O++ (absolute paths).
+# COUNT programs of each kind, from number SEED on; what differs stays in out/fuzz. Needs python3.
+[ $# -ge 2 ] || { echo "usage: [SEED=n] [COUNT=n] tests/fuzz.sh LUA OPP..."; exit 2; }
+root=$(cd "$(dirname "$0")/.."; pwd); export root; mkdir -p "$root/out/fuzz"
+seed=${SEED:-$RANDOM$RANDOM}; count=${COUNT:-300}
+one() { # kind, number, interpreters
+  kind=$1 n=$2 ref=$3; shift 3; w=$(mktemp -d); cd "$w" || exit; f=$kind-$n.lua
+  python3 "$root/tests/fuzz/$kind.py" "$n" >"$f"
+  # A traceback ends at C code whose name depends on how the interpreter itself was written.
+  run() { (exec -a lua timeout "$1" "$2" "$f") >"$3" 2>&1; echo "exit $?" >>"$3"; sed -i -E "s|^\S*/?$(basename "$2"): |lua: |; s/\[C\]: in (\?|function 'xpcall')$/[C]/" "$3"; }
+  run 5 "$ref" want
+  if [ "$(tail -1 want)" = "exit 124" ]; then echo "$kind slow"; else
+    result=same
+    for b; do run 25 "$b" got; cmp -s want got || { result="DIFFERENT out/fuzz/$f with $b"; cp "$f" "$root/out/fuzz/"; }; done
+    echo "$kind $result"
+  fi
+  rm -rf "$w"
+}
+export -f one
+echo "random programs from seed $seed"
+export ref=$1; shift; export builds="$*"
+results=$(for kind in general coroutines numbers inline format; do for ((i = 0; i < count; i++)); do echo $kind $((seed + i)); done; done |
+  xargs -P 6 -L 1 bash -c 'one "$0" "$1" "$ref" $builds' | sort | uniq -c)
+echo "$results"
+[ "$(grep -oE '[0-9]+ [a-z]+ (same|slow)$' <<<"$results" | awk '{n += $1} END {print n + 0}')" = $((count * 5)) ]

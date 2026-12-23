@@ -2538,7 +2538,11 @@ priv fn Gen.equal(mut s: Gen, i: u64, a: u64, b: u64) {
     s.j.bind(other)
     s.j.rr(false, X_XOR, RAX, RCX)
     s.j.ri(false, X_CMP, RAX, (INT ^ FLT).to_i64())
-    s.leave(CC_E)
+    s.j.jcc(CC_NE, no)
+    // So is a boolean and a table, which must not get to `__eq`.
+    s.j.ri(false, X_SUB, RCX, INT.to_i64())
+    s.j.ri(false, X_CMP, RCX, 1)
+    s.leave(CC_BE)
     s.j.jmp(no)
 }
 

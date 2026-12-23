@@ -193,6 +193,8 @@ priv fn push_special(mut out: std.bytes.Bytes, x: f64, upper: bool) -> bool {
 
 /// `x` in scientific form: its digits without the dot (`prec + 1` of them) and its exponent.
 priv fn sci_digits(x: f64, prec: u64, mut digits: std.bytes.Bytes) -> i64 {
+    // The library has 17 digits at most.
+    if prec > 16 || x >= 9223372036854775808.0 { return exact_digits(x, prec, false, mut digits) }
     let s = std.text.fmt_f64_sci(x, prec)
     let b: [u8] = s
     let i: u64 = 0
@@ -215,6 +217,73 @@ priv fn sci_digits(x: f64, prec: u64, mut digits: std.bytes.Bytes) -> i64 {
     e
 }
 
+/// `sci_digits` for any precision, with a tie rounded to the even digit. With `fixed`, `prec` counts decimals instead,
+/// and the first digit stands for 1 or more.
+@overflow(wrap)
+priv fn exact_digits(x: f64, prec: u64, fixed: bool, mut digits: std.bytes.Bytes) -> i64 {
+    let bits = x.to_bits()
+    let m = bits & 0xfffffffffffff
+    let b = (bits >> 52).to_i64() - 1075
+    if b > -1075 { m |= 1 << 52 } else { b = -1074 }
+    if m == 0 {
+        for _i in 0..prec + 1 { digits.push_byte('0') }
+        return 0
+    }
+    // x = m * 2^b, or m * 5^-b / 10^-b. In parts of nine digits, the lowest first.
+    let big: Vec<u64> = [m % 1000000000, m / 1000000000]
+    let left = if b < 0 { -b } else { b }
+    while left > 0 {
+        let n = if left > 12 { 12 } else { left }
+        let by: u64 = 1
+        for _i in 0..n { by *= if b < 0 { 5 } else { 2 } }
+        let carry: u64 = 0
+        for i in 0..big.len() {
+            let v = big[i] * by + carry
+            big[i] = v % 1000000000
+            carry = v / 1000000000
+        }
+        if carry > 0 { big.push(carry) }
+        left -= n
+    }
+    let all = std.bytes.Bytes.new()
+    for i in 0..big.len() {
+        let v = big[big.len() - 1 - i]
+        let unit: u64 = 100000000
+        while unit > 0 {
+            let d = (v / unit % 10).to_u8()
+            if d != 0 || all.len() > 0 { all.push_byte('0' + d) }
+            unit /= 10
+        }
+    }
+    let e = all.len().to_i64() - 1 + (if b < 0 { b } else { 0 })
+    if fixed && e < 0 {
+        let whole = std.bytes.Bytes.new()
+        for _i in 0..(-e).to_u64() { whole.push_byte('0') }
+        whole.push_bytes(all)
+        all = whole
+        e = 0
+    }
+    let n = all.len()
+    let want = prec + 1 + (if fixed { e.to_u64() } else { 0 })
+    for i in 0..want { digits.push_byte(if i < n { all.byte(i) } else { '0' }) }
+    if n <= want { return e }
+    let up = all.byte(want) > '5'
+    if all.byte(want) == '5' {
+        up = (digits.byte(want - 1) - '0') & 1 == 1
+        for i in want + 1..n { if all.byte(i) != '0' { up = true } }
+    }
+    if !up { return e }
+    let i = want
+    while i > 0 {
+        i -= 1
+        if digits.byte(i) != '9' { digits.set(i, digits.byte(i) + 1); return e }
+        digits.set(i, '0')
+    }
+    digits.set(0, '1')
+    if fixed { digits.push_byte('0') }
+    e + 1
+}
+
 /// Whether `x`, whose first digit stands for 10^`e`, lies exactly between two numbers of `prec + 1` digits.
 @overflow(wrap)
 priv fn is_tie(x: f64, prec: u64, e: i64) -> bool {
@@ -227,8 +296,7 @@ priv fn is_tie(x: f64, prec: u64, e: i64) -> bool {
     let more = e - prec.to_i64()
     // An odd number of 2^-n has exactly n decimals, and the last one is a 5.
     if b < 0 { return -b == 1 - more }
-    // shortcut: ties above 2^63 still round up, use big integers if `%.3e` of such numbers ever matters.
-    if more <= 0 || x >= 9223372036854775808.0 { return false }
+    if more <= 0 { return false }
     let unit: u64 = 1
     for _i in 0..more.to_u64() { unit *= 10 }
     x.to_u64() % unit == unit / 2
@@ -258,6 +326,14 @@ pub fn fmt_e(mut out: std.bytes.Bytes, x: f64, prec: u64, alt: bool, upper: bool
 pub fn fmt_f(mut out: std.bytes.Bytes, x: f64, prec: u64, alt: bool, upper: bool) {
     if push_special(mut out, x, upper) { return }
     if x.to_bits() >> 63 == 1 { out.push_byte('-') }
+    if prec > 17 {
+        let d = std.bytes.Bytes.new()
+        let whole = exact_digits(x.abs(), prec, true, mut d).to_u64() + 1
+        out.push_bytes(d.view_range(0, whole))
+        out.push_byte('.')
+        out.push_bytes(d.view_range(whole, d.len()))
+        return
+    }
     // Above 2^53 every float is whole, and the library stops short of many zeros after a long integer.
     let whole = x.abs() >= 9007199254740992.0
     out.push_str(std.text.fmt_f64_fixed_ties_even(x.abs(), if whole { 0 } else { prec }))

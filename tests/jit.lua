@@ -255,3 +255,32 @@ do
   end
   for k in pairs({ a = 1 }) do local i, name, v = 1 repeat name, v = debug.getlocal(1, i) i = i + 1 assert(v ~= nil or v == nil and not v) until not name end
 end
+
+-- `__eq` is only for two tables.
+do
+  local mt = { __eq = function(a, b) return a[1] == b[1] end }
+  local a, b, c = setmetatable({ 1 }, mt), setmetatable({ 1 }, mt), setmetatable({ 2 }, mt)
+  local values = { a, b, c, true, false, 1, 1.0, 1.5, "s", print, {}, n = 12 }
+  local function eq(x, y) return x == y end
+  local function ne(x, y) if x ~= y then return true end return false end
+  for _ = 1, 60 do
+    for i = 1, 12 do for j = 1, 12 do
+      local want = i == j or i + j == 3 or i + j == 13 and i * j == 42
+      assert(eq(values[i], values[j]) == want and ne(values[i], values[j]) == not want)
+    end end
+  end
+end
+
+-- `return object(...)` is a tail call too.
+do
+  local mt = {}
+  local count = setmetatable({}, mt)
+  function mt.__call(self, n, ...) if n == 0 then return "done", ... end return self(n - 1, ...) end
+  local a, b, c, d = count(1000000, 1, nil, 3)
+  assert(a == "done" and b == 1 and c == nil and d == 3)
+  local nested = setmetatable({}, { __call = setmetatable({}, { __call = function(...) return select("#", ...), debug.getinfo(1, "t").extraargs end }) })
+  local n, extra = (function(...) return nested(...) end)(1, nil)
+  assert(n == 4 and extra == 2)
+  assert(not pcall(function() return mt() end))
+  assert(select("#", (function() return setmetatable({}, { __call = select })(1) end)) == 1)
+end

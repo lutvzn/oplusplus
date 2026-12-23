@@ -40,3 +40,16 @@ test "printf floats" {
     fmt_f(mut b, 1e30, 2, false, false)
     assert (b.to_str() ?? "") == "0x1p+0 0x1.999999999999ap-4 1.235e+04 2 100000 1e+06 1000000000000000019884624838656.00"
 }
+
+test "printf floats with more than 17 digits, and ties" {
+    let b = std.bytes.Bytes.new()
+    fmt_g(mut b, 2.3456789012e76, 20, false, false); b.push_byte(' ')
+    fmt_f(mut b, 4500.0, 22, false, false); b.push_byte(' ')
+    fmt_f(mut b, 0.1, 20, false, false); b.push_byte(' ')
+    fmt_f(mut b, 1e-30, 18, false, false); b.push_byte(' ')
+    fmt_e(mut b, 0.0, 18, false, false); b.push_byte(' ')
+    fmt_e(mut b, 1.125, 2, false, false); b.push_byte(' ')
+    fmt_e(mut b, 9.5, 0, false, false); b.push_byte(' ')
+    fmt_e(mut b, 36893488147419103232.0, 30, false, false)
+    assert (b.to_str() ?? "") == "2.3456789012000000698e+76 4500.0000000000000000000000 0.10000000000000000555 0.000000000000000000 0.000000000000000000e+00 1.12e+00 1e+01 3.689348814741910323200000000000e+19"
+}

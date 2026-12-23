@@ -54,7 +54,14 @@ git clone https://github.com/lua/lua ../lua && git -C ../lua checkout febad3d2
 tests/run.sh ../lua
 ```
 
-This runs Lua's own test suite (in its portable mode), a comparison of compiled with interpreted results, then the tests of both interfaces. `tests/deviations.sed` lists the checks that are taken out, and why.
+This compares O++ with that Lua in four ways, then tests both interfaces:
+
+- **Lua's own test suite**, in its portable mode. `tests/deviations.sed` lists the checks that are taken out, and why.
+- **Real projects** (`tests/real.sh`): the test suites of 16 pure Lua projects, such as Penlight, luacheck, Fennel and Teal. Every test has to end the same way.
+- **Random programs** (`tests/fuzz.sh`): new ones on every run. One that differs stays in `out/fuzz`; `SEED` and `COUNT` repeat or extend a run.
+- **The benchmarks**, whose output has to match.
+
+Each part runs on the normal build and on one that compiles everything the first time it runs, which finds mistakes in the machine code sooner. GitHub runs all of it on every push, and weekly.
 
 ## Speed
 
