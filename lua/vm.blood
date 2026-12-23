@@ -23,6 +23,9 @@ pub service Native {
     /// Copies `code` to offset `at` of the code area, first making one if `base` is 0. Returns its address, or 0 if it can't.
     fn install(base: u64, at: u64, code: [u8]) -> u64;
     fn enter(mut vm: Vm, at: u64);
+    /// The address of the C library's function number `f`, an `LM_` constant, or 0; and a call of it.
+    fn math(f: u64) -> u64;
+    fn call(at: u64, x: f64, y: f64) -> f64;
     fn free(base: u64);
 }
 
@@ -30,6 +33,8 @@ pub service Native {
 pub layer Native.Off: Native {
     fn install(base: u64, at: u64, code: [u8]) -> u64 { 0 }
     fn enter(mut vm: Vm, at: u64) {}
+    fn math(f: u64) -> u64 { 0 }
+    fn call(at: u64, x: f64, y: f64) -> f64 { 0.0 }
     fn free(base: u64) {}
 }
 
@@ -138,6 +143,7 @@ pub const T_DEAD: u8 = 4
 /// Dead by an error, which is in `err`.
 pub const T_FAILED: u8 = 5
 
+@repr(C)
 pub struct Thread { pub x: Exec, pub status: u8, pub from: u32, pub err: Value, pub mark: u8, pub live: bool }
 
 @repr(C)
@@ -174,7 +180,13 @@ pub struct Vm {
     pub cur: u32
     /// Metatables of the types that share one, by tag.
     pub basemeta: [u32; 12]
+    pub depth: u32
+    pub thrs: Vec<Thread>
+    /// The state of `math.random`.
+    pub rng: [u64; 4]
     pub s: Strs
+    /// Where the C library's math functions are. 1 stands for none, 0 for not looked up yet.
+    pub libm: [u64; 12]
     pub jit: Jit
     /// The running native's function slot, or 0.
     pub nat: u64
@@ -188,11 +200,9 @@ pub struct Vm {
     /// `coroutine.close` on the running coroutine: unwind past every `pcall`.
     pub kill: bool
     pub overflow: bool
-    pub depth: u32
     pub mm: [u32; 32]
     pub buf: std.bytes.Bytes
     pub protos: Vec<Proto>
-    pub thrs: Vec<Thread>
     pub uds: Vec<Udata>
     pub free_uds: Vec<u32>
     pub free_thrs: Vec<u32>
@@ -232,7 +242,7 @@ priv const MM_NAMES: str = "__index __newindex __gc __mode __len __eq __add __su
 /// Slots kept free above every frame, so a frame's 256 registers and a native's results always fit.
 pub const SLACK: u64 = 600
 priv const MAX_STACK: u64 = 1000000
-priv const MAX_DEPTH_CALLS: u32 = 200
+pub const MAX_DEPTH_CALLS: u32 = 200
 
 pub fn Exec.new(size: u64) -> Exec {
     Exec { stk: Vec.filled<Value>(size, VNIL), frames: [], open: [], tbc: [], top: 0, nested: 0, hook: VNIL, hmask: 0, hcount: 0, hleft: 0, hpc: 0, in_hook: false }
@@ -243,6 +253,7 @@ pub fn Vm.blank(stack: u64) -> Vm {
     Vm {
         jc: [0; 8]
         jat: [], jit: Jit.new()
+        rng: [1, 2, 3, 4], libm: [0; 12]
         x: Exec.new(stack)
         code: [], k: [], hot: []
         clos: []

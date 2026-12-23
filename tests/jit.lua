@@ -38,6 +38,14 @@ for _, body in ipairs{
   "local x, y = a, b for i = 1, 9 do x, y = y, x if i == 8 then return x, y, i end end",
   "local s = 0 for x = 1.0, 3.0, 0.25 do s = s + x end for i = 9, 1, -2 do s = s - i / 2 end return s, ~a",
   "local s = 0 for i = 1, 9 do for j = i, 3 do s = s + i * j end s = s + (a - b) end return s",
+  -- Calls of the C library, which keep no registers, and switches between coroutines.
+  "local s, t = 0, 1.5 for i = 1, 9 do s = s + i t = t + math.sin(i) * math.cos(t) - math.exp(-i) + math.log(i) + math.atan(t, i) end return s, t, math.sin(a), math.log(b), math.tan(a)",
+  "return a % 2.5, a // 0.5, a % -3, 7.5 % b, a // b, a ^ 0.5, a ^ b, a < b, a <= 2.5, math.max(a, 1.5), math.min(b, 2)",
+  "math.randomseed(7) local s, t = 0, 0 for i = 1, 9 do s = s + math.random(i) t = t + math.random() + math.random(-i, i) end return s, t, math.random(a, b)",
+  "local y = coroutine.yield local f = coroutine.wrap(function(p, q) for i = 1, 9 do p, q = y(q, i, p) end return 'end' end) local r = {} for i = 1, 10 do r[#r + 1] = (f(a, b)) end return r[1], r[2], r[9], r[10], pcall(f)",
+  "local f = coroutine.create(function(...) local n = 0 while true do n = n + select('#', ...) (function() return coroutine.yield(n, ...) end)() end end) local x, y, z for i = 1, 9 do x, y, z = coroutine.resume(f, a, b) end return x, y, z",
+  "local n = 0 for x, y in coroutine.wrap(function() for i = 1, 9 do coroutine.yield(i, a) end end) do n = n + x end return n, b",
+  "local f f = coroutine.wrap(function() for i = 1, 9 do local ok, e = pcall(function() local x = coroutine.yield(i) return x + 1 end) if not ok then return 'bad' end end end) for i = 1, 5 do n = f(i > 3 and a or i) end return n, pcall(f, b)",
 } do bodies[#bodies + 1] = body end
 -- Metamethods that end in a tail call of a built-in. Few rounds, or the interpreted one gets compiled too.
 bodies[#bodies + 1] = [[local t = {} for _, k in ipairs{"add", "concat", "lt", "eq", "len", "index", "unm"} do t["__" .. k] = function() return setmetatable({v = 1}, t) end end

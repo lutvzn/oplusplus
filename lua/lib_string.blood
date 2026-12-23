@@ -254,6 +254,7 @@ fn Vm.s_arith(mut vm: Vm, a: Args, i: u32) -> u64 needs { Sys } fails { Throw } 
         if (op == IDIV || op == MOD) && x.tag == INT && y.tag == INT && y.bits == 0 {
             fail vm.rt_error(if op == MOD { "attempt to perform 'n%0'" } else { "attempt to divide by zero" })
         }
+        if op == POW { let r = vm.pow(to_float(x), to_float(y)); return vm.ret(a, Value.float(r)) }
         return vm.ret(a, raw_arith(op, x, y) ?? VNIL)
     }
     let b = vm.arg(a, 2)

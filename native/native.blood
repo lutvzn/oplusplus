@@ -6,8 +6,13 @@ pub extern service Sys {
     priv fn protect(at: u64, len: u64, prot: i32) -> i32 = "mprotect";
     priv fn unmap(at: u64, len: u64) -> i32 = "munmap";
     priv fn copy(dst: u64, src: [u8]) -> u64 = "memcpy";
+    priv fn open(name: std.ffi.CStr, flags: i32) -> u64 = "dlopen";
+    priv fn find(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym";
     @indirect priv fn run(fp: u64, @ptr mut vm: [u64], to: u64);
+    @indirect priv fn call(fp: u64, x: f64, y: f64) -> f64;
 }
+
+priv const NOW: i32 = 2
 
 priv const READ_WRITE: i32 = 3
 priv const READ_EXEC: i32 = 5
@@ -37,5 +42,25 @@ pub layer X64: opp.Native needs { Sys } {
     /// `at` is an entry that `opp.Vm.jit_compile` made.
     @inline(never)
     fn enter(mut vm: opp.Vm, at: u64) { Sys.run(vm.jc[0] + vm.jit.enter, mut vm.jc, at) }
+    fn math(f: u64) -> u64 {
+        let lib = Sys.open(c"libm.so.6", NOW)
+        if lib == 0 { return 0 }
+        // In the order of the `LM_` constants.
+        Sys.find(lib, match f {
+            0 => c"sin",
+            1 => c"cos",
+            2 => c"tan",
+            3 => c"asin",
+            4 => c"acos",
+            5 => c"atan2",
+            6 => c"exp",
+            7 => c"log",
+            8 => c"log2",
+            9 => c"log10",
+            10 => c"pow",
+            _ => c"fmod",
+        })
+    }
+    fn call(at: u64, x: f64, y: f64) -> f64 { Sys.call(at, x, y) }
     fn free(base: u64) { if base != 0 { let _ = Sys.unmap(base, opp.JIT_AREA) } }
 }

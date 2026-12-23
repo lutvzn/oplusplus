@@ -9,7 +9,6 @@ pub struct Lib {
     pub moved: (i64, i64)
     pub warn_on: bool
     pub warn_more: bool
-    pub rng: [u64; 4]
     pub files: Vec<File>
     pub free_files: Vec<u32>
     pub file_meta: u32
@@ -20,7 +19,7 @@ pub struct Lib {
 }
 
 pub fn Lib.new() -> Lib {
-    Lib { moved: (0, 0), warn_on: false, warn_more: false, rng: [1, 2, 3, 4], files: [], free_files: [], file_meta: 0, input: VNIL, output: VNIL, started: 0 }
+    Lib { moved: (0, 0), warn_on: false, warn_more: false, files: [], free_files: [], file_meta: 0, input: VNIL, output: VNIL, started: 0 }
 }
 
 @inline(always)
@@ -217,9 +216,20 @@ pub const N_CEIL: u32 = 50
 pub const N_FLOOR: u32 = 51
 pub const N_MAX: u32 = 52
 pub const N_MIN: u32 = 53
+pub const N_LOG: u32 = 56
+pub const N_EXP: u32 = 57
 pub const N_SQRT: u32 = 58
+pub const N_SIN: u32 = 59
+pub const N_COS: u32 = 60
+pub const N_TAN: u32 = 61
+pub const N_ASIN: u32 = 62
+pub const N_ACOS: u32 = 63
+pub const N_ATAN: u32 = 64
+pub const N_RANDOM: u32 = 68
 pub const N_IPAIRS: u32 = 136
 pub const N_GMATCH: u32 = 137
+pub const N_RESUME: u32 = 111
+pub const N_YIELD: u32 = 115
 pub const N_WRAP: u32 = 138
 pub const N_LINES: u32 = 139
 pub const N_PRELOAD: u32 = 140

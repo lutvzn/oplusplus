@@ -650,6 +650,8 @@ priv fn fold(op: u8, mut a: Exp, b: Exp) -> bool {
     if (op == DIV || op == IDIV || op == MOD) && to_float(b.v) == 0.0 { return false }
     let .Some(r) = raw_arith(op, a.v, b.v) else { return false }
     if r.tag == FLT && (r.as_float().is_nan() || r.as_float() == 0.0) { return false }
+    // Other powers may differ in the last digit from what the C library gives at run time.
+    if op == POW && to_float(b.v) != 2.0 && !(a.v.tag == INT && b.v.tag == INT && b.v.as_int() > 0 && (a.v.as_int() == 2 || r.as_float().abs() <= 9007199254740992.0)) { return false }
     a.v = r
     true
 }

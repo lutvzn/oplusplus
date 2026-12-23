@@ -3,19 +3,59 @@ namespace opp
 
 @overflow(wrap)
 pub fn Vm.next_random(mut vm: Vm) -> u64 {
-    let s = vm.lib.rng
+    let s = vm.rng
     let s2 = s[2] ^ s[0]
     let s3 = s[3] ^ s[1]
     let r = rotl(s[1] * 5, 7) * 9
-    vm.lib.rng = [s[0] ^ s3, s[1] ^ s2, s2 ^ (s[1] << 17), rotl(s3, 45)]
+    vm.rng = [s[0] ^ s3, s[1] ^ s2, s2 ^ (s[1] << 17), rotl(s3, 45)]
     r
 }
 @overflow(wrap) priv fn rotl(x: u64, n: u64) -> u64 { x << n | x >> (64 - n) }
 
 pub fn Vm.seed(mut vm: Vm, a: u64, b: u64) {
-    vm.lib.rng = [a, 0xff, b, 0]
+    vm.rng = [a, 0xff, b, 0]
     for _i in 0..16 { let _ = vm.next_random() }
 }
+
+// The C library's functions, whose results PUC Lua has too.
+pub const LM_SIN: u64 = 0
+pub const LM_COS: u64 = 1
+pub const LM_TAN: u64 = 2
+pub const LM_ASIN: u64 = 3
+pub const LM_ACOS: u64 = 4
+pub const LM_ATAN2: u64 = 5
+pub const LM_EXP: u64 = 6
+pub const LM_LOG: u64 = 7
+pub const LM_LOG2: u64 = 8
+pub const LM_LOG10: u64 = 9
+pub const LM_POW: u64 = 10
+pub const LM_FMOD: u64 = 11
+
+/// The address of C function `f`, or 1 if there is none.
+pub fn Vm.libm_at(mut vm: Vm, f: u64) -> u64 needs { Native } {
+    if vm.libm[f] == 0 { let at = Native.math(f); vm.libm[f] = if at == 0 { 1 } else { at } }
+    vm.libm[f]
+}
+
+pub fn Vm.c_math(mut vm: Vm, f: u64, x: f64, y: f64) -> f64 needs { Native } {
+    let at = vm.libm_at(f)
+    if at != 1 { return Native.call(at, x, y) }
+    match f {
+        LM_SIN => std.f64.sin(x),
+        LM_COS => std.f64.cos(x),
+        LM_TAN => std.f64.tan(x),
+        LM_ASIN => std.f64.asin(x),
+        LM_ACOS => std.f64.acos(x),
+        LM_ATAN2 => std.f64.atan2(x, y),
+        LM_EXP => std.f64.exp(x),
+        LM_LOG => std.f64.ln(x),
+        LM_LOG2 => std.f64.log2(x),
+        LM_LOG10 => std.f64.log10(x),
+        LM_POW => std.f64.pow(x, y),
+        _ => x % y,
+    }
+}
+pub fn Vm.pow(mut vm: Vm, x: f64, y: f64) -> f64 needs { Native } { if y == 2.0 { x * x } else { vm.c_math(LM_POW, x, y) } }
 
 /// A float as an integer if it fits, else as it is.
 priv fn whole(x: f64) -> Value { if float_to_int(x) is .Some(i) { Value.int(i) } else { Value.float(x) } }
@@ -60,21 +100,21 @@ pub fn Vm.math(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails { Throw 
         }
         7 => {
             let x = vm.need_num(a, 1)?
-            if vm.arg(a, 2).none_or_nil() { return vm.one(a, std.f64.ln(x)) }
+            if vm.arg(a, 2).none_or_nil() { return vm.one(a, vm.c_math(LM_LOG, x, 0.0)) }
             let b = vm.need_num(a, 2)?
-            vm.one(a, if b == 2.0 { std.f64.log2(x) } else if b == 10.0 { std.f64.log10(x) } else { std.f64.ln(x) / std.f64.ln(b) })
+            vm.one(a, if b == 2.0 { vm.c_math(LM_LOG2, x, 0.0) } else if b == 10.0 { vm.c_math(LM_LOG10, x, 0.0) } else { vm.c_math(LM_LOG, x, 0.0) / vm.c_math(LM_LOG, b, 0.0) })
         }
-        8 => { let x = vm.need_num(a, 1)?; vm.one(a, std.f64.exp(x)) }
+        8 => { let x = vm.need_num(a, 1)?; vm.one(a, vm.c_math(LM_EXP, x, 0.0)) }
         9 => { let x = vm.need_num(a, 1)?; vm.one(a, std.f64.sqrt(x)) }
-        10 => { let x = vm.need_num(a, 1)?; vm.one(a, std.f64.sin(x)) }
-        11 => { let x = vm.need_num(a, 1)?; vm.one(a, std.f64.cos(x)) }
-        12 => { let x = vm.need_num(a, 1)?; vm.one(a, std.f64.tan(x)) }
-        13 => { let x = vm.need_num(a, 1)?; vm.one(a, std.f64.asin(x)) }
-        14 => { let x = vm.need_num(a, 1)?; vm.one(a, std.f64.acos(x)) }
+        10 => { let x = vm.need_num(a, 1)?; vm.one(a, vm.c_math(LM_SIN, x, 0.0)) }
+        11 => { let x = vm.need_num(a, 1)?; vm.one(a, vm.c_math(LM_COS, x, 0.0)) }
+        12 => { let x = vm.need_num(a, 1)?; vm.one(a, vm.c_math(LM_TAN, x, 0.0)) }
+        13 => { let x = vm.need_num(a, 1)?; vm.one(a, vm.c_math(LM_ASIN, x, 0.0)) }
+        14 => { let x = vm.need_num(a, 1)?; vm.one(a, vm.c_math(LM_ACOS, x, 0.0)) }
         15 => {
             let y = vm.need_num(a, 1)?
             let x = if vm.arg(a, 2).none_or_nil() { 1.0 } else { vm.need_num(a, 2)? }
-            vm.one(a, std.f64.atan2(y, x))
+            vm.one(a, vm.c_math(LM_ATAN2, y, x))
         }
         16 => { let _ = vm.need_any(a, 1)?; vm.ret(a, if vm.to_int(v) is .Some(i) { Value.int(i) } else { VNIL }) }
         17 => {
@@ -92,7 +132,7 @@ pub fn Vm.math(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails { Throw 
                 if up == 0 { return vm.ret(a, Value.int(r.to_i64())) }
             } else if a.n == 2 { low = vm.need_int(a, 1)?; up = vm.need_int(a, 2)? }
             else { fail vm.error("wrong number of arguments") }
-            if low > up { fail vm.arg_error(a.n, "interval is empty") }
+            if low > up { fail vm.arg_error(1, "interval is empty") }
             // Draw again until the value falls in the interval, under the smallest mask that covers it.
             let n = up.to_u64() - low.to_u64()
             let lim = n

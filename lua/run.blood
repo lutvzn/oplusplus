@@ -415,7 +415,8 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 OP_POWK => {
                     let b = i_rb(i).to_u64()
                     let y = ks[kb + i_c(i)]
-                    if r[b].tag - INT <= 1 { put(mut r, a, FLT, float_pow(num_f(r[b].tag, r[b].bits), num_f(y.tag, y.bits)).to_bits()) }
+                    let y0 = num_f(y.tag, y.bits)
+                    if r[b].tag - INT <= 1 && y0 == 2.0 { let x0 = num_f(r[b].tag, r[b].bits); put(mut r, a, FLT, (x0 * x0).to_bits()) }
                     else {
                         vm.x.frames[fi].pc = pc.to_u32()
                         let rb = r[b]

@@ -212,6 +212,7 @@ pub fn Vm.arith(mut vm: Vm, op: u8, a: Value, b: Value, dst: u64, oa: i64, ob: i
     if (op == IDIV || op == MOD) && a.tag == INT && b.tag == INT && b.bits == 0 {
         fail vm.rt_error(if op == MOD { "attempt to perform 'n%0'" } else { "attempt to divide by zero" })
     }
+    if op == POW && a.is_num() && b.is_num() { let r = vm.pow(to_float(a), to_float(b)); vm.put(dst, Value.float(r)); return }
     if raw_arith(op, a, b) is .Some(v) { vm.put(dst, v); return }
     let m = vm.metamethod(a, M_ARITH + op.to_u64())
     if m.is_nil() { m = vm.metamethod(b, M_ARITH + op.to_u64()) }

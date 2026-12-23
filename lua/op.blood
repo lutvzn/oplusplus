@@ -186,6 +186,7 @@ pub fn raw_arith(op: u8, a: Value, b: Value) -> Option<Value> {
     }))
 }
 
+/// For constants: `Vm.pow` is the one that running code uses.
 pub fn float_pow(x: f64, y: f64) -> f64 { if y == 2.0 { x * x } else { std.f64.pow(x, y) } }
 
 /// A number as a float; the caller has checked the tag.

@@ -1,13 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="224" height="104" viewBox="0 0 224 104" role="img" aria-labelledby="title">
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title">
   <title id="title">O++</title>
-  <defs>
-    <linearGradient id="moon" x2="100%" y2="100%">
-      <stop stop-color="#ffc09d"/>
-      <stop offset="1" stop-color="#ff5776"/>
-    </linearGradient>
-  </defs>
-  <rect x="1" y="1" width="222" height="102" rx="26" fill="#23182a" stroke="#66526a" stroke-width="2"/>
-  <circle cx="58" cy="52" r="27" fill="none" stroke="url(#moon)" stroke-width="10"/>
-  <path d="M46 36a20 20 0 0 0 0 32 22 22 0 0 1 0-32Z" fill="#ff9e91"/>
-  <path d="M104 52h34m-17-17v34m36-17h34m-17-17v34" fill="none" stroke="#fff4ed" stroke-linecap="round" stroke-width="8"/>
+  <rect width="512" height="512" rx="112" fill="#0e0e0e"/>
+  <rect x="94" y="148" width="176" height="216" rx="88" fill="none" stroke="#dc1f3a" stroke-width="56"/>
+  <path d="M344 180h84m-42-42v84m-42 110h84m-42-42v84" fill="none" stroke="#fff4ed" stroke-linecap="round" stroke-width="36"/>
 </svg>

@@ -4,5 +4,5 @@
 Package {
     name: "opp.native"
     deps: [Dep { name: "opp", source: .Path { path: "../lua" } }]
-    ffi: Ffi { symbols: ["mmap", "mprotect", "munmap", "memcpy", "@indirect"] }
+    ffi: Ffi { symbols: ["mmap", "mprotect", "munmap", "memcpy", "dlopen", "dlsym", "@indirect"] }
 }
