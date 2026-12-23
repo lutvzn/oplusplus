@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title id="title">O++</title>
+  <rect width="512" height="512" rx="112" fill="#0e0e0e"/>
+  <rect x="94" y="148" width="176" height="216" rx="88" fill="none" stroke="#dc1f3a" stroke-width="56"/>
+  <path d="M344 180h84m-42-42v84m-42 110h84m-42-42v84" fill="none" stroke="#fff4ed" stroke-linecap="round" stroke-width="36"/>
+</svg>

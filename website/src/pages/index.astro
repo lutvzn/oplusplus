@@ -1,0 +1,282 @@
+---
+import '@fontsource-variable/space-grotesk';
+import '@fontsource/ibm-plex-mono/latin-400.css';
+import '../style.css';
+import readme from '../../../README.md?raw';
+
+const repo = 'https://github.com/lutvzn/opp';
+const results = Array.from(readme.matchAll(/\| (\w+) \| ([\d.]+)×/g), m => ({
+  name: m[1], speed: Number(m[2])
+})).sort((a,b) => b.speed - a.speed);
+const commands = [
+  ['CLI', `git clone ${repo}.git
+cd opp
+mkdir -p out
+blood build cli -o out/opp
+./out/opp -e 'print("Hello, world!")'`],
+  ['Blood', `let vm = opp.Vm.new()
+let r = vm.eval("return 6 * 7", "=example")?
+// r[0].as_int() == 42`],
+  ['C library', `mkdir -p out
+blood build cabi --emit cdylib --emit-header out/opp.h -o out/libopp.so`]
+];
+const examples = [
+  ['Hello', `print("Hello from " .. _VERSION)
+
+for i = 1, 5 do
+  print(i, i ^ 2, ("*"):rep(i))
+end`],
+  ['Objects', `local Account = {}
+Account.__index = Account
+
+function Account.new(owner)
+  return setmetatable({ owner = owner, balance = 0 }, Account)
+end
+
+function Account:deposit(n)
+  assert(n > 0, "the amount must be positive")
+  self.balance = self.balance + n
+  return self
+end
+
+local a = Account.new("Ada"):deposit(100):deposit(50)
+print(a.owner, a.balance)
+print(pcall(a.deposit, a, -1))`],
+  ['Coroutines', `local function primes()
+  return coroutine.wrap(function()
+    local found = {}
+    for n = 2, math.huge do
+      local prime = true
+      for _, p in ipairs(found) do
+        if p * p > n then break end
+        if n % p == 0 then prime = false break end
+      end
+      if prime then
+        found[#found + 1] = n
+        coroutine.yield(n)
+      end
+    end
+  end)
+end
+
+local next_prime = primes()
+for i = 1, 20 do io.write(next_prime(), " ") end
+print()`],
+  ['Mandelbrot', `for y = -1.2, 1.2, 0.1 do
+  local line = {}
+  for x = -2.1, 0.7, 0.045 do
+    local r, i, n = 0.0, 0.0, 0
+    while n < 60 and r * r + i * i < 4 do
+      r, i, n = r * r - i * i + x, 2 * r * i + y, n + 1
+    end
+    line[#line + 1] = n == 60 and "#" or (" .:-=+*%"):sub(n % 8 + 1, n % 8 + 1)
+  end
+  print(table.concat(line))
+end`]
+];
+const stars = Array.from({length: 280}, () => ({
+  x: Math.random()*700, y: Math.random()*520, r: Math.random()**3*1.15+.32
+}));
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>O++ — Lua 5.5 interpreter and JIT compiler</title>
+    <meta name="description" content="Run Lua 5.5 with O++, a Lua interpreter and JIT compiler written in Blood. Compare benchmarks, build the CLI, or embed O++ in your application." />
+    <link rel="canonical" href={Astro.site} />
+    <link rel="icon" href="/favicon.svg" />
+  </head>
+  <body id="top">
+    <header>
+      <nav class="wrap">
+        <a href="#top" aria-label="O++ home"><img src="/favicon.svg" width="54" height="54" alt="O++" /></a>
+        <a href="#playground">Playground</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#start">Get started</a>
+        <a href={repo} class="github">
+          <svg width="20" height="20" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.39v-1.49c-2.23.48-2.7-.95-2.7-.95-.36-.92-.89-1.17-.89-1.17-.73-.49.05-.48.05-.48.8.06 1.22.82 1.22.82.71 1.23 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.65-.89-3.65-3.96 0-.88.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.13 0 0 .67-.21 2.2.82a7.7 7.7 0 0 1 4 0c1.53-1.03 2.2-.82 2.2-.82.44 1.11.16 1.93.08 2.13.51.56.82 1.27.82 2.15 0 3.08-1.88 3.75-3.66 3.95.29.25.54.74.54 1.49v2.2c0 .22.15.46.55.38A8 8 0 0 0 8 0"/></svg>
+          GitHub <span aria-hidden="true">↗</span>
+        </a>
+      </nav>
+    </header>
+    <main class="wrap">
+      <section class="hero">
+        <div>
+          <h1 aria-label="O++">
+            <svg viewBox="0 0 425 178" aria-hidden="true">
+              <rect x="21" y="21" width="110" height="136" rx="55" fill="none" stroke="currentColor" stroke-width="42"/>
+              <path d="M177 89h114M234 32v114M311 89h114M368 32v114" stroke="var(--red)" stroke-width="34"/>
+            </svg>
+          </h1>
+          <p>A Lua 5.5 interpreter and JIT compiler<br/> written in <a href="https://blood-lang.org/">Blood</a>.</p>
+          <div class="actions">
+            <a href="#start">Get started <span aria-hidden="true">→</span></a>
+            <a href={`${repo}#readme`}>Read docs <span aria-hidden="true">↗</span></a>
+          </div>
+        </div>
+        <svg class="sky" viewBox="0 0 700 520" aria-hidden="true">
+          <defs>
+            <ellipse id="orbit" cx="350" cy="260" rx="326" ry="95" transform="rotate(-25 350 260)" fill="none"/>
+            <clipPath id="front"><rect width="700" height="260" y="260" transform="rotate(-25 350 260)"/></clipPath>
+            <clipPath id="disc"><circle cx="350" cy="260" r="193"/></clipPath>
+            <path id="star" d="M-8 0H8M0 -8V8"/>
+          </defs>
+          {stars.map(s => <circle cx={s.x} cy={s.y} r={s.r} fill="white" opacity={s.r/1.9}/>)}
+          <g stroke="#aaa">
+            <use href="#star" x="119" y="131"/><use href="#star" x="548" y="421"/>
+            <use href="#star" x="310" y="28"/><use href="#star" x="654" y="228"/>
+          </g>
+          <use href="#orbit" stroke="#888"/>
+          <circle cx="350" cy="260" r="222" stroke="#777" stroke-dasharray="2 6" fill="none"/>
+          <image href="/moon.webp" x="154" y="64" width="392" height="392" clip-path="url(#disc)"/>
+          <use href="#orbit" stroke="#eee" clip-path="url(#front)"/>
+          <circle cx="616" cy="103" r="22" fill="var(--red)"/>
+          <circle cx="90" cy="418" r="5" fill="#eee"/>
+        </svg>
+      </section>
+      <section class="play" id="playground">
+        <h2>Playground</h2>
+        <p>Lua 5.5 in your browser. Nothing is sent to a server. This is O++’s interpreter compiled to WebAssembly, without the JIT, so it’s slower than the real thing.</p>
+        <div class="terminal">
+          <div class="tabs">
+            {examples.map(([name,code],i) => <button data-code={code} aria-pressed={i===0}>{name}</button>)}
+            <button id="run" title="Ctrl+Enter">Run ▸</button>
+          </div>
+          <div class="panes">
+            <textarea id="code" aria-label="Lua program" spellcheck="false" autocapitalize="off" autocomplete="off" set:text={examples[0][1]}></textarea>
+            <div>
+              <pre id="output" tabindex="0" role="log" aria-label="Output"></pre>
+              <small id="status" role="status">Press Run or Ctrl+Enter.</small>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="split" id="benchmarks">
+        <div>
+          <h2>Benchmarks</h2>
+          <p>O++ runs <strong>1.6× to 17.1× faster</strong> than PUC Lua 5.5.1 across 24 benchmarks.</p>
+          <button id="expand" aria-expanded="false" aria-controls="chart">View all 24 benchmarks ↓</button>
+        </div>
+        <div id="chart">
+          <div class="legend"><span>O++</span><span>PUC Lua (1×)</span></div>
+          {results.map(({name,speed},i) => (
+            <div class="row" hidden={i>=5}>
+              {name}<div class="track"><div style={`width:${speed/17.1*100}%`}></div></div>
+              <b>{speed.toFixed(1)}×</b>
+            </div>
+          ))}
+          <small>Median CPU cycles over 3 runs on an Intel Core i7-13620H. Profile-guided O++ vs. PUC Lua built with -O2.</small>
+        </div>
+      </section>
+      <section class="split" id="start">
+        <div>
+          <h2>Get started</h2>
+          <p>Build from source with <a href="https://blood-lang.org/">Blood 0.0.21</a> and clang. The JIT targets x86-64 Linux. Other platforms use the interpreter.</p>
+          <a href={`${repo}#known-limits`}>Known limits ↗</a>
+        </div>
+        <div class="terminal">
+          <div class="tabs">
+            {commands.map(([name],i) => <button aria-pressed={i===0}>{name}</button>)}
+            <button id="copy" aria-live="polite">Copy</button>
+          </div>
+          {commands.map(([,code],i) => <div class="sample" hidden={i!==0}>
+            {i===1 && <p>Depend on the <a href={`${repo}/tree/HEAD/lua`}>lua/ package</a> as opp and provide opp.Native.Off for interpreted execution.</p>}
+            {i===2 && <p>From the repository root, build the shared library for <a href={`${repo}/tree/HEAD/tests`}>C or Python</a>.</p>}
+            <pre><code>{code}</code></pre>
+          </div>)}
+        </div>
+      </section>
+    </main>
+    <footer class="wrap">
+      <a href={`${repo}/blob/HEAD/LICENSE`}>O++ · MIT License</a>
+      <span>Adapted <a href="https://commons.wikimedia.org/wiki/File:FullMoon2010.jpg">Moon photo</a> by Gregory H. Revera · <a href="https://creativecommons.org/licenses/by-sa/3.0/">CC BY-SA 3.0</a></span>
+    </footer>
+    <script>
+      const code = document.querySelector<HTMLTextAreaElement>('#code')!;
+      const output = document.querySelector<HTMLElement>('#output')!;
+      const status = document.querySelector<HTMLElement>('#status')!;
+      const run = document.querySelector<HTMLButtonElement>('#run')!;
+      const programs = document.querySelectorAll<HTMLButtonElement>('[data-code]');
+      let loading: Promise<WebAssembly.Module> | undefined;
+      let worker: Worker | undefined;
+      let scroll = 0;
+      function end(message: string) {
+        worker?.terminate();
+        worker = undefined;
+        run.textContent = 'Run ▸';
+        status.textContent = message;
+      }
+      async function start() {
+        output.textContent = '';
+        run.textContent = 'Stop ■';
+        status.textContent = loading ? 'Running…' : 'Loading O++…';
+        const w = worker = new Worker('/playground.js');
+        w.onerror = () => { if (worker === w) end('The playground failed to start.'); };
+        try {
+          loading ??= WebAssembly.compileStreaming(fetch('/opp.wasm'));
+          const module = await loading;
+          if (worker !== w) return;
+          status.textContent = 'Running…';
+          const began = performance.now();
+          w.onmessage = ({ data }) => {
+            if (worker !== w) return;
+            if (data.out) {
+              const add = document.createDocumentFragment();
+              for (const [fd, text] of data.out) {
+                const span = document.createElement('span');
+                if (fd === 2) span.className = 'error';
+                span.textContent = text;
+                add.append(span);
+              }
+              output.append(add);
+              // Once per frame: measuring the text after every message is slow.
+              scroll ||= requestAnimationFrame(() => { scroll = 0; output.scrollTop = output.scrollHeight; });
+            } else end(`${data.code ? `Ended with exit code ${data.code}` : 'Done'} in ${Math.round(performance.now() - began)} ms.`);
+          };
+          w.postMessage({ module, source: code.value });
+        } catch {
+          loading = undefined;
+          if (worker === w) end('O++ could not be loaded. Check your connection and try again.');
+        }
+      }
+      const toggle = () => worker ? end('Stopped.') : start();
+      run.addEventListener('click', toggle);
+      code.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (!worker) start(); }
+      });
+      programs.forEach(p => p.addEventListener('click', () => {
+        programs.forEach(q => q.setAttribute('aria-pressed', String(p === q)));
+        code.value = p.dataset.code!;
+        if (worker) end('Stopped.');
+        start();
+      }));
+      const expand = document.querySelector('#expand')!;
+      expand.addEventListener('click', () => {
+        const show = expand.getAttribute('aria-expanded') === 'false';
+        document.querySelectorAll<HTMLElement>('.row').forEach((row,i) => row.hidden = i>=5 && !show);
+        expand.setAttribute('aria-expanded', String(show));
+        expand.textContent = show ? 'Show top 5 ↑' : 'View all 24 benchmarks ↓';
+      });
+      const tabs = document.querySelectorAll('#start .tabs [aria-pressed]');
+      const samples = document.querySelectorAll<HTMLElement>('.sample');
+      const copy = document.querySelector('#copy')!;
+      tabs.forEach((tab,i) => tab.addEventListener('click', () => {
+        tabs.forEach((t,j) => t.setAttribute('aria-pressed', String(i===j)));
+        samples.forEach((sample,j) => sample.hidden = i!==j);
+        copy.textContent = 'Copy';
+      }));
+      copy.addEventListener('click', async () => {
+        const code = document.querySelector('.sample:not([hidden]) code')!;
+        try {
+          await navigator.clipboard.writeText(code.textContent!);
+          copy.textContent = 'Copied!';
+        } catch {
+          window.getSelection()?.selectAllChildren(code);
+          copy.textContent = 'Selected';
+        }
+      });
+    </script>
+  </body>
+</html>

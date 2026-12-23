@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."; root=$PWD; src=$(realpath "${1:?usage: tests/run.sh LUA
 export root W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 mkdir -p out "$W/eager"
 [ -x out/opp ] || blood build cli -o out/opp || exit 1
-cp -r lua native cli cabi workspace.blood "$W/eager"
+cp -r lua native cli cabi web workspace.blood "$W/eager"
 sed -i -E 's/^(p[a-z]+ const JIT_HEAT[A-Z_]*: u32) = [0-9]+$/\1 = 1/' "$W/eager/lua/jit.blood"
 sed -i 's/^pub const JIT_AREA: u64 = 1 << 25$/pub const JIT_AREA: u64 = 1 << 18/' "$W/eager/lua/jit.blood"
 [ "$(grep -cE '^p[a-z]+ const (JIT_HEAT(_LATER)?: u32 = 1|JIT_AREA: u64 = 1 << 18)$' "$W/eager/lua/jit.blood")" = 3 ] || { echo "FAIL: no JIT_HEAT or JIT_AREA to change"; exit 1; }
