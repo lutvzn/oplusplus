@@ -1,14 +1,32 @@
 -- Memory must not grow without end in programs that run for long.
 local function used() collectgarbage() collectgarbage() return collectgarbage("count") / 1024 end
 
+local function rss()
+  local f = io.open("/proc/self/status")
+  if not f then return 0 end
+  local s = f:read("a") f:close()
+  return tonumber(s:match("VmRSS:%s+(%d+)")) * 1024
+end
+
+-- Small tables are compact. This comes first and keeps them all, as freed memory would hide what is used.
+local tables = {}
+do
+  local function check(limit, make)
+    local list = {}
+    for i = 1, 50000 do list[i] = false end
+    used()
+    local before = rss()
+    for i = 1, 50000 do list[i] = make(i) end
+    local each = (rss() - before) / 50000
+    assert(each < limit, each)
+    tables[#tables + 1] = list
+  end
+  check(145, function(i) return { x = i, y = i } end)
+  check(300, function(i) local t = {} for k = 1, 10 do t[k] = i end return t end)
+end
+
 -- Waiting coroutines are small from the start, not only after a collection.
 do
-  local function rss()
-    local f = io.open("/proc/self/status")
-    if not f then return 0 end
-    local s = f:read("a") f:close()
-    return tonumber(s:match("VmRSS:%s+(%d+)")) * 1024
-  end
   used()
   local list, before = {}, rss()
   collectgarbage("stop")
@@ -16,6 +34,7 @@ do
   local each = (rss() - before) / 30000
   collectgarbage("restart")
   assert(each < 3000, each)
+  tables = nil
   for round = 1, 3 do for i = 1, 30000 do assert(list[i](1) == i + round) end end
 end
 used()

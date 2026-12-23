@@ -8,7 +8,8 @@ one() { # kind, number, interpreters
   kind=$1 n=$2 ref=$3; shift 3; w=$(mktemp -d); cd "$w" || exit; f=$kind-$n.lua
   python3 "$root/tests/fuzz/$kind.py" "$n" >"$f"
   # A traceback ends at C code whose name depends on how the interpreter itself was written.
-  run() { (exec -a lua timeout "$1" "$2" "$f") >"$3" 2>&1; echo "exit $?" >>"$3"; sed -i -E "s|^\S*/?$(basename "$2"): |lua: |; s/\[C\]: in (\?|function 'xpcall')$/[C]/" "$3"; }
+  # How deep a stack overflow is differs a little.
+  run() { (exec -a lua timeout "$1" "$2" "$f") >"$3" 2>&1; echo "exit $?" >>"$3"; sed -i -E "s|^\S*/?$(basename "$2"): |lua: |; s/\[C\]: in (\?|function 'xpcall')$/[C]/; s/skipping [0-9]{6,} levels/skipping levels/" "$3"; }
   run 5 "$ref" want
   if [ "$(tail -1 want)" = "exit 124" ]; then echo "$kind slow"; else
     result=same

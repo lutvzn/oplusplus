@@ -126,7 +126,7 @@ fn Vm.mark(mut vm: Vm, v: Value) {
             vm.t.v[v.bits].mark = m
             vm.gc.found += vm.t.v[v.bits].cost()
             // An empty one has nothing to go through.
-            if vm.t.v[v.bits].n == 0 && vm.t.v[v.bits].meta == 0 && vm.t.v[v.bits].nodes.len() == 0 { vm.t.v[v.bits].weak = 0 } else { vm.gc.gray.push(v) }
+            if vm.t.v[v.bits].n == 0 && vm.t.v[v.bits].meta == 0 && vm.t.v[v.bits].nodes.len() == 0 {} else { vm.gc.gray.push(v) }
         }
         FN => { if vm.clos[v.bits].mark != m { vm.check(vm.clos[v.bits].mark); vm.clos[v.bits].mark = m; vm.gc.gray.push(v) } }
         UDATA => { if vm.uds[v.bits].mark != m { vm.check(vm.uds[v.bits].mark); vm.uds[v.bits].mark = m; vm.gc.gray.push(v) } }
@@ -259,9 +259,9 @@ fn Vm.mark_slots(mut vm: Vm, id: u64, from: u64, to: u64) -> bool {
     vm.gc.work += (end - from) * VAL_COST
     for i in from..std.num.min(end, nn) {
         let nd = vm.t.v[id].nodes[i]
-        if nd.vt != NIL {
-            if nd.kt >= STR { vm.mark(Value { bits: nd.kb, tag: nd.kt }) }
-            if nd.vt >= STR { vm.mark(Value { bits: nd.vb, tag: nd.vt }) }
+        if nd.vt.to_u32() != NIL {
+            if nd.kt.to_u32() >= STR { vm.mark(nd.key()) }
+            if nd.vt.to_u32() >= STR { vm.mark(nd.val()) }
         } else {
             vm.bury(id, i)
         }
@@ -286,7 +286,6 @@ fn Vm.mark_table(mut vm: Vm, id: u64) {
             for i in 0..b.len() { if b[i] == 'k' { weak |= 1 } else if b[i] == 'v' { weak |= 2 } }
         }
     }
-    vm.t.v[id].weak = weak
     if weak == 3 { vm.gc.weak.push(id.to_u32()); return }
     if weak == 1 {
         vm.gc.ephemerons.push(id.to_u32())
@@ -296,7 +295,7 @@ fn Vm.mark_table(mut vm: Vm, id: u64) {
         vm.gc.weak.push(id.to_u32())
         for i in 0..vm.t.v[id].nodes.len() {
             let nd = vm.t.v[id].nodes[i]
-            if nd.vt != NIL { vm.mark(Value { bits: nd.kb, tag: nd.kt }) }
+            if nd.vt.to_u32() != NIL { vm.mark(nd.key()) }
         }
         return
     }
@@ -305,7 +304,7 @@ fn Vm.mark_table(mut vm: Vm, id: u64) {
 
 /// The key of an empty node may be gone after this cycle, and a new object could take its id. Only
 /// `next` still finds the node.
-fn Vm.bury(mut vm: Vm, id: u64, i: u64) { if vm.t.v[id].nodes[i].kt >= STR { vm.t.v[id].nodes[i].kt |= DEAD } }
+fn Vm.bury(mut vm: Vm, id: u64, i: u64) { if vm.t.v[id].nodes[i].kt.to_u32() >= STR { vm.t.v[id].nodes[i].kt |= DEAD.to_u8() } }
 
 /// Marks the values of weak-key tables whose keys are alive, until nothing changes.
 fn Vm.converge(mut vm: Vm) {
@@ -323,10 +322,10 @@ fn Vm.converge(mut vm: Vm) {
             }
             for i in 0..vm.t.v[id].nodes.len() {
                 let nd = vm.t.v[id].nodes[i]
-                if nd.vt != NIL && !vm.is_dead(nd.kt, nd.kb) {
-                    if vm.is_dead(nd.vt, nd.vb) { changed = true }
-                    vm.mark(Value { bits: nd.kb, tag: nd.kt })
-                    vm.mark(Value { bits: nd.vb, tag: nd.vt })
+                if nd.vt.to_u32() != NIL && !vm.is_dead(nd.kt.to_u32(), nd.kb) {
+                    if vm.is_dead(nd.vt.to_u32(), nd.vb) { changed = true }
+                    vm.mark(nd.key())
+                    vm.mark(nd.val())
                 }
             }
         }
@@ -355,15 +354,15 @@ fn Vm.clear_table(mut vm: Vm, id: u64, keys: bool, values: bool) {
     }
     for i in 0..vm.t.v[id].nodes.len() {
         let nd = vm.t.v[id].nodes[i]
-        if nd.vt != NIL && ((keys && vm.is_dead(nd.kt, nd.kb)) || (values && vm.is_dead(nd.vt, nd.vb))) {
-            vm.t.v[id].nodes[i].vt = NIL
+        if nd.vt.to_u32() != NIL && ((keys && vm.is_dead(nd.kt.to_u32(), nd.kb)) || (values && vm.is_dead(nd.vt.to_u32(), nd.vb))) {
+            vm.t.v[id].nodes[i].vt = 0
             vm.t.v[id].nodes[i].vb = 0
-            nd.vt = NIL
+            nd.vt = 0
         }
-        if nd.vt == NIL { if keys { vm.bury(id, i) } }
+        if nd.vt.to_u32() == NIL { if keys { vm.bury(id, i) } }
         else {
-            if nd.kt == STR { vm.s.ents[nd.kb].mark = vm.gc.mark }
-            if nd.vt == STR { vm.s.ents[nd.vb].mark = vm.gc.mark }
+            if nd.kt.to_u32() == STR { vm.s.ents[nd.kb].mark = vm.gc.mark }
+            if nd.vt.to_u32() == STR { vm.s.ents[nd.vb].mark = vm.gc.mark }
         }
     }
 }

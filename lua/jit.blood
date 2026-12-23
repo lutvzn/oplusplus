@@ -97,8 +97,8 @@ priv const T_N: i64 = 48
 priv const T_FREE: i64 = 52
 priv const T_META: i64 = 56
 priv const T_ABSENT: i64 = 60
-priv const T_MARK: i64 = 64
-priv const T_LIVE: i64 = 66
+priv const T_MARK: i64 = 61
+priv const T_LIVE: i64 = 62
 
 // `Thread`, which starts with its `Exec`, and that from its own start.
 priv const TH_STATUS: i64 = 152
@@ -113,9 +113,10 @@ priv const X_HOOK_TAG: i64 = 120
 priv const X_HMASK: i64 = 128
 
 priv const N_VB: i64 = 8
-priv const N_KT: i64 = 16
-priv const N_VT: i64 = 20
-priv const N_NX: i64 = 24
+priv const N_NX: i64 = 16
+priv const N_KT: i64 = 20
+priv const N_VT: i64 = 21
+priv const N_SIZE: i64 = 24
 
 /// How much code one state can have, and how often a function or loop runs before it gets any.
 pub const JIT_AREA: u64 = 1 << 25
@@ -178,8 +179,7 @@ priv fn Asm.next_node(mut j: Asm, none: u32) {
     j.ldw(RCX, RCX, N_NX)
     j.ri(false, X_CMP, RCX, -1)
     j.jcc(CC_E, none)
-    j.shift(true, 4, RCX, 5)
-    j.rm(true, X_ADD, RCX, RAX, T_NODES)
+    j.node(RCX)
 }
 
 /// `rcx` = the main node for the hash in `h`, or a jump to `none` when there are no nodes.
@@ -188,15 +188,40 @@ priv fn Asm.main_node(mut j: Asm, h: u8, none: u32) {
     j.ri(true, X_SUB, RCX, 1)
     j.jcc(CC_B, none)
     j.rr(false, X_AND, RCX, h)
-    j.shift(true, 4, RCX, 5)
-    j.rm(true, X_ADD, RCX, RAX, T_NODES)
+    j.node(RCX)
+}
+
+/// The end of `next`: returns node number `rcx`, which is at `rdx`, or goes on at `more` if it has no value.
+priv fn Asm.give_node(mut j: Asm, more: u32) {
+    j.ri(true, X_ADD, RCX, 1)
+    j.ldb(R8, RDX, N_VT)
+    j.test(false, R8)
+    j.jcc(CC_E, more)
+    j.ld(RSI, RDX, 0)
+    j.ldb(R9, RDX, N_KT)
+    j.mov(RDI, RCX)
+    j.ld(RCX, RDX, N_VB)
+    j.b(0xc3)
 }
 
 /// `reg` = the address of table number `reg`.
 priv fn Asm.table(mut j: Asm, reg: u8) {
-    j.mx(0, true, 0x8d, reg, reg, reg, 3)
-    j.mx(0, true, 0x8d, reg, R12, reg, 3)
+    j.shift(true, 4, reg, 6)
+    j.rr(true, X_ADD, reg, R12)
 }
+
+/// `reg` = the address of node number `reg` of the table at `rax`.
+priv fn Asm.node(mut j: Asm, reg: u8) {
+    j.mx(0, true, 0x8d, reg, reg, reg, 1)
+    j.shift(true, 4, reg, 3)
+    j.rm(true, X_ADD, reg, RAX, T_NODES)
+}
+
+// A node's tags are bytes.
+priv fn Asm.ldb(mut j: Asm, reg: u8, base: u8, d: i64) { j.m(0, false, 0x0fb6, reg, base, d) }
+priv fn Asm.stb(mut j: Asm, base: u8, d: i64, reg: u8) { j.m(0, false, 0x88, reg, base, d) }
+priv fn Asm.stbi(mut j: Asm, base: u8, d: i64, v: u8) { j.m(0, false, 0xc6, 0, base, d); j.b(v) }
+priv fn Asm.cmpb(mut j: Asm, base: u8, d: i64, v: u32) { j.m(0, false, 0x80, X_CMP, base, d); j.b(v.to_u8()) }
 
 priv fn shared(mut g: Jit, ix: u64, eq: u64) -> Vec<u8> {
     let j = Asm.new(0)
@@ -238,9 +263,9 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64) -> Vec<u8> {
     j.bind(look)
     j.m(0, true, 0x39, RSI, RCX, 0)
     j.jcc(CC_NE, step)
-    j.m(0, false, 0x39, R9, RCX, N_KT)
+    j.m(0, false, 0x38, R9, RCX, N_KT)
     j.jcc(CC_NE, step)
-    j.ldw(RDX, RCX, N_VT)
+    j.ldb(RDX, RCX, N_VT)
     j.test(false, RDX)
     j.jcc(CC_E, miss)
     j.ld(RCX, RCX, N_VB)
@@ -261,9 +286,9 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64) -> Vec<u8> {
     j.bind(look2)
     j.mi(true, X_CMP, RCX, 0, ix.to_i64())
     j.jcc(CC_NE, step2)
-    j.mi(false, X_CMP, RCX, N_KT, STR.to_i64())
+    j.cmpb(RCX, N_KT, STR)
     j.jcc(CC_NE, step2)
-    j.ldw(RDX, RCX, N_VT)
+    j.ldb(RDX, RCX, N_VT)
     j.test(false, RDX)
     j.jcc(CC_E, none)
     j.ri(false, X_CMP, RDX, TAB.to_i64())
@@ -434,17 +459,17 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64) -> Vec<u8> {
     j.bind(find)
     j.m(0, true, 0x39, RSI, RCX, 0)
     j.jcc(CC_NE, more)
-    j.m(0, false, 0x39, R9, RCX, N_KT)
+    j.m(0, false, 0x38, R9, RCX, N_KT)
     j.jcc(CC_E, found)
     j.bind(more)
     j.next_node(add)
     j.jmp(find)
     j.bind(found)
-    j.mi(false, X_CMP, RCX, N_VT, 0)
+    j.cmpb(RCX, N_VT, NIL)
     j.jcc(CC_NE, done)
     j.mi(false, X_CMP, RAX, T_META, 0)
     j.jcc(CC_NE, give_up)
-    j.stwi(RAX, T_ABSENT, 0)
+    j.stbi(RAX, T_ABSENT, 0)
     j.bind(done)
     j.b(0xc3)
     j.bind(add)
@@ -453,12 +478,12 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64) -> Vec<u8> {
     j.test(false, R8)
     j.jcc(CC_E, give_up)
     j.mov(RCX, R10)
-    j.mi(false, X_CMP, RCX, N_VT, 0)
+    j.cmpb(RCX, N_VT, NIL)
     j.jcc(CC_NE, taken)
     j.bind(fresh)
     j.st(RCX, 0, RSI)
-    j.stw(RCX, N_KT, R9)
-    j.stwi(RAX, T_ABSENT, 0)
+    j.stb(RCX, N_KT, R9)
+    j.stbi(RAX, T_ABSENT, 0)
     j.b(0xc3)
     // A collision: only if the occupant is at home, take a free node and link it in after it.
     j.bind(taken)
@@ -476,9 +501,8 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64) -> Vec<u8> {
     j.jcc(CC_B, give_up)
     j.stw(RAX, T_FREE, RDX)
     j.movw(RCX, RDX)
-    j.shift(true, 4, RCX, 5)
-    j.rm(true, X_ADD, RCX, RAX, T_NODES)
-    j.mi(false, X_CMP, RCX, N_KT, 0)
+    j.node(RCX)
+    j.cmpb(RCX, N_KT, NIL)
     j.jcc(CC_NE, seek)
     j.ldw(RDI, R10, N_NX)
     j.stw(RCX, N_NX, RDI)
@@ -596,30 +620,24 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64) -> Vec<u8> {
     j.rm(true, X_CMP, RCX, RAX, T_NLEN)
     j.jcc(CC_AE, end)
     j.mov(RDX, RCX)
-    j.shift(true, 4, RDX, 5)
-    j.rm(true, X_ADD, RDX, RAX, T_NODES)
-    j.ri(true, X_ADD, RCX, 1)
-    j.ldw(R8, RDX, N_VT)
-    j.test(false, R8)
-    j.jcc(CC_E, more2)
-    j.ld(RSI, RDX, 0)
-    j.ldw(R9, RDX, N_KT)
-    j.mov(RDI, RCX)
-    j.ld(RCX, RDX, N_VB)
-    j.b(0xc3)
+    j.node(RDX)
+    j.give_node(more2)
     j.bind(node)
     // Right where the last step left off, if that is still where the key is.
     j.lea(RCX, RDI, -1)
     j.rm(true, X_CMP, RCX, RAX, T_NLEN)
     j.jcc(CC_AE, search)
-    j.shift(true, 4, RCX, 5)
-    j.rm(true, X_ADD, RCX, RAX, T_NODES)
+    j.node(RCX)
     j.m(0, true, 0x39, RSI, RCX, 0)
     j.jcc(CC_NE, search)
-    j.m(0, false, 0x39, R9, RCX, N_KT)
+    j.m(0, false, 0x38, R9, RCX, N_KT)
     j.jcc(CC_NE, search)
+    // `more2` for the node right after it.
+    j.lea(RDX, RCX, N_SIZE)
     j.mov(RCX, RDI)
-    j.jmp(more2)
+    j.rm(true, X_CMP, RCX, RAX, T_NLEN)
+    j.jcc(CC_AE, end)
+    j.give_node(more2)
     j.bind(search)
     j.movi(RDI, 0x9E3779B97F4A7C15)
     j.r(0, true, 0x0faf, RDI, RSI)
@@ -628,10 +646,12 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64) -> Vec<u8> {
     j.bind(same)
     j.m(0, true, 0x39, RSI, RCX, 0)
     j.jcc(CC_NE, other)
-    j.m(0, false, 0x39, R9, RCX, N_KT)
+    j.m(0, false, 0x38, R9, RCX, N_KT)
     j.jcc(CC_NE, other)
     j.rm(true, X_SUB, RCX, RAX, T_NODES)
-    j.shift(true, 5, RCX, 5)
+    // Divided by N_SIZE: by 8, then by 3 with its inverse.
+    j.shift(true, 5, RCX, 3)
+    j.r(0, false, 0x69, RCX, RCX); j.i32(0xaaaaaaab)
     j.ri(true, X_ADD, RCX, 1)
     j.jmp(more2)
     j.bind(other)
@@ -686,9 +706,9 @@ priv fn Asm.meta_node(mut j: Asm, bits: u8, tag: u8, none: u32, found: u32) {
     j.bind(look)
     j.m(0, true, 0x39, R15, RCX, 0)
     j.jcc(CC_NE, step)
-    j.mi(false, X_CMP, RCX, N_KT, STR.to_i64())
+    j.cmpb(RCX, N_KT, STR)
     j.jcc(CC_NE, step)
-    j.mi(false, X_CMP, RCX, N_VT, 0)
+    j.cmpb(RCX, N_VT, NIL)
     j.jcc(CC_E, none)
     j.jmp(found)
     j.bind(step)
@@ -723,7 +743,7 @@ priv fn Asm.oper_code(mut j: Asm, g: Jit, object: bool, eq: u64) {
     j.bind(out)
     j.far(0xe9, g.done)
     j.bind(found)
-    j.mi(false, X_CMP, RCX, N_VT, FN.to_i64())
+    j.cmpb(RCX, N_VT, FN)
     j.jcc(CC_NE, out)
     j.ld(R15, RCX, N_VB)
     j.mov(RAX, R15)
@@ -1498,7 +1518,14 @@ priv fn Vm.find(vm: Vm, mut gen: Gen) {
             v = vm.t.v[gen.found[i - 1].bits].get_str(gen.ks[i_c(c)].bits)
             if v.tag == TAB { v = VNIL }
         }
-        if v.tag == NAT || v.tag == TAB || (v.tag == FN && gen.pasted_at(i) != 0) { gen.found[i] = v }
+        if v.tag == FN {
+            // `paste` may have followed an assignment that is not always made, and have picked another function.
+            let at = gen.pasted_at(i)
+            if at == 0 { continue }
+            let f = i_bx(gen.code[at])
+            if gen.inl[f].proto != vm.clos[v.bits].proto.to_u64() || (gen.inl[f].exact && gen.inl[f].cl != v.bits) { continue }
+        }
+        if v.tag == NAT || v.tag == TAB || v.tag == FN { gen.found[i] = v }
     }
 }
 
@@ -1525,7 +1552,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
     // shortcut: no code for enormous functions, give `infer` a sparse form if one is ever hot.
     if n == 0 || n * regs > 1 << 21 { return }
     let gen = Gen {
-        j: Asm.new((vm.jit.used + 15) & ~15u64), g: vm.jit
+        j: Asm.new((vm.jit.used + 63) & ~63u64), g: vm.jit
         code: [], ks: [], first: h.code.to_u64(), pc: 0, regs, orig: [], way_in: [], call: [], inl: [], was: [], temps: regs, odd: [], stubs: [], via: [], proto: p, redone: [], place: [], mm: vm.mm
         facts: [], shared: Vec.filled<bool>(256, false), seen: [], upvals: [], names: [], count: NONE.to_u64()
         params: h.params.to_u64(), flags: h.flags
@@ -2127,8 +2154,8 @@ priv fn stays(op: u8) -> bool {
 
 priv fn Gen.same_lookup(s: Gen, a: u64, b: u64) -> bool {
     let x = s.code[a]; let y = s.code[b]
-    if s.call[a] != s.call[b] || s.via[a] != s.via[b] || i_op(x) != i_op(y) || i_b(x) != i_b(y) || (i_op(x) != OP_GETUPVAL && i_c(x) != i_c(y)) || s.known[a].tag != s.known[b].tag { return false }
-    s.known[a].tag != TAB || i_c(s.code[a + 1]) == i_c(s.code[b + 1])
+    if s.call[a] != s.call[b] || s.via[a] != s.via[b] || i_op(x) != i_op(y) || i_b(x) != i_b(y) || (i_op(x) != OP_GETUPVAL && i_c(x) != i_c(y)) || s.known[a] != s.known[b] { return false }
+    s.known[a].tag != TAB || (i_c(s.code[a + 1]) == i_c(s.code[b + 1]) && s.known[a + 1] == s.known[b + 1])
 }
 
 /// The loops' checks: routines that return with "equal" if everything in `known` is still so.
@@ -2526,6 +2553,18 @@ priv fn Gen.put_val(mut s: Gen, v: Src, base: u8, bits: i64, tag: i64) {
             if f < 128 { s.j.stwi(base, tag, f.to_i64()) } else { s.j.ldw(RDX, RBP, rt(r)); s.j.stw(base, tag, RDX) }
         }
         .K(k) => { s.put_bits(base, bits, k.bits); s.j.stwi(base, tag, k.tag.to_i64()) }
+    }
+}
+
+/// Stores `v` as the value of the node at `rcx`.
+priv fn Gen.put_node(mut s: Gen, v: Src) {
+    match v {
+        .Reg(r) => {
+            s.get(RDX, r); s.j.st(RCX, N_VB, RDX)
+            let f = s.fact(r)
+            if f < 128 { s.j.stbi(RCX, N_VT, f.to_u8()) } else { s.j.ldw(RDX, RBP, rt(r)); s.j.stb(RCX, N_VT, RDX) }
+        }
+        .K(k) => { s.put_bits(RCX, N_VB, k.bits); s.j.stbi(RCX, N_VT, k.tag.to_u8()) }
     }
 }
 
@@ -2983,7 +3022,7 @@ priv fn Gen.field(mut s: Gen, key: i64) {
     let slow = s.j.label(); let done = s.j.label()
     let h = hash32(key.to_u64())
     s.probe(key, h, slow)
-    s.j.ldw(RDX, RCX, N_VT)
+    s.j.ldb(RDX, RCX, N_VT)
     s.j.test(false, RDX)
     s.j.jcc(CC_E, slow)
     s.j.ld(RCX, RCX, N_VB)
@@ -3006,10 +3045,10 @@ priv fn Gen.probe(mut s: Gen, key: i64, h: i64, slow: u32) {
         s.j.mi(true, X_CMP, RAX, T_NLEN, at.to_i64())
         s.j.jcc(CC_BE, slow)
         s.j.ld(RCX, RAX, T_NODES)
-        s.j.ri(true, X_ADD, RCX, at.to_i64() * 32)
+        s.j.ri(true, X_ADD, RCX, at.to_i64() * N_SIZE)
         s.j.mi(true, X_CMP, RCX, 0, key)
         s.j.jcc(CC_NE, slow)
-        s.j.mi(false, X_CMP, RCX, N_KT, STR.to_i64())
+        s.j.cmpb(RCX, N_KT, STR)
         s.j.jcc(CC_NE, slow)
         return
     }
@@ -3017,11 +3056,10 @@ priv fn Gen.probe(mut s: Gen, key: i64, h: i64, slow: u32) {
     s.j.ri(true, X_SUB, RCX, 1)
     s.j.jcc(CC_B, slow)
     s.j.ri(false, X_AND, RCX, (h << 32) >> 32)
-    s.j.shift(true, 4, RCX, 5)
-    s.j.rm(true, X_ADD, RCX, RAX, T_NODES)
+    s.j.node(RCX)
     s.j.mi(true, X_CMP, RCX, 0, key)
     s.j.jcc(CC_NE, slow)
-    s.j.mi(false, X_CMP, RCX, N_KT, STR.to_i64())
+    s.j.cmpb(RCX, N_KT, STR)
     s.j.jcc(CC_NE, slow)
 }
 
@@ -3051,7 +3089,7 @@ priv fn Gen.set_field(mut s: Gen, key: i64, v: Src) {
     if s.may_hold(v) { s.wrote(RAX) }
     let h = hash32(key.to_u64())
     s.probe(key, h, slow)
-    s.j.mi(false, X_CMP, RCX, N_VT, 0)
+    s.j.cmpb(RCX, N_VT, NIL)
     s.j.jcc(CC_NE, done)
     s.j.bind(slow)
     // The key may be new to the table.
@@ -3064,7 +3102,7 @@ priv fn Gen.set_field(mut s: Gen, key: i64, v: Src) {
     s.j.test(true, RCX)
     s.leave(CC_E)
     s.j.bind(done)
-    s.put_val(v, RCX, N_VB, N_VT)
+    s.put_node(v)
 }
 
 /// `rsi`, `r9d` and `edi` = the key in register `r`, its tag and its hash. Leaves for floats and nil.
@@ -4078,9 +4116,9 @@ priv fn Gen.known_method(mut s: Gen, a: u64, b: u64, i: u64) {
         s.j.bind(look)
         s.j.mi(true, X_CMP, RCX, 0, k)
         s.j.jcc(CC_NE, step)
-        s.j.mi(false, X_CMP, RCX, N_KT, STR.to_i64())
+        s.j.cmpb(RCX, N_KT, STR)
         s.j.jcc(CC_NE, step)
-        s.j.mi(false, X_CMP, RCX, N_VT, 0)
+        s.j.cmpb(RCX, N_VT, NIL)
         s.leave_odd(CC_NE)
         s.j.jmp(none)
         s.j.bind(step)
@@ -4241,7 +4279,7 @@ priv fn Gen.one(mut s: Gen, i: u64) {
             s.shared_call(s.g.place)
             s.j.test(true, RCX)
             s.leave(CC_E)
-            s.put_val(v, RCX, N_VB, N_VT)
+            s.put_node(v)
         }
         OP_ADDI => s.arith(ADD, a, b, .K(Value.int(i_sc(i)))),
         OP_ADDK | OP_SUBK | OP_MULK => s.arith(op - OP_ADDK + ADD, a, b, .K(kc)),

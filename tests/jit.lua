@@ -318,3 +318,22 @@ do
     A.get = get
   end
 end
+
+-- The object may change between two calls of its method, but does so only later. A function of its own, so that it is
+-- compiled in the middle of the loop; a call to `assert` in the loop would keep it from being compiled this way.
+local function changes(a, b)
+  local bad
+  for i = 1, 150 do
+    local s = a:m(i)
+    if i > 100 then a = b end
+    s = a:m(i)
+    if s ~= (i > 100 and 2 or 1) then bad = bad or i end
+  end
+  return bad
+end
+do
+  local A, B = {}, {} A.__index = A B.__index = B
+  function A:m(p) self.x = p return 1 end
+  function B:m(p) self.x = p return 2 end
+  assert(not changes(setmetatable({}, A), setmetatable({}, B)))
+end

@@ -7,10 +7,17 @@ namespace opp
 pub struct Node {
     pub kb: u64
     pub vb: u64
-    pub kt: u32
-    pub vt: u32
     pub next: u32
+    pub kt: u8
+    pub vt: u8
 }
+
+@inline(always)
+priv fn Node.new(k: Value, v: Value, next: u32) -> Node { Node { kb: k.bits, vb: v.bits, next, kt: k.tag.to_u8(), vt: v.tag.to_u8() } }
+@inline(always)
+pub fn Node.key(n: Node) -> Value { Value { bits: n.kb, tag: n.kt.to_u32() } }
+@inline(always)
+pub fn Node.val(n: Node) -> Value { Value { bits: n.vb, tag: n.vt.to_u32() } }
 
 @repr(C)
 pub struct Table {
@@ -23,10 +30,8 @@ pub struct Table {
     /// The metatable's id, or 0.
     pub meta: u32
     /// For a metatable: which metamethods it is known not to have (see `Mm`).
-    pub absent: u32
+    pub absent: u8
     pub mark: u8
-    /// 1: weak keys, 2: weak values.
-    pub weak: u8
     pub live: bool
     /// It is on the list of objects to finalize.
     pub fin: bool
@@ -79,12 +84,12 @@ pub fn Tabs.changed(mut t: Tabs, mut g: Gc, id: u64) {
 fn Table.stays(t: Table, k: Value) -> bool {
     if k.tag == INT && k.bits >= 1 && k.bits <= t.arr.len() { return true }
     let i = t.find(k.tag, k.bits)
-    i != NONE && t.nodes[i].vt != NIL
+    i != NONE && t.nodes[i].vt.to_u32() != NIL
 }
 
 pub const NONE: u32 = 0xffffffff
-pub const TAB_COST: u64 = 80
-pub const NODE_COST: u64 = 32
+pub const TAB_COST: u64 = 72
+pub const NODE_COST: u64 = 24
 pub const VAL_COST: u64 = 16
 /// The longest array part.
 priv const MAX_ARR: u64 = 1 << 31
@@ -92,7 +97,7 @@ priv const MAX_ARR: u64 = 1 << 31
 /// Marks the key tag of an empty node whose key may have been collected.
 pub const DEAD: u32 = 0x80
 
-priv const FREE_NODE: Node = Node { kb: 0, vb: 0, kt: 0, vt: 0, next: 0xffffffff }
+priv const FREE_NODE: Node = Node { kb: 0, vb: 0, next: 0xffffffff, kt: 0, vt: 0 }
 
 pub fn Tabs.new() -> Tabs {
     let t = Tabs { v: [], free: [], fresh: 0, limit: 1 << 20, ix: 0, black: NO_MARK, born: 0, phase: GC_IDLE }
@@ -101,7 +106,7 @@ pub fn Tabs.new() -> Tabs {
     t
 }
 
-pub fn Table.new() -> Table { Table { arr: [], nodes: [], n: 0, last_free: 0, meta: 0, absent: 0, mark: 0, weak: 0, live: true, fin: false } }
+pub fn Table.new() -> Table { Table { arr: [], nodes: [], n: 0, last_free: 0, meta: 0, absent: 0, mark: 0, live: true, fin: false } }
 
 @inline
 pub fn Tabs.alloc(mut t: Tabs) -> u32 {
@@ -159,7 +164,7 @@ pub fn Tabs.chain(t: Tabs, id0: u64, key: u64) -> Value {
     let id = id0
     for _i in 0..20 {
         let i = t.v[id].find(STR, key)
-        if i != NONE && t.v[id].nodes[i].vt != NIL { return Value { bits: t.v[id].nodes[i].vb, tag: t.v[id].nodes[i].vt } }
+        if i != NONE && t.v[id].nodes[i].vt.to_u32() != NIL { return t.v[id].nodes[i].val() }
         let m = t.v[id].meta
         if m == 0 || t.v[m].absent & 1 != 0 { return VNIL }
         let h = t.v[m].get_str(t.ix.to_u64())
@@ -181,9 +186,9 @@ pub fn Tabs.chain_from(t: Tabs, m: u32, key: u64) -> Value {
 @inline(always)
 pub fn Table.update(mut t: Table, tag: u32, bits: u64, v: Value) -> bool {
     let i = t.find(tag, bits)
-    if i == NONE || t.nodes[i].vt == NIL { return false }
+    if i == NONE || t.nodes[i].vt.to_u32() == NIL { return false }
     t.nodes[i].vb = v.bits
-    t.nodes[i].vt = v.tag
+    t.nodes[i].vt = v.tag.to_u8()
     true
 }
 
@@ -210,7 +215,7 @@ pub fn Table.find(t: Table, tag: u32, bits: u64) -> u32 {
     if len == 0 { return NONE }
     let i: u64 = slot_of(bits, len)
     loop {
-        if t.nodes[i].kb == bits && t.nodes[i].kt == tag { return i.to_u32() }
+        if t.nodes[i].kb == bits && t.nodes[i].kt.to_u32() == tag { return i.to_u32() }
         let nx = t.nodes[i].next
         if nx == NONE { return NONE }
         i = nx.to_u64()
@@ -223,13 +228,13 @@ pub fn Table.probe(t: Table, id: u64) -> Value {
     let len = t.nodes.len()
     if len == 0 { return VNIL }
     let n = t.nodes[slot_of(id, len)]
-    if n.kb == id && n.kt == STR { Value { bits: n.vb, tag: n.vt } } else { VNIL }
+    if n.kb == id && n.kt.to_u32() == STR { n.val() } else { VNIL }
 }
 
 @inline(always)
 pub fn Table.get_str(t: Table, id: u64) -> Value {
     let i = t.find(STR, id)
-    if i == NONE { VNIL } else { Value { bits: t.nodes[i].vb, tag: t.nodes[i].vt } }
+    if i == NONE { VNIL } else { t.nodes[i].val() }
 }
 
 @inline(always) @overflow(wrap)
@@ -241,7 +246,7 @@ pub fn Table.get_int(t: Table, k: i64) -> Value {
 
 pub fn Table.get_node(t: Table, tag: u32, bits: u64) -> Value {
     let i = t.find(tag, bits)
-    if i == NONE { VNIL } else { Value { bits: t.nodes[i].vb, tag: t.nodes[i].vt } }
+    if i == NONE { VNIL } else { t.nodes[i].val() }
 }
 
 /// A float key with an integer value is that integer.
@@ -277,7 +282,7 @@ pub fn Table.set(mut t: Table, k0: Value, v: Value) -> u64 {
     let i = t.find(k.tag, k.bits)
     if i != NONE {
         t.nodes[i].vb = v.bits
-        t.nodes[i].vt = v.tag
+        t.nodes[i].vt = v.tag.to_u8()
         if k.tag == STR { t.absent = 0 }
         return 0
     }
@@ -298,7 +303,7 @@ pub fn Table.set_int(mut t: Table, k: i64, v: Value) -> u64 {
     let at = t.find(INT, k.to_u64())
     if at != NONE {
         t.nodes[at].vb = v.bits
-        t.nodes[at].vt = v.tag
+        t.nodes[at].vt = v.tag.to_u8()
         return 0
     }
     if v.tag == NIL { return 0 }
@@ -311,7 +316,7 @@ pub fn Table.push(mut t: Table, v: Value) -> u64 {
     let cap = t.arr.cap()
     if t.arr.len() == cap {
         if cap >= 64 && t.mostly_nil() { return t.spill(v) }
-        t.arr.reserve(if cap < 4 { 4 } else { cap })
+        t.widen(cap)
         cost = (t.arr.cap() - cap) * VAL_COST
     }
     t.arr.push(v)
@@ -320,15 +325,25 @@ pub fn Table.push(mut t: Table, v: Value) -> u64 {
     cost
 }
 
+/// More room for a full array part. A small one grows by a half, then to the next power of two, as the allocator has just
+/// these sizes; `reserve` would double it.
+@inline(never)
+priv fn Table.widen(mut t: Table, cap: u64) {
+    if cap < 4 || cap >= 256 { t.arr.reserve(if cap < 4 { 4 } else { cap }); return }
+    let more: Vec<Value> = Vec.with_capacity(cap + (if cap & (cap - 1) == 0 { cap / 2 } else { cap / 3 }))
+    more.append_copy(t.arr)
+    t.arr = more
+}
+
 priv fn Table.absorb(mut t: Table) {
     loop {
         let i = t.find(INT, t.arr.len() + 1)
         if i == NONE { return }
         let nd = t.nodes[i]
-        if nd.vt == NIL { return }
-        t.nodes[i].vt = NIL
+        if nd.vt.to_u32() == NIL { return }
+        t.nodes[i].vt = 0
         t.nodes[i].vb = 0
-        t.arr.push(Value { bits: nd.vb, tag: nd.vt })
+        t.arr.push(nd.val())
         t.n = t.arr.len().to_u32()
     }
 }
@@ -367,7 +382,7 @@ priv fn Table.place(mut t: Table, k: Value, v: Value) -> bool {
     if len == 0 { return false }
     let mp = slot_of(k.bits, len)
     let next: u32 = t.nodes[mp].next
-    if t.nodes[mp].vt != NIL {
+    if t.nodes[mp].vt.to_u32() != NIL {
         let f = t.free_node()
         if f == NONE { return false }
         let home = slot_of(t.nodes[mp].kb, len)
@@ -379,19 +394,19 @@ priv fn Table.place(mut t: Table, k: Value, v: Value) -> bool {
             t.nodes[f] = t.nodes[mp]
             next = NONE
         } else {
-            t.nodes[f] = Node { kb: k.bits, vb: v.bits, kt: k.tag, vt: v.tag, next }
+            t.nodes[f] = Node.new(k, v, next)
             t.nodes[mp].next = f
             return true
         }
     }
-    t.nodes[mp] = Node { kb: k.bits, vb: v.bits, kt: k.tag, vt: v.tag, next }
+    t.nodes[mp] = Node.new(k, v, next)
     true
 }
 
 priv fn Table.free_node(mut t: Table) -> u32 {
     while t.last_free > 0 {
         t.last_free -= 1
-        if t.nodes[t.last_free].kt == NIL { return t.last_free }
+        if t.nodes[t.last_free].kt.to_u32() == NIL { return t.last_free }
     }
     NONE
 }
@@ -403,9 +418,9 @@ priv fn Table.rehash(mut t: Table, k: Value) -> u64 {
     let ints: [u32; 33] = [0; 33]
     let any: u64 = 0
     for i in 0..t.nodes.len() {
-        if t.nodes[i].vt != NIL {
+        if t.nodes[i].vt.to_u32() != NIL {
             live += 1
-            if t.nodes[i].kt == INT { any += count_int(mut ints, t.nodes[i].kb) }
+            if t.nodes[i].kt.to_u32() == INT { any += count_int(mut ints, t.nodes[i].kb) }
         }
     }
     let cost: u64 = 0
@@ -427,9 +442,9 @@ priv fn Table.rehash(mut t: Table, k: Value) -> u64 {
             while t.arr.len() < size {
                 let key = t.arr.len() + 1
                 let at = t.find(INT, key)
-                let v = if at == NONE { VNIL } else { Value { bits: t.nodes[at].vb, tag: t.nodes[at].vt } }
+                let v = if at == NONE { VNIL } else { t.nodes[at].val() }
                 if v.tag != NIL {
-                    t.nodes[at].vt = NIL
+                    t.nodes[at].vt = 0
                     t.nodes[at].vb = 0
                     live -= 1
                     t.n = key.to_u32()
@@ -466,7 +481,7 @@ pub fn Table.resize_nodes(mut t: Table, size: u64) -> u64 {
     t.last_free = size.to_u32()
     for i in 0..old.len() {
         let nd = old[old.len() - 1 - i]
-        if nd.vt != NIL { let _ = t.place(Value { bits: nd.kb, tag: nd.kt }, Value { bits: nd.vb, tag: nd.vt }) }
+        if nd.vt.to_u32() != NIL { let _ = t.place(nd.key(), nd.val()) }
     }
     size * NODE_COST
 }
@@ -509,7 +524,7 @@ pub fn Table.seek(t: Table, pos: u64) -> Option<u64> {
     let nn = t.nodes.len()
     let j = i - na
     while j < nn {
-        if t.nodes[j].vt != NIL { return .Some(na + j) }
+        if t.nodes[j].vt.to_u32() != NIL { return .Some(na + j) }
         j += 1
     }
     .None
@@ -517,12 +532,12 @@ pub fn Table.seek(t: Table, pos: u64) -> Option<u64> {
 
 pub fn Table.key_at(t: Table, pos: u64) -> Value {
     let na = t.arr.len()
-    if pos < na { Value.int((pos + 1).to_i64()) } else { Value { bits: t.nodes[pos - na].kb, tag: t.nodes[pos - na].kt } }
+    if pos < na { Value.int((pos + 1).to_i64()) } else { t.nodes[pos - na].key() }
 }
 
 pub fn Table.val_at(t: Table, pos: u64) -> Value {
     let na = t.arr.len()
-    if pos < na { t.arr[pos] } else { Value { bits: t.nodes[pos - na].vb, tag: t.nodes[pos - na].vt } }
+    if pos < na { t.arr[pos] } else { t.nodes[pos - na].val() }
 }
 
 pub fn Table.cost(t: Table) -> u64 { TAB_COST + t.arr.cap() * VAL_COST + t.nodes.len() * NODE_COST }
@@ -537,6 +552,5 @@ pub fn Table.reset(mut t: Table) {
     t.meta = 0
     t.absent = 0
     t.mark = 0
-    t.weak = 0
     t.live = false
 }

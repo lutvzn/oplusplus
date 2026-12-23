@@ -26,9 +26,9 @@ pub fn Vm.set_meta(mut vm: Vm, v: Value, m: u32) {
 @inline
 pub fn Vm.in_meta(mut vm: Vm, m: u32, ev: u64) -> Value {
     if m == 0 { return VNIL }
-    if ev <= M_EQ && vm.t.v[m].absent & (1 << ev.to_u32()) != 0 { return VNIL }
+    if ev <= M_EQ && vm.t.v[m].absent.to_u32() & (1 << ev.to_u32()) != 0 { return VNIL }
     let v = vm.t.v[m].get_str(vm.mm[ev].to_u64())
-    if v.tag == NIL && ev <= M_EQ { vm.t.v[m].absent |= 1 << ev.to_u32() }
+    if v.tag == NIL && ev <= M_EQ { vm.t.v[m].absent |= (1u32 << ev.to_u32()).to_u8() }
     v
 }
 
