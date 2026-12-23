@@ -27,20 +27,24 @@ pub struct Strs {
     pub limit: u64
     /// Bytes in `blob` that belong to dead strings.
     pub dead: u64
+    /// Where some of those are: for each length up to 255, the places of strings that `sweep_some` freed.
+    pub holes: Vec<Vec<u64>>
+    /// The mark that new strings get, and while sweeping also the ones that are used again.
+    pub born: u8
 }
 
 /// What one string costs besides its bytes.
 pub const STR_COST: u64 = 32
 
 pub fn Strs.new() -> Strs {
-    let s = Strs { ents: [], blob: std.bytes.Bytes.new(), buckets: Vec.filled<u32>(1024, 0), free: 0, count: 0, fresh: 0, limit: 1 << 20, dead: 0 }
+    let s = Strs { ents: [], blob: std.bytes.Bytes.new(), buckets: Vec.filled<u32>(1024, 0), free: 0, count: 0, fresh: 0, limit: 1 << 20, dead: 0, holes: [], born: 0 }
     // Id 0 ends a bucket chain, so it never names a string.
     s.ents.push(StrEnt { off: 0, len: 0, hash: 0, next: 0, mark: 0, live: false, word: 0 })
     s
 }
 
 /// A pool that holds nothing, for the moment the compiler borrows the real one.
-pub fn Strs.empty() -> Strs { Strs { ents: [], blob: std.bytes.Bytes.new(), buckets: [], free: 0, count: 0, fresh: 0, limit: 0, dead: 0 } }
+pub fn Strs.empty() -> Strs { Strs { ents: [], blob: std.bytes.Bytes.new(), buckets: [], free: 0, count: 0, fresh: 0, limit: 0, dead: 0, holes: [], born: 0 } }
 
 priv const HASH_MUL: u64 = 0x9E3779B97F4A7C15
 
@@ -80,7 +84,10 @@ pub fn Strs.intern(mut s: Strs, d: [u8]) -> u32 {
     let id = s.buckets[slot]
     while id != 0 {
         let e = s.ents[id]
-        if e.hash == h && e.len.to_u64() == d.len() && std.bytes.eq(s.blob.view_range(e.off, e.off + d.len()), d) { return id }
+        if e.hash == h && e.len.to_u64() == d.len() && std.bytes.eq(s.blob.view_range(e.off, e.off + d.len()), d) {
+            if s.born != 0 { s.ents[id].mark = s.born }
+            return id
+        }
         id = e.next
     }
     s.add(d, h)
@@ -88,12 +95,18 @@ pub fn Strs.intern(mut s: Strs, d: [u8]) -> u32 {
 
 priv fn Strs.add(mut s: Strs, d: [u8], h: u32) -> u32 {
     let off = s.blob.len()
-    s.blob.push_bytes(d)
+    let n = if d.len() < s.holes.len() { s.holes[d.len()].len() } else { 0 }
+    if n > 0 {
+        off = s.holes[d.len()][n - 1]
+        s.holes[d.len()].truncate(n - 1)
+        s.blob.copy_from_slice(off, d, 0, d.len())
+        s.dead -= d.len()
+    } else { s.blob.push_bytes(d) }
     s.fresh += d.len() + STR_COST
     s.count += 1
     if s.count > s.buckets.len() { s.grow() }
     let slot = (h.to_u64()) & (s.buckets.len() - 1)
-    let e = StrEnt { off, len: d.len().to_u32(), hash: h, next: s.buckets[slot], mark: 0, live: true, word: 0 }
+    let e = StrEnt { off, len: d.len().to_u32(), hash: h, next: s.buckets[slot], mark: s.born, live: true, word: 0 }
     let id = s.free
     if id != 0 {
         s.free = s.ents[id].next
@@ -148,7 +161,41 @@ pub fn Strs.sweep(mut s: Strs, m: u8) -> u64 {
         while n > 1024 && live * 4 < n { n /= 2 }
         s.rebuild(n)
     }
+    s.pack(bytes)
+    s.fresh = 0
+    bytes + live * STR_COST
+}
+
+/// The part of `sweep` for strings `from`..`to`, without a pause for the rest. Returns the bytes that stay.
+pub fn Strs.sweep_some(mut s: Strs, m: u8, from: u64, to: u64) -> u64 {
+    if s.holes.len() == 0 { for _i in 0..256 { s.holes.push([]) } }
+    let live: u64 = 0
+    for id in from..to {
+        let e = s.ents[id]
+        if !e.live { continue }
+        if e.mark == m || e.word != 0 { live += e.len.to_u64() + STR_COST; continue }
+        let slot = e.hash.to_u64() & (s.buckets.len() - 1)
+        if s.buckets[slot] == id.to_u32() { s.buckets[slot] = e.next } else {
+            let k = s.buckets[slot].to_u64()
+            while s.ents[k].next != id.to_u32() { k = s.ents[k].next.to_u64() }
+            s.ents[k].next = e.next
+        }
+        s.dead += e.len.to_u64()
+        if e.len > 0 && e.len < 256 { s.holes[e.len].push(e.off) }
+        s.ents[id].live = false
+        s.ents[id].len = 0
+        s.ents[id].next = s.free
+        s.free = id.to_u32()
+        s.count -= 1
+    }
+    live
+}
+
+/// Moves the strings together if more than half of the `bytes` that they have and once had is unused.
+/// shortcut: all at once, which only happens when most of the text is gone and new text does not fit the holes.
+pub fn Strs.pack(mut s: Strs, bytes: u64) {
     if s.dead > 65536 && s.dead > bytes {
+        s.holes = []
         let blob = std.bytes.Bytes.with_capacity(bytes + bytes / 2)
         for id in 1..s.ents.len() {
             let e = s.ents[id]
@@ -160,6 +207,4 @@ pub fn Strs.sweep(mut s: Strs, m: u8) -> u64 {
         s.blob = move blob
         s.dead = 0
     }
-    s.fresh = 0
-    bytes + live * STR_COST
 }

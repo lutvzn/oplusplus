@@ -154,6 +154,7 @@ fn Vm.sethook(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
         let n = vm.x.frames.len()
         if n > 0 && !vm.x.in_hook && vm.x.frames[n - 1].kind == K_LUA { vm.x.hpc = vm.x.frames[n - 1].pc - 1 }
     } else {
+        vm.shade(hook)
         vm.thrs[thr].x.hook = hook
         vm.thrs[thr].x.hmask = mask
         vm.thrs[thr].x.hcount = count.to_u32()
@@ -223,7 +224,9 @@ pub fn Vm.debug(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails { Throw
             let i = vm.need_up(a, 1, 2)?
             let j = vm.need_up(a, 3, 4)?
             let f = vm.arg(a, 1).bits
-            vm.clos[f].up[i] = vm.clos[vm.arg(a, 3).bits].up[j]
+            let u = vm.clos[vm.arg(a, 3).bits].up[j]
+            vm.shade_up(u)
+            vm.clos[f].up[i] = u
             0
         }
         9 => {
@@ -237,6 +240,7 @@ pub fn Vm.debug(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails { Throw
             if v.tag != UDATA { fail vm.arg_type_error(a, 1, "userdata") }
             let w = vm.need_any(a, 2)?
             if n < 1 || n.to_u64() > vm.uds[v.bits].user.len() { return vm.ret(a, VNIL) }
+            vm.shade(w)
             vm.uds[v.bits].user[(n - 1).to_u64()] = w
             vm.ret(a, v)
         }
@@ -246,6 +250,7 @@ pub fn Vm.debug(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails { Throw
             let .Some(i) = vm.need_frame(a, d + 1, thr)? else { fail vm.arg_error(d + 1, "level out of range") }
             let v = vm.need_any(a, d + 3)?
             let .Some(l) = vm.find_local(thr, i, n) else { return vm.ret(a, VNIL) }
+            vm.shade(v)
             if thr == vm.cur { vm.put(l.1, v) } else { vm.thrs[thr].x.stk[l.1] = v }
             vm.ret(a, Value.string(l.0))
         }

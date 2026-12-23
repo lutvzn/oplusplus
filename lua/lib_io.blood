@@ -171,7 +171,7 @@ fn Vm.file_value(mut vm: Vm, move f: File) -> Value {
 /// A userdata of the host's `kind` with its `data` and metatable.
 pub fn Vm.new_udata(mut vm: Vm, kind: u32, data: u64, meta: u32) -> Value {
     vm.t.fresh += 100
-    let u = Udata { kind, data, meta, user: [], mark: 0, live: true, fin: false }
+    let u = Udata { kind, data, meta, user: [], mark: vm.t.born, live: true, fin: false }
     let id: u32 = 0
     let n = vm.free_uds.len()
     if n > 0 {

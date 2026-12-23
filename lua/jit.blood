@@ -29,6 +29,9 @@ pub const VM_TABS: i64 = 336
 pub const VM_FREE_TABS: i64 = 360
 pub const VM_FRESH: i64 = 384
 pub const VM_LIMIT: i64 = 392
+priv const VM_BLACK: i64 = 404
+priv const VM_BORN: i64 = 405
+priv const VM_PHASE: i64 = 406
 pub const VM_JAT: i64 = 408
 pub const VM_FREE_CLOS: i64 = 432
 pub const VM_FREE_UPS: i64 = 456
@@ -94,6 +97,7 @@ priv const T_N: i64 = 48
 priv const T_FREE: i64 = 52
 priv const T_META: i64 = 56
 priv const T_ABSENT: i64 = 60
+priv const T_MARK: i64 = 64
 priv const T_LIVE: i64 = 66
 
 // `Thread`, which starts with its `Exec`, and that from its own start.
@@ -917,7 +921,10 @@ priv fn Asm.switch_code(mut j: Asm, g: Jit, resume: bool) {
 
     j.m(0, false, 0xc6, 0, RDI, TH_STATUS); j.b(if resume { T_NORMAL } else { T_YIELDED })
     j.m(0, false, 0xc6, 0, RSI, TH_STATUS); j.b(T_RUNNING)
-    if resume { j.stw(RSI, TH_FROM, R12); j.m(0, false, 0xc6, 0, RSI, TH_IDLE); j.b(0) }
+    if resume { j.stw(RSI, TH_FROM, R12) }
+    // The collector has to look at both stacks again.
+    j.m(0, false, 0xc6, 0, RSI, TH_IDLE); j.b(0)
+    j.m(0, false, 0xc6, 0, RDI, TH_IDLE); j.b(0)
     j.stw(RBX, VM_CUR, R15)
     j.mi(false, X_ADD, RBX, VM_DEPTH, if resume { 1 } else { -1 })
     // `Vm.switch_to`: the current state goes to its thread, whose empty one goes where the new one was. Fields that
@@ -1251,6 +1258,7 @@ priv fn Vm.paste_call(mut vm: Vm, mut s: Gen, mut d: Draft, f: Value, c: u64, a:
     let want = one.want
     s.inl.push(move one)
     vm.protos[s.proto].pasted.push(which.to_u32())
+    if vm.t.phase == GC_MARK { vm.mark_proto(which.to_u32()) }
     d.push(mkx(OP_SAME, a.to_i64(), id.to_i64()), orig, up == 0, up, no, NO_VALUES)
     if tail {
         for k in 0..n + 1 {
@@ -1499,7 +1507,7 @@ priv fn Vm.find(vm: Vm, mut gen: Gen) {
 pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs { Native } {
     if vm.jc[0] == 0 {
         let g = Jit.new()
-        let code = shared(mut g, vm.t.ix, vm.mm[M_EQ].to_u64())
+        let code = shared(mut g, vm.t.ix.to_u64(), vm.mm[M_EQ].to_u64())
         g.used = code.len()
         g.base = g.used
         vm.jc[0] = Native.install(0, 0, code)
@@ -1523,7 +1531,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         params: h.params.to_u64(), flags: h.flags
         body: [], out: [], nups: vm.protos[p].ups.len(), kids: [], bad: false
         guessing: guess, guessed: false, loops: [], homes: [], lead: [], libm: [1; 12]
-        found: [], known: [], checks: [], sure: [], spans: [], ix: vm.t.ix
+        found: [], known: [], checks: [], sure: [], spans: [], ix: vm.t.ix.to_u64()
         lazy: [], made: [], lost: [], final: false, edges: [], raw: [], stops: [], early: false, cold: []
     }
     for f in 0..12 { gen.libm[f] = vm.libm_at(f) }
@@ -3025,13 +3033,29 @@ priv fn Gen.load_tag(mut s: Gen, reg: u8, r: u64) { if s.fact(r) < 128 { s.j.mov
 priv fn Gen.tag_of(mut s: Gen, v: Src) { match v { .Reg(r) => s.load_tag(R8, r), .K(k) => s.j.movi(R8, k.tag.to_u64()) } }
 
 /// `t[key] = v` for the table at `rax` and a string constant.
+/// Whether `v` may be something that the collector has to know of.
+priv fn Gen.may_hold(s: Gen, v: Src) -> bool { match v { .Reg(r) => s.fact(r) >= STR, .K(k) => k.tag >= STR } }
+/// `Tabs.wrote` for the table at `reg`: the interpreter does it, once per table and collection.
+priv fn Gen.wrote(mut s: Gen, reg: u8) {
+    s.j.m(0, false, 0x0fb6, RDX, RBX, VM_BLACK)
+    s.j.m(0, false, 0x38, RDX, reg, T_MARK)
+    s.leave(CC_E)
+}
+/// Leaves while the collector does `phase`.
+priv fn Gen.not_in(mut s: Gen, phase: u8) {
+    s.j.m(0, false, 0x80, X_CMP, RBX, VM_PHASE); s.j.b(phase)
+    s.leave(CC_E)
+}
 priv fn Gen.set_field(mut s: Gen, key: i64, v: Src) {
     let slow = s.j.label(); let done = s.j.label()
+    if s.may_hold(v) { s.wrote(RAX) }
     let h = hash32(key.to_u64())
     s.probe(key, h, slow)
     s.j.mi(false, X_CMP, RCX, N_VT, 0)
     s.j.jcc(CC_NE, done)
     s.j.bind(slow)
+    // The key may be new to the table.
+    if !s.may_hold(v) { s.wrote(RAX) }
     s.j.movi(RSI, key.to_u64())
     s.j.movi(RDI, h.to_u64())
     s.j.movi(R9, STR.to_u64())
@@ -3079,6 +3103,7 @@ priv fn Gen.slot(mut s: Gen, a: u64, far: u32) {
 /// `t[rcx + 1] = v` for the table at `rax`, in the array part or right after it.
 priv fn Gen.set_slot(mut s: Gen, v: Src) {
     let push = s.j.label(); let live = s.j.label(); let nil = s.j.label(); let done = s.j.label()
+    if s.may_hold(v) { s.wrote(RAX) }
     s.tag_of(v)
     s.j.rm(true, X_CMP, RCX, RAX, T_LEN)
     s.j.jcc(CC_AE, push)
@@ -3487,6 +3512,7 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.table_of(a + 1)
             s.j.mi(false, X_CMP, RAX, T_META, 0)
             s.leave(CC_NE)
+            s.wrote(RAX)
             s.j.mov(RCX, RAX)
             s.table_of(a + 2)
             s.j.m(0, false, 0xf6, 0, RAX, T_ABSENT); s.j.b((1u64 << M_GC).to_u8())
@@ -3775,6 +3801,7 @@ priv fn Gen.varargs(mut s: Gen, i: u64, a: u64) {
 priv fn Gen.close(mut s: Gen, from: u64) {
     s.j.mi(true, X_CMP, RBX, VM_TBC + 8, 0)
     s.leave(CC_NE)
+    s.not_in(GC_MARK)
     s.j.ldw(RSI, R14, F_BASE)
     if from > 0 { s.j.ri(false, X_ADD, RSI, from.to_i64()) }
     s.shared_call(s.g.close)
@@ -3785,6 +3812,7 @@ priv fn Gen.closure(mut s: Gen, a: u64, which: u64) {
     if which >= s.kids.len() { s.bad = true; return }
     let n = s.kids[which].ups.len()
     if n > 16 { s.stop(); return }
+    s.not_in(GC_SWEEP)
     s.j.ld(RAX, RBX, VM_FRESH)
     s.j.rm(true, X_CMP, RAX, RBX, VM_LIMIT)
     s.leave(CC_A)
@@ -3867,6 +3895,7 @@ priv fn Gen.set_open(mut s: Gen, a: u64, after: u64) {
 priv fn Gen.set_list(mut s: Gen, a: u64, n: u64, after: u64) {
     if n > 16 || a + n >= 256 || after > 1 << 20 { s.stop(); return }
     s.table_of(a)
+    s.wrote(RAX)
     if n == 0 { s.set_open(a, after); return }
     s.j.mi(true, X_CMP, RAX, T_LEN, after.to_i64())
     s.leave(CC_NE)
@@ -3970,6 +3999,8 @@ priv fn Gen.new_table(mut s: Gen, i: u64, a: u64) {
     s.j.st(RBX, VM_FREE_TABS + 8, RCX)
     s.j.mi(true, X_ADD, RBX, VM_FRESH, (TAB_COST + nh * NODE_COST).to_i64())
     s.j.m(0, false, 0xc6, 0, RAX, T_LIVE); s.j.b(1)
+    s.j.m(0, false, 0x0fb6, RCX, RBX, VM_BORN)
+    s.j.m(0, false, 0x88, RCX, RAX, T_MARK)
     s.j.st(RBP, rb(a), RSI)
     s.tag(a, TAB)
 }
@@ -4120,7 +4151,7 @@ priv fn Gen.one(mut s: Gen, i: u64) {
             s.j.ldw(RDX, RAX, 8)
             s.got(a)
         }
-        OP_SETUPVAL => { s.upval_at(i_b(i)); s.put_val(.Reg(a), RAX, 0, 8) }
+        OP_SETUPVAL => { if s.may_hold(.Reg(a)) { s.not_in(GC_MARK) }; s.upval_at(i_b(i)); s.put_val(.Reg(a), RAX, 0, 8) }
         OP_GETTABUP => { let k = s.key(i_c(i)); s.table_up(i_b(i)); s.field(k); s.got(a) }
         OP_GETFIELD => { let k = s.key(i_c(i)); s.table_of(b); s.field(k); s.got(a) }
         OP_SETTABUP => { let k = s.key(i_b(i)); s.table_up(a); s.set_field(k, v) }
@@ -4202,6 +4233,7 @@ priv fn Gen.one(mut s: Gen, i: u64) {
                 s.j.jmp(next)
             }
             s.j.bind(other)
+            s.wrote(RAX)
             s.any_key(b)
             s.j.ri(false, X_CMP, R9, INT.to_i64())
             s.leave(CC_E)

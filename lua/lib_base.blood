@@ -24,7 +24,7 @@ fn Vm.b_collectgarbage(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw }
         1 => { vm.gc.stopped = true; vm.ret(a, Value.int(0)) }
         2 => {
             vm.gc.stopped = false
-            vm.pause()
+            vm.set_limits()
             vm.ret(a, Value.int(0))
         }
         3 => vm.ret(a, Value.float(vm.memory().to_f64() / 1024.0)),
@@ -72,6 +72,7 @@ fn Vm.b_setmetatable(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let old = vm.t.v[t].meta
     if old != 0 && !vm.in_meta(old, M_METATABLE).is_nil() { fail vm.error("cannot change a protected metatable") }
     let id: u32 = if m.tag == TAB { m.bits.to_u32() } else { 0 }
+    vm.t.changed(mut vm.gc, t)
     vm.t.v[t].meta = id
     if id != 0 { vm.watch_gc(Value.obj(TAB, t.to_u32()), id) }
     vm.ret(a, Value.obj(TAB, t.to_u32()))
@@ -379,6 +380,10 @@ fn Vm.table_like(mut vm: Vm, a: Args, i: u64, what: u32) -> Value fails { Throw 
     v
 }
 
+/// With `changed`, as the collector may be half-way through the table.
+@inline(always)
+fn Vm.sort_swap(mut vm: Vm, w: u32, i: u64, j: u64) { vm.t.changed(mut vm.gc, w.to_u64()); vm.t.v[w].arr.swap(i, j) }
+
 /// A table that plain reads and writes serve in full.
 fn Vm.plain(vm: Vm, v: Value) -> bool { v.tag == TAB && vm.t.v[v.bits].meta == 0 }
 
@@ -386,6 +391,7 @@ pub fn Vm.t_insert(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let t = vm.table_like(a, 1, 7)?
     if a.n == 2 && vm.plain(t) {
         let e = vm.t.v[t.bits].len().to_i64() + 1
+        vm.t.wrote(mut vm.gc, t.bits, Value.int(e), vm.arg(a, 2))
         vm.t.fresh += vm.t.v[t.bits].set_int(e, vm.arg(a, 2))
         return 0
     }
@@ -397,6 +403,7 @@ pub fn Vm.t_insert(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let v = vm.arg(a, 3)
     if vm.plain(t) && pos < e && e.to_u64() == vm.t.v[t.bits].arr.len() + 1 {
         // Everything moves within the array part.
+        vm.t.changed(mut vm.gc, t.bits)
         let last = vm.t.v[t.bits].arr[(e - 2).to_u64()]
         vm.t.v[t.bits].arr.copy_within(pos.to_u64(), pos.to_u64() - 1, (e - 1 - pos).to_u64())
         vm.t.v[t.bits].arr[(pos - 1).to_u64()] = v
@@ -563,7 +570,7 @@ fn Vm.t_sort(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     }
     for i in 0..nn {
         let v = vm.t.v[w].arr[i]
-        if vm.plain(t) { vm.t.fresh += vm.t.v[t.bits].set_int((i + 1).to_i64(), v) } else { vm.set(t, Value.int((i + 1).to_i64()), v)? }
+        if vm.plain(t) { vm.t.wrote(mut vm.gc, t.bits, Value.int((i + 1).to_i64()), v); vm.t.fresh += vm.t.v[t.bits].set_int((i + 1).to_i64(), v) } else { vm.set(t, Value.int((i + 1).to_i64()), v)? }
     }
     0
 }
@@ -588,18 +595,18 @@ fn Vm.quicksort(mut vm: Vm, w: u32, f: Value, lo0: u64, up0: u64, rnd0: u64) -> 
     let up = up0
     let rnd = rnd0
     while lo < up {
-        if vm.sort_less(f, vm.t.v[w].arr[up], vm.t.v[w].arr[lo])? { vm.t.v[w].arr.swap(lo, up) }
+        if vm.sort_less(f, vm.t.v[w].arr[up], vm.t.v[w].arr[lo])? { vm.sort_swap(w, lo, up) }
         if up - lo == 1 { return true }
         let p = (lo + up) / 2
         if up - lo >= 100 && rnd != 0 {
             let r4 = (up - lo) / 4
             p = (rnd ^ lo ^ up) % (r4 * 2) + (lo + r4)
         }
-        if vm.sort_less(f, vm.t.v[w].arr[p], vm.t.v[w].arr[lo])? { vm.t.v[w].arr.swap(p, lo) }
-        else if vm.sort_less(f, vm.t.v[w].arr[up], vm.t.v[w].arr[p])? { vm.t.v[w].arr.swap(p, up) }
+        if vm.sort_less(f, vm.t.v[w].arr[p], vm.t.v[w].arr[lo])? { vm.sort_swap(w, p, lo) }
+        else if vm.sort_less(f, vm.t.v[w].arr[up], vm.t.v[w].arr[p])? { vm.sort_swap(w, p, up) }
         if up - lo == 2 { return true }
         let pivot = vm.t.v[w].arr[p]
-        vm.t.v[w].arr.swap(p, up - 1)
+        vm.sort_swap(w, p, up - 1)
         let i = lo
         let j = up - 1
         loop {
@@ -614,9 +621,9 @@ fn Vm.quicksort(mut vm: Vm, w: u32, f: Value, lo0: u64, up0: u64, rnd0: u64) -> 
                 j -= 1
             }
             if j < i { break }
-            vm.t.v[w].arr.swap(i, j)
+            vm.sort_swap(w, i, j)
         }
-        vm.t.v[w].arr.swap(up - 1, i)
+        vm.sort_swap(w, up - 1, i)
         let small: u64 = 0
         if i - lo < up - i {
             if i > lo { if !vm.quicksort(w, f, lo, i - 1, rnd)? { return false } }

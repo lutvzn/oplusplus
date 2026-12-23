@@ -95,7 +95,8 @@ Speedup is the CPU cycles used by PUC Lua 5.5.1 (`-O2`) divided by those used by
 
 - Modules written in C for PUC Lua cannot be loaded.
 - Running out of memory ends the process; Lua cannot catch it.
-- The collector stops the program for a full collection each time.
+- The collector works in small steps, but some parts still happen in one go: weak tables, finalizers, long texts, and lists that
+  grow. With hundreds of thousands of those, a program can pause for tens of milliseconds.
 - `%Z` in `os.date` prints an offset.
 
 ## License

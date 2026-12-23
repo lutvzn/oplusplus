@@ -157,7 +157,7 @@ pub const T_DEAD: u8 = 4
 /// Dead by an error, which is in `err`.
 pub const T_FAILED: u8 = 5
 
-/// `idle`: not resumed since the last collection.
+/// `idle`: not used since the collector last looked at it.
 @repr(C)
 pub struct Thread { pub x: Exec, pub status: u8, pub from: u32, pub err: Value, pub mark: u8, pub live: bool, pub idle: bool }
 
@@ -298,7 +298,7 @@ pub fn Vm.new() -> Vm {
         vm.mm[i] = vm.s.intern(w)
         i += 1
     }
-    vm.t.ix = vm.mm[M_INDEX].to_u64()
+    vm.t.ix = vm.mm[M_INDEX]
     vm.thrs.push(Thread { x: Exec.new(0), status: T_RUNNING, from: 0, err: VNIL, mark: 0, live: true, idle: false })
     // The main thread never yields.
     vm.x.nested = 1
@@ -776,11 +776,15 @@ pub fn Vm.find_upval(mut vm: Vm, idx: u32) -> u32 {
     while i > 0 {
         let u = vm.x.open[i - 1]
         let at = vm.ups[u].idx
-        if at == idx { return u }
+        if at == idx {
+            // Its closures may all be gone, and the sweep still to come.
+            if vm.t.phase == GC_SWEEP { vm.ups[u].mark = vm.t.born }
+            return u
+        }
         if at < idx { break }
         i -= 1
     }
-    let u = vm.new_upval(Upval { v: VNIL, idx, thr: vm.cur, mark: 0, live: true })
+    let u = vm.new_upval(Upval { v: VNIL, idx, thr: vm.cur, mark: vm.t.born, live: true })
     if i == vm.x.open.len() { vm.x.open.push(u) } else { vm.x.open.insert_copy(i, u) ?? () }
     u
 }
@@ -800,7 +804,7 @@ pub fn Vm.new_upval(mut vm: Vm, u: Upval) -> u32 {
 }
 
 /// A closed upvalue that holds `v`.
-pub fn Vm.cell(mut vm: Vm, v: Value) -> u32 { vm.new_upval(Upval { v, idx: 0, thr: NONE, mark: 0, live: true }) }
+pub fn Vm.cell(mut vm: Vm, v: Value) -> u32 { vm.new_upval(Upval { v, idx: 0, thr: NONE, mark: vm.t.born, live: true }) }
 
 @inline
 pub fn Vm.close_ups(mut vm: Vm, level: u64) {
@@ -809,7 +813,9 @@ pub fn Vm.close_ups(mut vm: Vm, level: u64) {
         let u = vm.x.open[n - 1]
         let idx = vm.ups[u].idx.to_u64()
         if idx < level { return }
-        vm.ups[u].v = vm.x.stk[idx]
+        let v = vm.x.stk[idx]
+        vm.shade(v)
+        vm.ups[u].v = v
         vm.ups[u].thr = NONE
         n -= 1
         vm.x.open.truncate(n)
@@ -824,6 +830,7 @@ pub fn Vm.get_up(vm: Vm, u: u32) -> Value {
 
 @inline(always)
 pub fn Vm.set_up(mut vm: Vm, u: u32, v: Value) {
+    vm.shade(v)
     let thr = vm.ups[u].thr
     let idx = vm.ups[u].idx
     if thr == NONE { vm.ups[u].v.tag = v.tag; vm.ups[u].v.bits = v.bits }
@@ -838,11 +845,11 @@ pub fn Vm.new_closure(mut vm: Vm, proto: u32) -> u32 {
         let id = vm.free_clos[n - 1]
         vm.free_clos.truncate(n - 1)
         vm.clos[id].proto = proto
-        vm.clos[id].mark = 0
+        vm.clos[id].mark = vm.t.born
         vm.clos[id].live = true
         id
     } else {
-        vm.clos.push(Closure { up: [], proto, mark: 0, live: true })
+        vm.clos.push(Closure { up: [], proto, mark: vm.t.born, live: true })
         (vm.clos.len() - 1).to_u32()
     }
 }
@@ -877,7 +884,7 @@ pub fn Vm.new_thread(mut vm: Vm, f: Value) -> u32 {
     x.hcount = vm.x.hcount
     x.hleft = vm.x.hcount
     vm.t.fresh += 1000 + SLACK * 2 * VAL_COST
-    let th = Thread { x: move x, status: T_NEW, from: 0, err: VNIL, mark: 0, live: true, idle: false }
+    let th = Thread { x: move x, status: T_NEW, from: 0, err: VNIL, mark: vm.t.born, live: true, idle: false }
     let n = vm.free_thrs.len()
     if n > 0 {
         let id = vm.free_thrs[n - 1]
@@ -912,6 +919,8 @@ fn Exec.swap(mut a: Exec, mut b: Exec) {
 }
 
 fn Vm.switch_to(mut vm: Vm, to: u32) {
+    vm.thrs[vm.cur].idle = false
+    vm.thrs[to].idle = false
     vm.x.swap(mut vm.thrs[vm.cur].x)
     vm.x.swap(mut vm.thrs[to].x)
     vm.cur = to
@@ -1006,6 +1015,7 @@ fn Vm.body_failed(mut vm: Vm) needs { Sys } fails { Throw } {
     }
     let co = vm.cur
     vm.thrs[co].status = T_FAILED
+    vm.thrs[co].idle = false
     vm.thrs[co].err = e
     vm.x.top = vm.scratch()
     vm.x.nested = 0
@@ -1119,6 +1129,7 @@ pub fn Vm.install(mut vm: Vm, move list: Vec<Proto>) -> Value {
         vm.t.fresh += (nc * 12 + nk * 16 + 200).to_u64()
         vm.hot[id] = Hot { code, ncode: nc, k, nk, entry: 0, heat: 0, misses: 0, params: p.params, stack: p.stack, flags: p.flags }
         nups = p.ups.len()
+        p.mark = vm.t.born
         p.code = []
         p.k = []
         vm.protos[id] = move p

@@ -11,8 +11,8 @@ pub fn Vm.meta_of(vm: Vm, v: Value) -> u32 {
 }
 
 pub fn Vm.set_meta(mut vm: Vm, v: Value, m: u32) {
-    if v.tag == TAB { vm.t.v[v.bits].meta = m }
-    else if v.tag == UDATA { vm.uds[v.bits].meta = m }
+    if v.tag == TAB { vm.t.changed(mut vm.gc, v.bits); vm.t.v[v.bits].meta = m }
+    else if v.tag == UDATA { if m != 0 { vm.shade(Value.obj(TAB, m)) }; vm.uds[v.bits].meta = m }
     else {
         vm.basemeta[v.tag] = m
         if v.tag == TRUE { vm.basemeta[FALSE] = m }
@@ -100,6 +100,7 @@ pub fn Vm.set_index(mut vm: Vm, obj0: Value, key: Value, v: Value, from: i64) ->
 pub fn Vm.raw_set(mut vm: Vm, t: u64, key: Value, v: Value) fails { Throw } {
     if key.tag == NIL { fail vm.rt_error("table index is nil") }
     if key.tag == FLT && key.as_float().is_nan() { fail vm.rt_error("table index is NaN") }
+    vm.t.wrote(mut vm.gc, t, key, v)
     vm.t.fresh += vm.t.v[t].set(key, v)
 }
 
@@ -399,6 +400,7 @@ pub fn Vm.for_prep(mut vm: Vm, a: u64) -> bool fails { Throw } {
 
 pub fn Vm.set_list(mut vm: Vm, t: u64, from: u64, n: u64, after: u64) {
     vm.t.reserve(t, after + n, 0)
+    vm.t.changed(mut vm.gc, t)
     for i in 0..n { vm.t.fresh += vm.t.v[t].set_int((after + i + 1).to_i64(), vm.x.stk[from + i]) }
 }
 

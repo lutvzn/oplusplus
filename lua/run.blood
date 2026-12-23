@@ -132,7 +132,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                         let f = vm.x.frames[fi - up]
                         if f.kind == K_LUA && vm.clos[f.cl].proto.to_u64() == p { vm.jit_compile(p, f.base.to_u64(), f.cl.to_u64(), true); break }
                     }
-                } else if pc == from {
+                } else if pc == from && vm.t.phase == GC_IDLE {
                     let p = vm.clos[cl].proto.to_u64()
                     if vm.hot[p].misses != NONE && vm.hot[p].misses % ODD_ONE < JIT_MISSES {
                         vm.hot[p].misses += 1
@@ -187,7 +187,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 OP_SETUPVAL => {
                     let v = r[a]
                     let u = vm.clos[cl].up[i_b(i)]
-                    if vm.ups[u].thr == NONE { vm.ups[u].v.tag = v.tag; vm.ups[u].v.bits = v.bits; continue }
+                    if vm.ups[u].thr == NONE && vm.t.phase != GC_MARK { vm.ups[u].v.tag = v.tag; vm.ups[u].v.bits = v.bits; continue }
                     if vm.ups[u].thr == vm.cur {
                         let idx = vm.ups[u].idx
                         vm.x.stk[idx].tag = v.tag
@@ -275,10 +275,16 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     let u = vm.clos[cl].up[a]
                     let key = ks[kb + i_b(i)]
                     let v = if i_k(i) { ks[kb + i_c(i)] } else { r[i_rc(i).to_u64()] }
-                    if vm.ups[u].thr == NONE && vm.ups[u].v.tag == TAB && vm.t.v[vm.ups[u].v.bits].update(STR, key.bits, v) { continue }
+                    if vm.ups[u].thr == NONE && vm.ups[u].v.tag == TAB {
+                        vm.t.wrote(mut vm.gc, vm.ups[u].v.bits, key, v)
+                        if vm.t.v[vm.ups[u].v.bits].update(STR, key.bits, v) { continue }
+                    }
                     vm.x.frames[fi].pc = pc.to_u32()
                     let t = vm.get_up(u)
-                    if t.tag == TAB && vm.t.v[t.bits].update(STR, key.bits, v) { keep = true; break }
+                    if t.tag == TAB {
+                        vm.t.wrote(mut vm.gc, t.bits, key, v)
+                        if vm.t.v[t.bits].update(STR, key.bits, v) { keep = true; break }
+                    }
                     let _ = vm.set_index(t, key, v, -2 - a.to_i64())?
                     break
                 }
@@ -286,6 +292,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     let b = i_rb(i).to_u64()
                     let v = if i_k(i) { ks[kb + i_c(i)] } else { r[i_rc(i).to_u64()] }
                     if r[a].tag == TAB {
+                        vm.t.wrote(mut vm.gc, r[a].bits, r[b], v)
                         if r[b].tag == INT {
                             let k = r[b].bits - 1
                             if vm.t.v[r[a].bits].update_int(k, v) { continue }
@@ -303,6 +310,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     let k = i_b(i)
                     let v = if i_k(i) { ks[kb + i_c(i)] } else { r[i_rc(i).to_u64()] }
                     if r[a].tag == TAB {
+                        vm.t.wrote(mut vm.gc, r[a].bits, Value.int(k.to_i64()), v)
                         if vm.t.v[r[a].bits].update_int(k - 1, v) { continue }
                     }
                     vm.x.frames[fi].pc = pc.to_u32()
@@ -314,6 +322,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     let key = ks[kb + i_b(i)]
                     let v = if i_k(i) { ks[kb + i_c(i)] } else { r[i_rc(i).to_u64()] }
                     if r[a].tag == TAB {
+                        vm.t.wrote(mut vm.gc, r[a].bits, key, v)
                         if vm.t.v[r[a].bits].update(STR, key.bits, v) { continue }
                         if vm.t.v[r[a].bits].meta == 0 { vm.t.fresh += vm.t.v[r[a].bits].set(key, v); continue }
                     }

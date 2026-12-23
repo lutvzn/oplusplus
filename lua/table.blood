@@ -39,7 +39,47 @@ pub struct Tabs {
     pub fresh: u64
     pub limit: u64
     /// The string id of `__index`.
-    pub ix: u64
+    pub ix: u32
+    /// While marking, the mark of tables that have been looked at: a store to one has to call `wrote`. Else no mark.
+    pub black: u8
+    /// The mark that new objects get.
+    pub born: u8
+    pub phase: u8
+}
+
+/// What the collector is doing.
+pub const GC_IDLE: u8 = 0
+pub const GC_MARK: u8 = 1
+pub const GC_SWEEP: u8 = 2
+pub const NO_MARK: u8 = 0xff
+/// The mark of a table on `Gc.again`.
+pub const AGAIN: u8 = 3
+
+/// Before `t[k] = v` for table `id`: the collector may have looked at the table already, and then has to know.
+@inline(always)
+pub fn Tabs.wrote(mut t: Tabs, mut g: Gc, id: u64, k: Value, v: Value) {
+    if t.v[id].mark == t.black { t.tell(mut g, id, k, v) }
+}
+
+/// A small table is looked at again, once. That takes too long for a big one, so `k` and `v` are noted each time.
+@inline(never)
+fn Tabs.tell(mut t: Tabs, mut g: Gc, id: u64, k: Value, v: Value) {
+    if t.v[id].arr.len() + t.v[id].nodes.len() <= GC_PIECE || !g.whole(id) && !t.v[id].stays(k) { t.changed(mut g, id); return }
+    if k.tag >= STR { g.held.push(k) }
+    if v.tag >= STR { g.held.push(v) }
+}
+
+/// Before any other change to table `id`.
+@inline(always)
+pub fn Tabs.changed(mut t: Tabs, mut g: Gc, id: u64) {
+    if t.v[id].mark == t.black { t.v[id].mark = AGAIN; g.again.push(id.to_u32()) }
+}
+
+/// Whether a store to `k` leaves everything else in its place.
+fn Table.stays(t: Table, k: Value) -> bool {
+    if k.tag == INT && k.bits >= 1 && k.bits <= t.arr.len() { return true }
+    let i = t.find(k.tag, k.bits)
+    i != NONE && t.nodes[i].vt != NIL
 }
 
 pub const NONE: u32 = 0xffffffff
@@ -55,7 +95,7 @@ pub const DEAD: u32 = 0x80
 priv const FREE_NODE: Node = Node { kb: 0, vb: 0, kt: 0, vt: 0, next: 0xffffffff }
 
 pub fn Tabs.new() -> Tabs {
-    let t = Tabs { v: [], free: [], fresh: 0, limit: 1 << 20, ix: 0 }
+    let t = Tabs { v: [], free: [], fresh: 0, limit: 1 << 20, ix: 0, black: NO_MARK, born: 0, phase: GC_IDLE }
     // Id 0 means "no metatable".
     t.v.push(Table.new())
     t
@@ -71,12 +111,15 @@ pub fn Tabs.alloc(mut t: Tabs) -> u32 {
         let id = t.free[k - 1]
         t.free.truncate(k - 1)
         t.v[id].live = true
+        t.v[id].mark = t.born
         // Appending is faster without any.
         if t.v[id].nodes.len() > 0 { t.v[id].nodes = []; t.v[id].last_free = 0 }
         id
     } else {
         t.v.push(Table.new())
-        (t.v.len() - 1).to_u32()
+        let id = t.v.len() - 1
+        t.v[id].mark = t.born
+        id.to_u32()
     }
 }
 
@@ -119,7 +162,7 @@ pub fn Tabs.chain(t: Tabs, id0: u64, key: u64) -> Value {
         if i != NONE && t.v[id].nodes[i].vt != NIL { return Value { bits: t.v[id].nodes[i].vb, tag: t.v[id].nodes[i].vt } }
         let m = t.v[id].meta
         if m == 0 || t.v[m].absent & 1 != 0 { return VNIL }
-        let h = t.v[m].get_str(t.ix)
+        let h = t.v[m].get_str(t.ix.to_u64())
         if h.tag == NIL { return VNIL }
         if h.tag != TAB { break }
         id = h.bits
@@ -130,7 +173,7 @@ pub fn Tabs.chain(t: Tabs, id0: u64, key: u64) -> Value {
 /// `chain`, from the `__index` of metatable `m`.
 @inline
 pub fn Tabs.chain_from(t: Tabs, m: u32, key: u64) -> Value {
-    let h = t.v[m].get_str(t.ix)
+    let h = t.v[m].get_str(t.ix.to_u64())
     if h.tag == TAB { t.chain(h.bits, key) } else { Value { bits: 0, tag: NONE } }
 }
 
