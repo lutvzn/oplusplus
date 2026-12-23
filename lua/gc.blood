@@ -50,7 +50,12 @@ fn Vm.mark(mut vm: Vm, v: Value) {
     let m = vm.gc.mark
     match v.tag {
         STR => { vm.s.ents[v.bits].mark = m }
-        TAB => { if vm.t.v[v.bits].mark != m { vm.t.v[v.bits].mark = m; vm.gc.gray.push(v) } }
+        TAB => {
+            if vm.t.v[v.bits].mark == m { return }
+            vm.t.v[v.bits].mark = m
+            // An empty one has nothing to go through.
+            if vm.t.v[v.bits].n == 0 && vm.t.v[v.bits].meta == 0 && vm.t.v[v.bits].nodes.len() == 0 { vm.t.v[v.bits].weak = 0 } else { vm.gc.gray.push(v) }
+        }
         FN => { if vm.clos[v.bits].mark != m { vm.clos[v.bits].mark = m; vm.gc.gray.push(v) } }
         UDATA => { if vm.uds[v.bits].mark != m { vm.uds[v.bits].mark = m; vm.gc.gray.push(v) } }
         THR => { if vm.thrs[v.bits].mark != m { vm.thrs[v.bits].mark = m; vm.gc.gray.push(v) } }
@@ -79,6 +84,7 @@ fn Vm.mark_proto(mut vm: Vm, p: u32) {
     for i in 0..vm.protos[p].ups.len() { vm.s.ents[vm.protos[p].ups[i].name].mark = m }
     for i in 0..vm.protos[p].locs.len() { vm.s.ents[vm.protos[p].locs[i].name].mark = m }
     for i in 0..vm.protos[p].kids.len() { let kid = vm.protos[p].kids[i]; vm.mark_proto(kid) }
+    for i in 0..vm.protos[p].pasted.len() { let one = vm.protos[p].pasted[i]; vm.mark_proto(one) }
 }
 
 /// Marks a thread's stack up to what its frames use and clears the rest.
@@ -255,6 +261,12 @@ fn Vm.clear_table(mut vm: Vm, id: u64, keys: bool, values: bool) {
     }
 }
 
+/// The next cycle is due when memory is at 250%, as with the reference's `LUAI_GCPAUSE`.
+pub fn Vm.pause(mut vm: Vm) {
+    vm.s.limit = std.num.max(vm.gc.live + vm.gc.live / 2, 1 << 20)
+    vm.t.limit = vm.s.limit
+}
+
 /// One full cycle. Slots of the current thread from `top` on are dead. Finalizers do not run yet.
 pub fn Vm.collect(mut vm: Vm, top: u64) {
     vm.gc.mark = 3 - vm.gc.mark
@@ -365,8 +377,7 @@ fn Vm.sweep(mut vm: Vm) {
     live += vm.s.sweep(m)
     vm.t.fresh = 0
     vm.gc.live = live
-    vm.s.limit = std.num.max(live, 1 << 20)
-    vm.t.limit = vm.s.limit
+    vm.pause()
 }
 
 /// Runs the finalizers that are due, above `x.top`.

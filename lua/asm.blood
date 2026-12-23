@@ -19,6 +19,7 @@ pub const R14: u8 = 14
 pub const R15: u8 = 15
 
 // Conditions, as `jcc` encodes them.
+pub const CC_O: u8 = 0
 pub const CC_B: u8 = 2
 pub const CC_AE: u8 = 3
 pub const CC_E: u8 = 4
@@ -49,12 +50,24 @@ pub struct Asm {
     pub labels: Vec<u32>
     /// 32-bit distances to fill in: their places and labels.
     pub fixes: Vec<(u32, u32)>
+    /// Where the last `jmp` ended, and the last label.
+    tail: u64
+    bound: u64
 }
 
-pub fn Asm.new(at: u64) -> Asm { Asm { buf: [], at, labels: [], fixes: [] } }
+pub fn Asm.new(at: u64) -> Asm { Asm { buf: [], at, labels: [], fixes: [], tail: 0, bound: 0 } }
 
 pub fn Asm.label(mut j: Asm) -> u32 { j.labels.push(UNSET); (j.labels.len() - 1).to_u32() }
-pub fn Asm.bind(mut j: Asm, l: u32) { j.labels[l] = j.buf.len().to_u32() }
+pub fn Asm.bind(mut j: Asm, l: u32) {
+    let n = j.buf.len()
+    // No jump to the next instruction, unless someone else jumps past it.
+    if n > 0 && j.tail == n && j.bound != n && j.fixes[j.fixes.len() - 1].1 == l {
+        j.buf.truncate(n - 5)
+        j.fixes.truncate(j.fixes.len() - 1)
+    }
+    j.labels[l] = j.buf.len().to_u32()
+    j.bound = j.buf.len()
+}
 pub fn Asm.here(mut j: Asm) -> u32 { let l = j.label(); j.bind(l); l }
 
 pub fn Asm.b(mut j: Asm, x: u8) { j.buf.push(x) }
@@ -128,7 +141,7 @@ pub fn Asm.test(mut j: Asm, w: bool, a: u8) { j.r(0, w, 0x85, a, a) }
 /// Shifts by a constant: `kind` is 4 for left, 5 for right, 7 for right with sign.
 pub fn Asm.shift(mut j: Asm, w: bool, kind: u8, a: u8, n: u8) { j.r(0, w, 0xc1, kind, a); j.b(n) }
 
-pub fn Asm.jmp(mut j: Asm, l: u32) { j.b(0xe9); j.fix(l) }
+pub fn Asm.jmp(mut j: Asm, l: u32) { j.b(0xe9); j.fix(l); j.tail = j.buf.len() }
 pub fn Asm.jcc(mut j: Asm, cc: u8, l: u32) { j.b(0x0f); j.b(0x80 | cc); j.fix(l) }
 pub fn Asm.fix(mut j: Asm, l: u32) { j.fixes.push((j.buf.len().to_u32(), l)); j.i32(0) }
 /// A jump (0xe9) or call (0xe8) to place `to` in the code area.

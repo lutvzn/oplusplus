@@ -110,6 +110,8 @@ pub struct Proto {
     pub lines: Vec<u32>
     pub k: Vec<Value>
     pub kids: Vec<u32>
+    /// The functions whose code this one's machine code contains.
+    pub pasted: Vec<u32>
     pub ups: Vec<UpDesc>
     pub locs: Vec<LocVar>
     /// The chunk name's string id, or 0 when stripped.
@@ -169,7 +171,7 @@ pub struct Comp {
 }
 
 pub fn Proto.new(source: u32, line: u32) -> Proto {
-    Proto { code: [], lines: [], k: [], kids: [], ups: [], locs: [], source, line, last_line: 0, params: 0, stack: 2, flags: 0, mark: 0, live: true }
+    Proto { code: [], lines: [], k: [], kids: [], pasted: [], ups: [], locs: [], source, line, last_line: 0, params: 0, stack: 2, flags: 0, mark: 0, live: true }
 }
 
 pub fn Comp.pc(c: Comp) -> i64 { c.f.p.code.len().to_i64() }

@@ -309,10 +309,11 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                         vm.collect_at(base + a)
                         break
                     }
-                    let id = vm.t.alloc()
-                    let nh = i_b(i)
                     let na = i_c(i)
-                    if nh != 0 || na != 0 { vm.t.reserve(id.to_u64(), na, if nh == 0 { 0 } else { 1 << (nh - 1) }) }
+                    let nh: u64 = if i_b(i) == 0 { 0 } else { 1 << (i_b(i) - 1) }
+                    if jt { vm.t.refill(na, nh) }
+                    let id = vm.t.alloc()
+                    if nh != 0 || na != 0 { vm.t.reserve(id.to_u64(), na, nh) }
                     put(mut r, a, TAB, id.to_u64())
                 }
                 OP_SELF => {

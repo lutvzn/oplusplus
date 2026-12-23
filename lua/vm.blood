@@ -490,9 +490,11 @@ pub fn Vm.call_native(mut vm: Vm, id: u32, n: u64, fr: Frame) -> u64 needs { Sys
     r
 }
 
-/// Nests: calls slot `func` with `n` arguments, runs it to its end and returns how many results
-/// it left from slot `func` on. `func` must be at or above everything in use.
-pub fn Vm.call_at(mut vm: Vm, func: u64, n: u64, want: i32) -> u64 needs { Sys } fails { Throw } {
+/// What `nest` changed, for `unnest`.
+pub struct Nest { nat: u64, pend: Frame, depth: u64, level: u32 }
+
+/// Gets ready for a native to call functions with `call_nested`; the native's frame goes on the stack.
+pub fn Vm.nest(mut vm: Vm) -> Nest needs { Sys } fails { Throw } {
     if vm.depth >= MAX_DEPTH_CALLS {
         if vm.depth >= MAX_DEPTH_CALLS / 10 * 11 {
             vm.err = vm.str(b"error in error handling")
@@ -508,44 +510,79 @@ pub fn Vm.call_at(mut vm: Vm, func: u64, n: u64, want: i32) -> u64 needs { Sys }
             fail e
         }
     }
-    let nat = vm.nat
-    let pend = vm.pend
-    let depth = vm.x.frames.len()
-    if nat != 0 {
-        let f = pend
+    let n = Nest { nat: vm.nat, pend: vm.pend, depth: vm.x.frames.len(), level: vm.depth }
+    if n.nat != 0 {
+        let f = n.pend
         f.kind = K_NAT
-        f.func = nat.to_u32()
-        f.base = nat.to_u32() + 1
+        f.func = n.nat.to_u32()
+        f.base = n.nat.to_u32() + 1
         f.pc = vm.x.top.to_u32()
         vm.x.frames.push(f)
         vm.nat = 0
     }
-    let level = vm.depth
     vm.depth += 1
     vm.x.nested += 1
-    let ok = try {
-        let floor = vm.x.frames.len()
-        let me = vm.cur
-        let begun = try { vm.precall(func, n, want, C_FRESH, 0, 0)?; true } catch { Throw { .. } => false }
-        if !begun { vm.recover(me, floor)? }
-        if vm.exit { vm.exit = false } else {
-            let f = vm.x.frames[vm.x.frames.len() - 1]
-            let at: u32 = if vm.jit.off || vm.x.hmask != 0 || f.kind != K_LUA { 0 } else { vm.jat[f.pc] }
-            // Straight into machine code; if that leaves early the interpreter goes on from there.
-            if at != 0 { Native.enter(mut vm, vm.jc[0] + at.to_u64()) }
-            if vm.jc[4] != 0 { vm.jc[4] = 0 } else { vm.exec(me, floor)? }
-        }
-        true
-    } catch { Throw { .. } => false }
+    n
+}
+
+/// Undoes `nest`, and fails if the calls did.
+pub fn Vm.unnest(mut vm: Vm, n: Nest, ok: bool) needs { Sys } fails { Throw } {
     if !ok { vm.handle() }
-    vm.depth = level
+    vm.depth = n.level
     vm.x.nested -= 1
-    vm.x.frames.truncate(depth)
-    vm.nat = nat
-    vm.pend = pend
+    vm.x.frames.truncate(n.depth)
+    vm.nat = n.nat
+    vm.pend = n.pend
     if !ok { fail Throw {} }
+}
+
+/// A call between `nest` and `unnest`, run to its end.
+@inline
+fn Vm.call_nested(mut vm: Vm, func: u64, n: u64, want: i32) needs { Sys } fails { Throw } {
+    let floor = vm.x.frames.len()
+    let me = vm.cur
+    let begun = try { vm.precall(func, n, want, C_FRESH, 0, 0)?; true } catch { Throw { .. } => false }
+    if !begun { vm.recover(me, floor)? }
+    if vm.exit { vm.exit = false } else {
+        let f = vm.x.frames[vm.x.frames.len() - 1]
+        let at: u32 = if vm.jit.off || vm.x.hmask != 0 || f.kind != K_LUA { 0 } else { vm.jat[f.pc] }
+        // Straight into machine code; if that leaves early the interpreter goes on from there.
+        if at != 0 { Native.enter(mut vm, vm.jc[0] + at.to_u64()) }
+        if vm.jc[4] != 0 { vm.jc[4] = 0 } else { vm.exec(me, floor)? }
+    }
+}
+
+/// Whether `f(x, y)` is true, between `nest` and `unnest`; the call uses the stack from `x.top` on.
+@inline
+fn Vm.test_nested(mut vm: Vm, f: Value, x: Value, y: Value) -> bool needs { Sys } fails { Throw } {
+    let p = vm.x.top
+    vm.ensure(p + 260)?
+    vm.put(p, f)
+    vm.put(p + 1, x)
+    vm.put(p + 2, y)
+    let id = if f.tag == FN { vm.clos[f.bits].proto } else { NATIVE }
+    let h = if id < NATIVE { vm.hot[id] } else { Hot { code: 0, ncode: 0, k: 0, nk: 0, entry: 0, heat: 0, misses: 0, params: 0, stack: 0, flags: 0 } }
+    if h.entry != 0 && vm.x.hmask == 0 && !vm.jit.off {
+        // What `call_nested` does for a Lua function with machine code.
+        let floor = vm.x.frames.len()
+        vm.x.frames.push(Frame { func: p.to_u32(), base: p.to_u32() + 1, pc: h.code, cl: f.bits.to_u32(), kb: h.k, nvar: 2, want: 1, cdst: 0, saved: 0, nret: 0, kind: K_LUA, cont: C_FRESH, flags: 0, ext: 0 })
+        let me = vm.cur
+        Native.enter(mut vm, vm.jc[0] + h.entry.to_u64())
+        if vm.jc[4] != 0 { vm.jc[4] = 0 } else { vm.exec(me, floor)? }
+    } else { vm.call_nested(p, 2, 1)? }
+    vm.x.top = p
+    !vm.at(p).falsy()
+}
+
+/// Nests: calls slot `func` with `n` arguments, runs it to its end and returns how many results
+/// it left from slot `func` on. `func` must be at or above everything in use.
+pub fn Vm.call_at(mut vm: Vm, func: u64, n: u64, want: i32) -> u64 needs { Sys } fails { Throw } {
+    let nest = vm.nest()?
+    let native = nest.nat != 0
+    let ok = try { vm.call_nested(func, n, want)?; true } catch { Throw { .. } => false }
+    vm.unnest(nest, ok)?
     let nr = if want < 0 { vm.x.top - func } else { want.to_u64() }
-    if nat != 0 { vm.x.top = func }
+    if native { vm.x.top = func }
     nr
 }
 

@@ -127,3 +127,131 @@ do
     end
   end
 end
+
+-- The code of small functions goes into the loops that call them, until something else has their name.
+do
+  local function pack(ok, v) return (ok and "" or "error ") .. tostring(v) end
+  local at
+  local function area(w, h) return (w - 1) * h / 2 end
+  local function big(w, h) if w > h then return w end return h end
+  local function set(w) w = w * 2 return w + 1 end
+  local function nothing() end
+  local function field(t, k) return t[k] end
+  local loops = {
+    function(n) local s = 0 for i = 1, n do if i == at then area = function(w) return w end end s = s + area(i, 3) end return s end,
+    function(n) local s = 0 for i = 1, n do if i == at then area = load("return function(a, b) return a + b end")() collectgarbage() end s = s + area(i, 3) end return s end,
+    function(n) local s = 0 for i = 1, n do if i == at then area = 5 end s = s + area(i, 3) end return s end,
+    function(n) local s = 0 for i = 1, n do s = s + big(i, 50) - big(2.5, i) end return s end,
+    function(n) local s, k = 0, 0 for i = 1, n do k = i s = s + set(k) + k end return s end,
+    function(n) local s = 0 for i = 1, n do if nothing(i) == nil then s = s + 1 end end return s end,
+    function(n) local s, t = 0, setmetatable({ 1, 2 }, { __index = function(_, k) return k * 2 end }) for i = 1, n do s = s + field(t, i) end return s end,
+    function(n) local s = 0 for i = 1, n do s = s + area(i == at and {} or i, 2) end return s end,
+    function(n) local s = 0 for i = 1, n do s = s + area(i) end return s end,
+    function(n) local s = 0 for i = 1, n do s = s + 0.5 if i == at then return s end end return s end,
+    function(n) local s = 0 for i = n, 1, -1 do if i % 3 == 0 then s = s + 0.5 else s = s + 1 end end return s end,
+    function(n) local s, i = 0, 0 while i < n do i = i + 1 s = s + i / 2 end return s end,
+  }
+  local want = {
+    { "5846.5", "7425.0", "5050" },
+    { "5969.5", "7425.0", "5350" },
+    { "error attempt to call a number value (upvalue 'area')", "7425.0", "error attempt to call a number value (upvalue 'area')" },
+    { "1223.0", "1223.0", "1223.0" },
+    { "15250", "15250", "15250" },
+    { "100", "100", "100" },
+    { "10097", "10097", "10097" },
+    { "error attempt to perform arithmetic on a table value (local 'w')", "4950.0", "error attempt to perform arithmetic on a table value (local 'w')" },
+    { "error attempt to perform arithmetic on a nil value (local 'h')", "error attempt to perform arithmetic on a nil value (local 'h')", "error attempt to perform arithmetic on a nil value (local 'h')" },
+    { "30.0", "50.0", "0.5" },
+    { "83.5", "83.5", "83.5" },
+    { "2525.0", "2525.0", "2525.0" },
+  }
+  local first = area
+  for l, loop in ipairs(loops) do
+    -- Where to change the function: in the middle, never, and at the start.
+    for k, where in ipairs { 60, 1000, 1, 60, 1000 } do
+      at = where
+      local got = pack(pcall(loop, 100)):gsub("^error .*:%d+: ", "error ")
+      area = first
+      collectgarbage()
+      local right = want[l][k > 3 and k - 3 or k]
+      assert(got == right, "pasted loop " .. l .. ": " .. got .. " is not " .. right)
+    end
+  end
+end
+
+-- Operators on tables and calls of them, from machine code: with and without metamethods, on either side.
+do
+  local V = {}
+  V.__index = V
+  local function new(x) return setmetatable({ x = x }, V) end
+  local function get(v) return type(v) == "table" and v.x or v end
+  V.__add = function(a, b) return new(get(a) + get(b)) end
+  V.__sub = function(a, b) return get(a) - get(b), "extra" end
+  V.__mul = function(a, b, c) return c == nil and new(get(a) * get(b)) end
+  V.__idiv = function() end
+  V.__lt = function(a, b) return get(a) < get(b) end
+  V.__le = function(a, b) return get(a) <= get(b) and "yes" or nil end
+  V.__eq = function(a, b) return a.x == b.x end
+  V.__call = function(self, ...) return self.x, select("#", ...), ... end
+  local plain, other, chain = {}, {}, setmetatable({}, { __call = new(3) })
+  local function run(n, late)
+    local s, a, b = 0, new(1), new(2)
+    for i = 1, n do
+      if late and i == 60 then V.__add = function() return 7 end end
+      local c = a + b
+      if late and i >= 60 then assert(c == 7) else s = s + c.x + (a + i).x + (i + b).x + (2.5 + a).x end
+      s = s + (b - a) + (b - 1) + (10 - a) + (a * 3).x + (3 * b).x
+      assert(a // b == nil)
+      if a < b then s = s + 1 end
+      if b < a then s = s + 100 end
+      if a <= b then s = s + 1 end
+      if not (b <= a) then s = s + 1 end
+      if a < 5 then s = s + 1 end
+      if a == new(1) then s = s + 1 end
+      if a ~= b then s = s + 1 end
+      if plain == other or plain == a and false then s = s + 100 end
+      if plain ~= other then s = s + 1 end
+      local x, count, p, q, r = a(i, nil, "z")
+      assert(x == 1 and count == 3 and p == i and q == nil and r == "z")
+      s = s + b() + #{ b(1, 2, 3) } + select("#", b(1))
+      assert(select("#", chain(1, 2)) == 5)
+    end
+    return s
+  end
+  assert(run(100) == run(100))
+  assert(run(100) == 14750.0, run(100))
+  assert(not pcall(function() for i = 1, 100 do if i == 90 then return plain + i end end end))
+  assert(not pcall(function() for i = 1, 100 do local v = i > 90 and plain or new(i) if v < v then return end end end))
+  run(100, true)
+end
+
+-- Lists that end in a call or `...`, and `pairs` loops whose table changes on the way.
+do
+  local function some(n, a) if n == 0 then return end if n == 1 then return a end return a, some(n - 1, a and a + 1) end
+  local function list(n, ...) return { some(n, 1) }, { 7, some(n, 1) }, { ... }, { some(n, 1), 8 }, { x = 1, some(n, 1) } end
+
+  for round = 1, 30 do
+    for n = 0, 20 do
+      local a, b, c, d, e = list(n, some(n, 1))
+      assert(#a == n and #b == n + 1 and #c == n and #e == n and e.x == 1 and b[1] == 7, n)
+      assert(d[1] == (n > 0 and 1 or nil) and d[2] == 8)
+      if n > 0 then assert(a[n] == n and b[n + 1] == n and c[n] == n and select("#", table.unpack(a)) == n) end
+      a[n + 1] = "end" assert(#a == n + 1)
+    end
+    local holes = { (function() return 1, nil, 3 end)() }
+    assert(holes[1] == 1 and holes[2] == nil and holes[3] == 3)
+  end
+  local function walk(t, f) local n, s = 0, 0 for k, v in pairs(t) do n = n + 1 s = s + v if f then f(t, k, n) end end return n, s end
+  for _ = 1, 60 do
+    local t = {} for i = 1, 40 do t["k" .. i] = i end t[1], t[2], t[2.5] = 1, 2, 3
+    assert(select(2, walk(t)) == 826)
+    assert(walk(t, function(u, k) u[k] = nil end) == 43 and next(t) == nil)
+    for i = 1, 40 do t["k" .. i] = i end
+    assert(walk(t, function(u, k, n) u[k] = n if n == 20 then collectgarbage() end end) == 40)
+    -- The same loop over two tables by turns, one inside the other.
+    local u, n = { a = 1, b = 2, c = 3 }, 0
+    for _, x in pairs(u) do for _, y in pairs(u) do n = n + x * y end end
+    assert(n == 36)
+  end
+  for k in pairs({ a = 1 }) do local i, name, v = 1 repeat name, v = debug.getlocal(1, i) i = i + 1 assert(v ~= nil or v == nil and not v) until not name end
+end

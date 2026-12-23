@@ -24,8 +24,7 @@ fn Vm.b_collectgarbage(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw }
         1 => { vm.gc.stopped = true; vm.ret(a, Value.int(0)) }
         2 => {
             vm.gc.stopped = false
-            vm.s.limit = std.num.max(vm.gc.live, 1 << 20)
-            vm.t.limit = vm.s.limit
+            vm.pause()
             vm.ret(a, Value.int(0))
         }
         3 => vm.ret(a, Value.float(vm.memory().to_f64() / 1024.0)),
@@ -548,7 +547,20 @@ fn Vm.t_sort(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
         vm.t.v[w].arr.push(v)
     }
     vm.t.v[w].n = nn.to_u32()
-    vm.quicksort(w, f, 0, nn - 1, 0)?
+    if f.tag == NIL && vm.all_ints(w) {
+        // Equal integers are the same, so that any order of comparing them will do.
+        let v: Vec<i64> = Vec.with_capacity<i64>(nn)
+        for i in 0..nn { v.push(vm.t.v[w].arr[i].as_int()) }
+        std.slice.sort_i64(mut v)
+        for i in 0..nn { vm.t.v[w].arr[i] = Value.int(v[i]) }
+    } else {
+        // One nested call for all the comparisons.
+        let nest = vm.nest()?
+        let fine = true
+        let ok = try { fine = vm.quicksort(w, f, 0, nn - 1, 0)?; true } catch { Throw { .. } => false }
+        vm.unnest(nest, ok)?
+        if !fine { fail vm.error("invalid order function for sorting") }
+    }
     for i in 0..nn {
         let v = vm.t.v[w].arr[i]
         if vm.plain(t) { vm.t.fresh += vm.t.v[t.bits].set_int((i + 1).to_i64(), v) } else { vm.set(t, Value.int((i + 1).to_i64()), v)? }
@@ -562,23 +574,22 @@ fn Vm.sort_less(mut vm: Vm, f: Value, x: Value, y: Value) -> bool needs { Sys } 
         if x.tag == INT && y.tag == INT { return x.as_int() < y.as_int() }
         return vm.is_less(x, y)?
     }
-    let p = vm.x.top
-    vm.ensure(p)?
-    vm.put(p, f)
-    vm.put(p + 1, x)
-    vm.put(p + 2, y)
-    let _ = vm.call_at(p, 2, 1)?
-    !vm.at(p).falsy()
+    vm.test_nested(f, x, y)?
 }
 
-/// The reference's quicksort, on the array part of table `w`.
-fn Vm.quicksort(mut vm: Vm, w: u32, f: Value, lo0: u64, up0: u64, rnd0: u64) needs { Sys } fails { Throw } {
+fn Vm.all_ints(vm: Vm, w: u32) -> bool {
+    for i in 0..vm.t.v[w].arr.len() { if vm.t.v[w].arr[i].tag != INT { return false } }
+    true
+}
+
+/// The reference's quicksort, on the array part of table `w`. False when the order function makes no sense.
+fn Vm.quicksort(mut vm: Vm, w: u32, f: Value, lo0: u64, up0: u64, rnd0: u64) -> bool needs { Sys } fails { Throw } {
     let lo = lo0
     let up = up0
     let rnd = rnd0
     while lo < up {
         if vm.sort_less(f, vm.t.v[w].arr[up], vm.t.v[w].arr[lo])? { vm.t.v[w].arr.swap(lo, up) }
-        if up - lo == 1 { return }
+        if up - lo == 1 { return true }
         let p = (lo + up) / 2
         if up - lo >= 100 && rnd != 0 {
             let r4 = (up - lo) / 4
@@ -586,7 +597,7 @@ fn Vm.quicksort(mut vm: Vm, w: u32, f: Value, lo0: u64, up0: u64, rnd0: u64) nee
         }
         if vm.sort_less(f, vm.t.v[w].arr[p], vm.t.v[w].arr[lo])? { vm.t.v[w].arr.swap(p, lo) }
         else if vm.sort_less(f, vm.t.v[w].arr[up], vm.t.v[w].arr[p])? { vm.t.v[w].arr.swap(p, up) }
-        if up - lo == 2 { return }
+        if up - lo == 2 { return true }
         let pivot = vm.t.v[w].arr[p]
         vm.t.v[w].arr.swap(p, up - 1)
         let i = lo
@@ -594,12 +605,12 @@ fn Vm.quicksort(mut vm: Vm, w: u32, f: Value, lo0: u64, up0: u64, rnd0: u64) nee
         loop {
             i += 1
             while vm.sort_less(f, vm.t.v[w].arr[i], pivot)? {
-                if i == up - 1 { fail vm.error("invalid order function for sorting") }
+                if i == up - 1 { return false }
                 i += 1
             }
             j -= 1
             while vm.sort_less(f, pivot, vm.t.v[w].arr[j])? {
-                if j < i || j == 0 { fail vm.error("invalid order function for sorting") }
+                if j < i || j == 0 { return false }
                 j -= 1
             }
             if j < i { break }
@@ -608,17 +619,18 @@ fn Vm.quicksort(mut vm: Vm, w: u32, f: Value, lo0: u64, up0: u64, rnd0: u64) nee
         vm.t.v[w].arr.swap(up - 1, i)
         let small: u64 = 0
         if i - lo < up - i {
-            if i > lo { vm.quicksort(w, f, lo, i - 1, rnd)? }
+            if i > lo { if !vm.quicksort(w, f, lo, i - 1, rnd)? { return false } }
             small = i - lo
             lo = i + 1
         } else {
-            vm.quicksort(w, f, i + 1, up, rnd)?
+            if !vm.quicksort(w, f, i + 1, up, rnd)? { return false }
             small = up - i
             up = i - 1
         }
         // A bad split: stop trusting the middle element.
         if up > lo && (up - lo) / 128 > small { rnd = vm.next_random() >> 33 | 1 }
     }
+    true
 }
 
 // package

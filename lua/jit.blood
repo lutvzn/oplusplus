@@ -119,17 +119,20 @@ pub struct Jit {
     pub close: u64
     pub capture: u64
     pub next: u64
-    pub c_call: u64
     pub random: u64
     /// Switches to a suspended coroutine, and back to the thread that resumed the current one.
     pub resume_co: u64
     pub yield_co: u64
+    /// Goes on in the frame at r14 after a comparison's metamethod; calls the metamethod of an operator, or `__call`.
+    pub tested: u64
+    pub oper: u64
+    pub object: u64
     /// The strings "integer" and "float".
     pub t_int: u64
     pub t_flt: u64
 }
 
-pub fn Jit.new() -> Jit { Jit { off: false, used: 0, enter: 0, exit: 0, chain: 0, place: 0, done: 0, chain_from: 0, resume: 0, special: 0, close: 0, capture: 0, next: 0, c_call: 0, random: 0, resume_co: 0, yield_co: 0, t_int: 0, t_flt: 0 } }
+pub fn Jit.new() -> Jit { Jit { off: false, used: 0, enter: 0, exit: 0, chain: 0, place: 0, done: 0, chain_from: 0, resume: 0, special: 0, close: 0, capture: 0, next: 0, random: 0, resume_co: 0, yield_co: 0, tested: 0, oper: 0, object: 0, t_int: 0, t_flt: 0 } }
 
 @overflow(wrap)
 priv fn hash32(bits: u64) -> i64 { ((bits * 0x9E3779B97F4A7C15) >> 32).to_i64() }
@@ -163,13 +166,15 @@ priv fn Asm.table(mut j: Asm, reg: u8) {
     j.mx(0, true, 0x8d, reg, R12, reg, 3)
 }
 
-priv fn shared(mut g: Jit, ix: u64) -> Vec<u8> {
+priv fn shared(mut g: Jit, ix: u64, eq: u64) -> Vec<u8> {
     let j = Asm.new(0)
     // Offset 0 means "no code".
     j.i64(0)
 
     g.enter = j.buf.len()
     for r in [RBX, RBP, R12, R13, R14, R15] { j.head_push(r) }
+    // Calls of C functions need the stack pointer at a multiple of 16.
+    j.ri(true, X_SUB, RSP, 8)
     j.mov(RBX, RDI)
     j.ld(RAX, RBX, VM_FRAMES + 8)
     j.r(0, true, 0x6b, RAX, RAX); j.b(FRAME_SIZE.to_u8())
@@ -186,6 +191,7 @@ priv fn shared(mut g: Jit, ix: u64) -> Vec<u8> {
     g.done = j.buf.len()
     j.frame_count()
     j.st(RBX, VM_FRAMES + 8, RAX)
+    j.ri(true, X_ADD, RSP, 8)
     for r in [R15, R14, R13, R12, RBP, RBX] { j.head_pop(r) }
     j.b(0xc3)
 
@@ -263,11 +269,6 @@ priv fn shared(mut g: Jit, ix: u64) -> Vec<u8> {
     j.rm(true, X_ADD, RCX, RBX, 0)
     j.r(0, false, 0xff, 4, RCX)
 
-    // The C function at rax. The stack pointer is a multiple of 16 here.
-    g.c_call = j.buf.len()
-    j.r(0, false, 0xff, 2, RAX)
-    j.b(0xc3)
-
     // `Vm.next_random` in rax. Changes rcx, rdi, r8 and r9.
     g.random = j.buf.len()
     j.ld(RAX, RBX, VM_RNG + 8)
@@ -328,6 +329,7 @@ priv fn shared(mut g: Jit, ix: u64) -> Vec<u8> {
     j.far(0xe9, g.exit)
     // Whether the value is true, against the sense in rdx, which is 0 or 1.
     j.bind(is_test)
+    g.tested = j.buf.len()
     j.movi(RCX, 0)
     j.ri(false, X_CMP, R9, FALSE.to_i64())
     j.r(0, false, 0x0f97, 0, RCX)
@@ -532,7 +534,7 @@ priv fn shared(mut g: Jit, ix: u64) -> Vec<u8> {
     // The tag is NIL at the end and -1 when the interpreter has to look.
     g.next = j.buf.len()
     let node = j.label(); let items = j.label(); let nodes = j.label(); let more2 = j.label()
-    let same = j.label(); let other = j.label(); let lost = j.label(); let end = j.label()
+    let same = j.label(); let other = j.label(); let lost = j.label(); let end = j.label(); let search = j.label()
     j.movi(RCX, 0)
     j.test(false, R9)
     j.jcc(CC_E, items)
@@ -570,9 +572,23 @@ priv fn shared(mut g: Jit, ix: u64) -> Vec<u8> {
     j.jcc(CC_E, more2)
     j.ld(RSI, RDX, 0)
     j.ldw(R9, RDX, N_KT)
+    j.mov(RDI, RCX)
     j.ld(RCX, RDX, N_VB)
     j.b(0xc3)
     j.bind(node)
+    // Right where the last step left off, if that is still where the key is.
+    j.lea(RCX, RDI, -1)
+    j.rm(true, X_CMP, RCX, RAX, T_NLEN)
+    j.jcc(CC_AE, search)
+    j.shift(true, 4, RCX, 5)
+    j.rm(true, X_ADD, RCX, RAX, T_NODES)
+    j.m(0, true, 0x39, RSI, RCX, 0)
+    j.jcc(CC_NE, search)
+    j.m(0, false, 0x39, R9, RCX, N_KT)
+    j.jcc(CC_NE, search)
+    j.mov(RCX, RDI)
+    j.jmp(more2)
+    j.bind(search)
     j.movi(RDI, 0x9E3779B97F4A7C15)
     j.r(0, true, 0x0faf, RDI, RSI)
     j.shift(true, 5, RDI, 32)
@@ -596,6 +612,10 @@ priv fn shared(mut g: Jit, ix: u64) -> Vec<u8> {
     j.movi(R9, 0xffffffff)
     j.b(0xc3)
 
+    g.oper = j.buf.len()
+    j.oper_code(g, false, eq)
+    g.object = j.buf.len()
+    j.oper_code(g, true, eq)
     j.finish()
     j.buf
 }
@@ -616,6 +636,127 @@ priv fn Asm.limits(mut j: Asm) {
     j.shift(true, 4, RAX, 4)
     j.rm(true, X_ADD, RAX, RBX, VM_STK)
     j.st(RBX, VM_STACK_LIMIT, RAX)
+}
+
+/// `rcx` = the node with the metamethod r15 (hash r13d) of the table in register `bits`, if `tag` says it is one.
+priv fn Asm.meta_node(mut j: Asm, bits: u8, tag: u8, none: u32, found: u32) {
+    let look = j.label(); let step = j.label()
+    j.ri(false, X_CMP, tag, TAB.to_i64())
+    j.jcc(CC_NE, none)
+    j.mov(RAX, bits)
+    j.table(RAX)
+    j.ldw(RAX, RAX, T_META)
+    j.test(false, RAX)
+    j.jcc(CC_E, none)
+    j.table(RAX)
+    j.main_node(R13, none)
+    j.bind(look)
+    j.m(0, true, 0x39, R15, RCX, 0)
+    j.jcc(CC_NE, step)
+    j.mi(false, X_CMP, RCX, N_KT, STR.to_i64())
+    j.jcc(CC_NE, step)
+    j.mi(false, X_CMP, RCX, N_VT, 0)
+    j.jcc(CC_E, none)
+    j.jmp(found)
+    j.bind(step)
+    j.next_node(none)
+    j.jmp(look)
+}
+
+/// Calls the metamethod r15 (hash r13d), if it is a Lua function with code, for the instruction with number eax;
+/// otherwise the interpreter does it. The operands are rsi with tag edi and r8 with tag r9d, rbp is the address
+/// for the call, r10d is the frame's `cdst` and r11d its kind. For an `object` that is called, rsi with tag edi,
+/// rbp is its address, r8d how many arguments follow it, r11d one more than that and r10d how many results to return.
+priv fn Asm.oper_code(mut j: Asm, g: Jit, object: bool, eq: u64) {
+    let second = j.label(); let found = j.label(); let none = j.label(); let out = j.label()
+    j.stw(R14, F_PC, RAX)
+    j.meta_node(RSI, RDI, if object { out } else { second }, found)
+    if !object {
+        j.bind(second)
+        j.meta_node(R8, R9, none, found)
+        // Two tables without `__eq` are different.
+        j.bind(none)
+        j.ri(true, X_CMP, R15, eq.to_i64())
+        j.jcc(CC_NE, out)
+        j.ri(false, X_CMP, RDI, TAB.to_i64())
+        j.jcc(CC_NE, out)
+        j.ri(false, X_CMP, R9, TAB.to_i64())
+        j.jcc(CC_NE, out)
+        j.mi(false, X_ADD, R14, F_PC, 1)
+        j.movi(R9, FALSE.to_u64())
+        j.mov(RDX, R10)
+        j.far(0xe9, g.tested)
+    }
+    j.bind(out)
+    j.far(0xe9, g.done)
+    j.bind(found)
+    j.mi(false, X_CMP, RCX, N_VT, FN.to_i64())
+    j.jcc(CC_NE, out)
+    j.ld(R15, RCX, N_VB)
+    j.mov(RAX, R15)
+    j.shift(true, 4, RAX, 5)
+    j.rm(true, X_ADD, RAX, RBX, VM_CLOS)
+    j.ldw(RDX, RAX, 24)
+    j.test(false, RDX)
+    j.jcc(CC_S, out)
+    j.r(0, true, 0x6b, RDX, RDX); j.b(HOT_SIZE.to_u8())
+    j.rm(true, X_ADD, RDX, RBX, VM_HOT)
+    j.ldw(RCX, RDX, H_ENTRY)
+    j.test(false, RCX)
+    j.jcc(CC_E, out)
+    j.lea(R13, RBP, 144)
+    j.rm(true, X_CMP, R13, RBX, VM_STACK_LIMIT)
+    j.jcc(CC_A, out)
+    j.lea(R13, R14, FRAME_SIZE)
+    j.rm(true, X_CMP, R13, RBX, VM_FRAME_LIMIT)
+    j.jcc(CC_AE, out)
+    // Nothing goes wrong from here on.
+    j.mi(false, X_ADD, R14, F_PC, 1)
+    j.mov(R14, R13)
+    if object {
+        // Everything moves up by one slot.
+        j.shift(true, 4, R8, 4)
+        let again = j.here()
+        j.mx(0, false, 0x0f10, 0, RBP, R8, 0)
+        j.lea(R9, R8, 16)
+        j.mx(0, false, 0x0f11, 0, RBP, R9, 0)
+        j.ri(true, X_SUB, R8, 16)
+        j.jcc(CC_AE, again)
+    } else {
+        j.st(RBP, 16, RSI)
+        j.stw(RBP, 24, RDI)
+        j.st(RBP, 32, R8)
+        j.stw(RBP, 40, R9)
+    }
+    j.st(RBP, 0, R15)
+    j.stwi(RBP, 8, FN.to_i64())
+    j.mov(R9, RBP)
+    j.rm(true, X_SUB, R9, RBX, VM_STK)
+    j.shift(true, 5, R9, 4)
+    j.stw(R14, 0, R9)
+    j.ri(false, X_ADD, R9, 1)
+    j.stw(R14, F_BASE, R9)
+    j.stw(R14, F_CL, R15)
+    j.ldw(R9, RDX, H_K)
+    j.stw(R14, F_KB, R9)
+    j.movi(R9, 0)
+    if object {
+        j.stw(R14, F_NVAR, R11)
+        j.stw(R14, F_WANT, R10)
+        j.stw(R14, F_CDST, R9)
+        j.stwi(R14, F_KIND, K_LUA.to_i64() | C_CALL.to_i64() << 8 | 1 << 24)
+    } else {
+        j.stwi(R14, F_NVAR, 2)
+        j.stwi(R14, F_WANT, 1)
+        j.stw(R14, F_CDST, R10)
+        j.stw(R14, F_KIND, R11)
+    }
+    j.stw(R14, F_SAVED, R9)
+    j.stw(R14, F_NRET, R9)
+    j.lea(RBP, RBP, 144)
+    j.ld(R13, RAX, 0)
+    j.rm(true, X_ADD, RCX, RBX, 0)
+    j.r(0, false, 0xff, 4, RCX)
 }
 
 /// The code that makes another thread the current one: `resume_co` to thread number esi, or `yield_co`.
@@ -855,6 +996,286 @@ priv struct Gen {
     raw: Vec<(u32, u64)>
     /// The code being made runs before a loop's registers are loaded.
     early: bool
+    /// Divisions by a constant that need `slow_div`: where from, where to, the instruction, which one and by what.
+    cold: Vec<(u32, u32, u64, u8, u64)>
+    /// For each instruction, the one of the function that it stands for, which the interpreter goes on with.
+    orig: Vec<u64>
+    /// Whether the interpreter may come in here: not in pasted code, nor in a loop's first round.
+    way_in: Vec<bool>
+    /// For each instruction, the call in whose place it is, or 0. The interpreter makes the whole call again.
+    call: Vec<u64>
+    /// The registers from here on are for pasted code.
+    temps: u64
+    /// The function's own instructions.
+    redone: Vec<u64>
+    /// For each instruction with a field's name: the node that has it in the table seen, if not the first to look at, or `NONE`.
+    place: Vec<u32>
+    /// The string ids of the metamethods' names.
+    mm: [u32; 32]
+}
+
+/// `OP_CALL a` is about to be replaced by the code of function `bx`: leaves if register `a` has another one.
+priv const OP_SAME: u8 = 250
+
+// Changing the bytecode before it is compiled.
+
+/// Instructions that take the place of a function's own. `aim` is where a jump goes, or `NONE`.
+priv struct Draft { code: Vec<u64>, orig: Vec<u64>, way_in: Vec<bool>, call: Vec<u64>, aim: Vec<u64> }
+
+priv fn Draft.new() -> Draft { Draft { code: [], orig: [], way_in: [], call: [], aim: [] } }
+priv fn Draft.push(mut d: Draft, i: u64, orig: u64, way_in: bool, call: u64, aim: u64) {
+    d.code.push(i); d.orig.push(orig); d.way_in.push(way_in); d.call.push(call); d.aim.push(aim)
+}
+
+/// Where the jump `i` at `pc` goes, or `NONE` for other instructions.
+priv fn aim_of(i: u64, pc: u64) -> u64 {
+    match i_op(i) {
+        OP_JMP | OP_FORLOOP | OP_TFORLOOP | OP_TFORPREP => (pc.to_i64() + 1 + i_sbx(i)).to_u64(),
+        OP_FORPREP => (pc.to_i64() + 2 + i_sbx(i)).to_u64(),
+        _ => NONE.to_u64(),
+    }
+}
+
+/// Takes over `d`, whose jumps are to places in it.
+priv fn Gen.redo(mut s: Gen, mut d: Draft) {
+    for i in 0..d.code.len() {
+        if d.aim[i] == NONE.to_u64() { continue }
+        let by = d.aim[i].to_i64() - i.to_i64() - (if i_op(d.code[i]) == OP_FORPREP { 2 } else { 1 })
+        d.code[i] = mkx(i_op(d.code[i]), i_a(d.code[i]).to_i64(), by)
+    }
+    s.code = d.code.clone()
+    s.orig = d.orig.clone()
+    s.way_in = d.way_in.clone()
+    s.call = d.call.clone()
+}
+
+/// The function that the call at `pc` most likely calls, if an upvalue or a global variable has it.
+priv fn Vm.called(vm: Vm, s: Gen, pc: u64) -> Value {
+    let a = i_a(s.code[pc])
+    let at = pc
+    while at > 0 {
+        at -= 1
+        let i = s.code[at]
+        if i_a(i) != a || !sets_a(i_op(i)) { continue }
+        if i_op(i) == OP_GETUPVAL && i_b(i) < s.upvals.len() { return s.upvals[i_b(i)] }
+        if i_op(i) == OP_GETTABUP && i_b(i) < s.upvals.len() && i_c(i) < s.ks.len() && s.upvals[i_b(i)].tag == TAB { return vm.t.v[s.upvals[i_b(i)].bits].get_str(s.ks[i_c(i)].bits) }
+        return VNIL
+    }
+    VNIL
+}
+
+/// Whether function `p` is short and changes nothing, so that its code can take the place of a call.
+priv fn Vm.pastes(vm: Vm, p: u64) -> bool {
+    let h = vm.hot[p]
+    if h.ncode == 0 || h.ncode > 40 || h.flags & F_VARARG != 0 { return false }
+    for i in 0..h.ncode.to_u64() {
+        let c = vm.code[h.code.to_u64() + i]
+        let fine = match i_op(c) {
+            OP_GETUPVAL | OP_GETTABUP | OP_LEN => false,
+            OP_JMP => i_sbx(c) >= 0,
+            OP_RETURN0 | OP_RETURN1 => true,
+            _ => stays(i_op(c)),
+        }
+        if !fine { return false }
+    }
+    true
+}
+
+/// Instruction `i` with its registers changed as in `to`, and its constants moved up by `k`.
+priv fn moved(i: u64, to: Vec<u64>, k: i64) -> u64 {
+    let op = i_op(i)
+    if op == OP_JMP { return i }
+    let x = set_a(i, to[i_a(i)].to_i64())
+    match op {
+        OP_LOADI | OP_LOADF | OP_LOADTRUE | OP_LOADFALSE | OP_LFALSESKIP | OP_LOADNIL | OP_EQI | OP_LTI | OP_LEI | OP_GTI | OP_GEI | OP_TEST => x,
+        OP_LOADK => mkx(OP_LOADK, i_a(x).to_i64(), i_bx(i).to_i64() + k),
+        OP_EQK => set_b(x, i_b(i).to_i64() + k),
+        OP_GETFIELD | OP_ADDK | OP_SUBK | OP_MULK | OP_MODK | OP_POWK | OP_DIVK | OP_IDIVK | OP_BANDK | OP_BORK | OP_BXORK => set_c(set_b(x, to[i_rb(i)].to_i64()), i_c(i).to_i64() + k),
+        OP_MOVE | OP_ADDI | OP_SHLI | OP_SHRI | OP_UNM | OP_BNOT | OP_NOT | OP_GETI | OP_EQ | OP_LT | OP_LE | OP_TESTSET => set_b(x, to[i_rb(i)].to_i64()),
+        _ => set_c(set_b(x, to[i_rb(i)].to_i64()), to[i_rc(i)].to_i64()),
+    }
+}
+
+/// Puts the code of small functions in the place of their calls.
+/// shortcut: only functions that change nothing, a way to go on in the middle of one could take more.
+priv fn Vm.paste(mut vm: Vm, mut s: Gen, p: u64) {
+    let n = s.code.len()
+    let no = NONE.to_u64()
+    let d = Draft.new()
+    let from: Vec<u64> = []
+    let inner = Vec.filled<bool>(0, false)
+    for i in 0..n {
+        from.push(d.code.len())
+        let c = s.code[i]
+        let f = if i_op(c) == OP_CALL && i_b(c) != 0 && i_c(c) == 2 { vm.called(s, i) } else { VNIL }
+        let which = if f.tag == FN { vm.clos[f.bits].proto.to_u64() } else { p }
+        let fine = which < vm.hot.len() && which != p && d.code.len() < 2000 && vm.pastes(which)
+        let h = if fine { vm.hot[which] } else { vm.hot[p] }
+        let nk = s.ks.len()
+        if !fine || s.temps + h.stack.to_u64() + 6 > 250 || nk + h.nk.to_u64() > 60000 {
+            d.push(c, i, true, 0, aim_of(c, i))
+            inner.push(false)
+            continue
+        }
+        for k in 0..h.nk.to_u64() { s.ks.push(vm.k[h.k.to_u64() + k]) }
+        s.regs = std.num.max(s.regs, s.temps + h.stack.to_u64() + 1)
+        let a = i_a(c).to_i64()
+        let t = s.temps.to_i64()
+        d.push(mkx(OP_SAME, a, which.to_i64()), i, true, i, no)
+        // Where the function's registers are: an argument that it never changes stays where it is.
+        let to: Vec<u64> = []
+        for r in 0..256 { to.push(s.temps + r) }
+        for k in 0..h.params.to_i64() {
+            let same = k + 1 < i_b(c).to_i64()
+            for x in 0..h.ncode.to_u64() {
+                let w = vm.code[h.code.to_u64() + x]
+                if sets_a(i_op(w)) && k >= i_a(w).to_i64() && k <= i_a(w).to_i64() + (if i_op(w) == OP_LOADNIL { i_b(w).to_i64() } else { 0 }) { same = false }
+            }
+            if same { to[k.to_u64()] = (a + 1 + k).to_u64(); continue }
+            d.push(if k + 1 < i_b(c).to_i64() { mk(OP_MOVE, t + k, a + 1 + k, 0, 0) } else { mk(OP_LOADNIL, t + k, 0, 0, 0) }, i, false, i, no)
+        }
+        let start = d.code.len()
+        // A return takes two instructions.
+        let at: Vec<u64> = []
+        let size: u64 = 0
+        for k in 0..h.ncode.to_u64() {
+            at.push(start + size)
+            let op = i_op(vm.code[h.code.to_u64() + k])
+            size += if op == OP_RETURN0 || op == OP_RETURN1 { 2 } else { 1 }
+        }
+        at.push(start + size)
+        for k in 0..h.ncode.to_u64() {
+            let x = vm.code[h.code.to_u64() + k]
+            let op = i_op(x)
+            if op == OP_RETURN0 || op == OP_RETURN1 {
+                d.push(if op == OP_RETURN1 { mk(OP_MOVE, a, to[i_a(x)].to_i64(), 0, 0) } else { mk(OP_LOADNIL, a, 0, 0, 0) }, i, false, i, no)
+                d.push(mkx(OP_JMP, 0, 0), i, false, i, start + size)
+            } else { d.push(moved(x, to, nk.to_i64()), i, false, i, if op == OP_JMP { at[aim_of(x, k)] } else { no }) }
+        }
+        while inner.len() < d.code.len() { inner.push(true) }
+        vm.protos[p].pasted.push(which.to_u32())
+    }
+    if d.code.len() == n { return }
+    s.guessed = true
+    for i in 0..d.code.len() { if !inner[i] && d.aim[i] != no { if d.aim[i] >= n { return }; d.aim[i] = from[d.aim[i]] } }
+    s.redo(mut d)
+}
+
+/// Copies the code of loops in which a sum starts as an integer and goes on as a float: the first round gets code
+/// of its own, and the others know the type. Returns whether there was one.
+priv fn Gen.peel(mut s: Gen) -> bool {
+    let n = s.code.len()
+    let no = NONE.to_u64()
+    let jumps = s.jumps()
+    let loops: Vec<(u64, u64)> = []
+    for to in 0..n {
+        let op = i_op(s.code[to])
+        if (op != OP_FORLOOP && op != OP_JMP) || s.facts[to * s.regs] == UNSEEN { continue }
+        let from = aim_of(s.code[to], to)
+        if from > to || to - from > 200 || n + to - from > 3000 { continue }
+        if loops.len() > 0 && loops[loops.len() - 1].1 >= from { continue }
+        let good = false
+        for k in 0..s.lost.len() {
+            let (i, next, r) = s.lost[k]
+            if next != from || r < 256 || i < from || i > to { continue }
+            // A float comes round: does an integer come in?
+            for o in 0..s.lost.len() { let (x, y, q) = s.lost[o]; if y == from && q + 256 == r && (x < from || x > to) { good = true } }
+        }
+        for i in from..to + 1 {
+            let op = i_op(s.code[i])
+            if !stays(op) && op != OP_FORLOOP && op != OP_SETTABLE && op != OP_SETI && op != OP_SETFIELD && op != OP_SETTABUP && op != OP_SETUPVAL {
+                s.pc = i
+                if op != OP_CALL || !is_math(s.guess(i_a(s.code[i]).to_u64())) { good = false }
+            }
+        }
+        // Only innermost loops with one way in and one way round.
+        for k in 0..jumps.len() {
+            let (i, at) = jumps[k]
+            let within = i >= from && i <= to
+            if (at > from && at <= to && !within) || (at >= from && at <= to && at <= i && i != to) { good = false }
+        }
+        if good { loops.push((from, to)) }
+    }
+    if loops.len() == 0 { return false }
+    let d = Draft.new()
+    // Where each instruction goes; for a loop's start that is the first round's code.
+    let place: Vec<u64> = []
+    let main: Vec<u64> = []
+    let extra: u64 = 0
+    for i in 0..n {
+        for k in 0..loops.len() { if loops[k].0 == i { place.push(i + extra); extra += loops[k].1 - i + 2; main.push(i + extra) } }
+        if main.len() == i { place.push(i + extra); main.push(i + extra) }
+    }
+    for i in 0..n {
+        for k in 0..loops.len() {
+            let (from, to) = loops[k]
+            if from != i { continue }
+            let start = d.code.len()
+            for x in from..to + 1 {
+                let aim = aim_of(s.code[x], x)
+                d.push(s.code[x], s.orig[x], false, s.call[x], if aim == no { no } else if x == to { main[from] } else if aim >= from && aim <= to { start + aim - from } else { place[aim] })
+            }
+            // Out of the loop when the first round was the last.
+            d.push(mkx(OP_JMP, 0, 0), s.orig[to], false, 0, main[to] + 1)
+        }
+        let aim = aim_of(s.code[i], i)
+        let back = false
+        for k in 0..loops.len() { if loops[k].1 == i { back = true } }
+        d.push(s.code[i], s.orig[i], s.way_in[i], s.call[i], if aim == no { no } else if back { main[aim] } else { place[aim] })
+    }
+    s.redo(mut d)
+    true
+}
+
+/// Makes room for what is found out about each instruction.
+priv fn Gen.clear(mut s: Gen) {
+    let n = s.code.len()
+    s.facts = Vec.filled<u8>(n * s.regs, UNSEEN)
+    s.body = Vec.filled<u32>(n, 0)
+    s.out = Vec.filled<u32>(n, UNSET)
+    s.loops = Vec.filled<u32>(n, NONE)
+    s.found = Vec.filled<Value>(n, VNIL)
+    s.known = Vec.filled<Value>(n, VNIL)
+    s.sure = Vec.filled<u32>(n, NONE)
+    s.place = Vec.filled<u32>(n, NONE)
+    s.made = Vec.filled<u8>(n, ANY)
+    s.lost = []
+    s.final = false
+}
+/// The `OP_SAME` that looks at what instruction `i` puts in its register, or 0.
+priv fn Gen.pasted_at(s: Gen, i: u64) -> u64 {
+    let a = i_a(s.code[i])
+    for k in i + 1..s.code.len() {
+        let c = s.code[k]
+        if i_a(c) == a && i_op(c) == OP_SAME { return k }
+        if !stays(i_op(c)) || i_op(c) == OP_JMP || (i_a(c) == a && sets_a(i_op(c))) { return 0 }
+    }
+    0
+}
+/// Looks up what `found` describes.
+priv fn Vm.find(vm: Vm, mut gen: Gen) {
+    if !gen.guessing { return }
+    for i in 0..gen.code.len() {
+        let c = gen.code[i]
+        let set = i_op(c) == OP_SETFIELD
+        let t = gen.seen[if set { i_a(c) } else { i_rb(c) }]
+        let k = if set { i_b(c) } else { i_c(c) }
+        if (set || i_op(c) == OP_GETFIELD) && t.tag == TAB && k < gen.ks.len() {
+            let len = vm.t.v[t.bits].nodes.len()
+            let at = vm.t.v[t.bits].find(STR, gen.ks[k].bits)
+            if at != NONE && at.to_u64() != hash32(gen.ks[k].bits).to_u64() & (len - 1) { gen.place[i] = at }
+        }
+        let v = VNIL
+        if i_op(c) == OP_GETUPVAL && i_b(c) < gen.upvals.len() { v = gen.upvals[i_b(c)] }
+        else if i_op(c) == OP_GETTABUP && i_b(c) < gen.upvals.len() && i_c(c) < gen.ks.len() {
+            let t = gen.upvals[i_b(c)]
+            if t.tag == TAB { v = vm.t.v[t.bits].get_str(gen.ks[i_c(c)].bits) }
+        } else if i_op(c) == OP_GETFIELD && i > 0 && gen.found[i - 1].tag == TAB && i_a(gen.code[i - 1]) == i_a(c) && i_rb(c) == i_a(c) && i_c(c) < gen.ks.len() {
+            v = vm.t.v[gen.found[i - 1].bits].get_str(gen.ks[i_c(c)].bits)
+            if v.tag == TAB { v = VNIL }
+        }
+        if v.tag == NAT || v.tag == TAB || (v.tag == FN && gen.pasted_at(i) != 0) { gen.found[i] = v }
+    }
 }
 
 /// Makes machine code for prototype `p`, which closure `cl` runs in a frame that starts at stack slot `base`.
@@ -862,7 +1283,7 @@ priv struct Gen {
 pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs { Native } {
     if vm.jc[0] == 0 {
         let g = Jit.new()
-        let code = shared(mut g, vm.t.ix)
+        let code = shared(mut g, vm.t.ix, vm.mm[M_EQ].to_u64())
         g.used = code.len()
         vm.jc[0] = Native.install(0, 0, code)
         if vm.jc[0] == 0 { vm.jit.off = true; return }
@@ -880,19 +1301,21 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
     if n == 0 || n * regs > 1 << 21 { return }
     let gen = Gen {
         j: Asm.new((vm.jit.used + 15) & ~15u64), g: vm.jit
-        code: [], ks: [], first: h.code.to_u64(), pc: 0, regs
-        facts: Vec.filled<u8>(n * regs, UNSEEN), shared: Vec.filled<bool>(256, false), seen: [], upvals: [], names: [], count: NONE.to_u64()
+        code: [], ks: [], first: h.code.to_u64(), pc: 0, regs, orig: [], way_in: [], call: [], temps: regs, redone: [], place: [], mm: vm.mm
+        facts: [], shared: Vec.filled<bool>(256, false), seen: [], upvals: [], names: [], count: NONE.to_u64()
         params: h.params.to_u64(), flags: h.flags
-        body: Vec.filled<u32>(n, 0), out: Vec.filled<u32>(n, UNSET), nups: vm.protos[p].ups.len(), kids: [], bad: false
-        guessing: guess, guessed: false, loops: Vec.filled<u32>(n, NONE), homes: [], lead: [], libm: [1; 12]
-        found: Vec.filled<Value>(n, VNIL), known: Vec.filled<Value>(n, VNIL), checks: [], sure: Vec.filled<u32>(n, NONE), spans: [], ix: vm.t.ix
-        lazy: [], made: Vec.filled<u8>(n, ANY), lost: [], final: false, edges: [], raw: [], early: false
+        body: [], out: [], nups: vm.protos[p].ups.len(), kids: [], bad: false
+        guessing: guess, guessed: false, loops: [], homes: [], lead: [], libm: [1; 12]
+        found: [], known: [], checks: [], sure: [], spans: [], ix: vm.t.ix
+        lazy: [], made: [], lost: [], final: false, edges: [], raw: [], early: false, cold: []
     }
     for f in 0..12 { gen.libm[f] = vm.libm_at(f) }
-    for i in 0..n { gen.code.push(vm.code[gen.first + i]) }
+    for i in 0..n { gen.code.push(vm.code[gen.first + i]); gen.redone.push(vm.code[gen.first + i]); gen.orig.push(i); gen.way_in.push(true); gen.call.push(0) }
     for i in 0..h.nk.to_u64() { gen.ks.push(vm.k[h.k.to_u64() + i]) }
     for i in 0..256 { gen.seen.push(vm.x.stk[base + i]) }
     for i in 0..vm.clos[cl].up.len() { let u = vm.clos[cl].up[i]; gen.upvals.push(vm.get_up(u)) }
+    vm.protos[p].pasted = []
+    if guess { vm.paste(mut gen, p) }
     for i in 0..gen.ks.len() {
         let k = gen.ks[i]
         gen.names.push(if k.tag == STR { inline_id(vm.s.view(k.bits)) } else { NONE })
@@ -903,23 +1326,18 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         for u in 0..vm.protos[kid].ups.len() { let d = vm.protos[kid].ups[u]; if d.in_stack { gen.shared[d.idx] = true } }
         gen.kids.push(Kid { id: kid, ups: vm.protos[kid].ups.clone() })
     }
-    if guess {
-        for i in 0..n {
-            let c = gen.code[i]
-            let v = VNIL
-            if i_op(c) == OP_GETUPVAL && i_b(c) < gen.upvals.len() { v = gen.upvals[i_b(c)] }
-            else if i_op(c) == OP_GETTABUP && i_b(c) < gen.upvals.len() && i_c(c) < gen.ks.len() {
-                let t = gen.upvals[i_b(c)]
-                if t.tag == TAB { v = vm.t.v[t.bits].get_str(gen.ks[i_c(c)].bits) }
-            } else if i_op(c) == OP_GETFIELD && i > 0 && gen.found[i - 1].tag == TAB && i_a(gen.code[i - 1]) == i_a(c) && i_rb(c) == i_a(c) && i_c(c) < gen.ks.len() {
-                v = vm.t.v[gen.found[i - 1].bits].get_str(gen.ks[i_c(c)].bits)
-                if v.tag == TAB { v = VNIL }
-            }
-            if v.tag == NAT || v.tag == TAB { gen.found[i] = v }
-        }
-    }
+    gen.clear()
+    vm.find(mut gen)
     gen.infer()
     if gen.bad { return }
+    if guess && gen.peel() {
+        gen.clear()
+        vm.find(mut gen)
+        gen.infer()
+        if gen.bad { return }
+    }
+    let n = gen.code.len()
+    let regs = gen.regs
     gen.find_homes()
     if gen.bad { return }
     for i in 0..n { gen.body[i] = gen.j.label(); let l = gen.j.label(); gen.lead.push(l) }
@@ -946,6 +1364,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
     for i in 0..n {
         if gen.facts[i * regs] == UNSEEN { continue }
         gen.pc = i
+        if !gen.way_in[i] && gen.loops[i] == NONE { continue }
         ins[i] = gen.j.here()
         // What is in memory stays there when these checks fail.
         let out = gen.out[i]
@@ -980,6 +1399,14 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         gen.pc = i
         gen.go_out()
     }
+    for k in 0..gen.cold.len() {
+        let (l, back, at, op, by) = gen.cold[k]
+        gen.j.bind(l)
+        gen.pc = at
+        gen.j.movi(RCX, by)
+        gen.slow_div(op, i_a(gen.code[at]).to_u64(), i_rb(gen.code[at]).to_u64())
+        gen.j.jmp(back)
+    }
     for k in 0..gen.edges.len() {
         let (l, from, to) = gen.edges[k]
         gen.j.bind(l)
@@ -1001,7 +1428,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
             gen.put_bits(RBP, rb(r), gen.known[from].bits)
             gen.j.stwi(RBP, rt(r), gen.known[from].tag.to_i64())
         }
-        gen.go_out()
+        gen.go_meta()
     }
     gen.j.finish()
     let at = gen.j.at
@@ -1010,7 +1437,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
     vm.jit.used = at + gen.j.buf.len()
     vm.hot[p].misses = if gen.guessed { 0 } else { NONE }
     vm.hot[p].entry = at.to_u32() + gen.j.labels[entry]
-    for i in 0..n { if ins[i] != UNSET { vm.jat[gen.first + i] = at.to_u32() + gen.j.labels[ins[i]] } }
+    for i in 0..n { if ins[i] != UNSET && gen.way_in[i] { vm.jat[gen.first + gen.orig[i]] = at.to_u32() + gen.j.labels[ins[i]] } }
 }
 
 /// The built-in functions that `natives` has code for, by name.
@@ -1167,7 +1594,7 @@ priv fn Gen.flow(mut s: Gen, mut work: Vec<u64>, to: i64, t: Vec<u8>) -> bool {
     let at = to.to_u64() * s.regs
     let changed = false
     for r in 0..s.regs {
-        let new = if s.shared[r] { ANY } else { t[r] }
+        let new = if s.shared[r] || (r >= s.temps && s.call[to.to_u64()] == 0) { ANY } else { t[r] }
         let old = s.facts[at + r]
         if s.final && old == ANY && number(new) { s.lost.push((s.pc, to.to_u64(), r + (if new.to_u32() == FLT { 256u64 } else { 0 }))) }
         if old == new || old == ANY { continue }
@@ -1203,7 +1630,62 @@ priv fn reads(i: u64) -> [u64; 3] {
 
 // Looking up `math.sin` once per loop.
 
-priv fn Gen.go_out(mut s: Gen) { s.j.movi(RAX, s.first + s.pc); s.j.far(0xe9, s.g.exit) }
+priv fn Gen.go_out(mut s: Gen) { s.j.movi(RAX, s.first + s.orig[s.pc]); s.j.far(0xe9, s.g.exit) }
+
+/// The way out of an instruction that may have to call a metamethod, with everything in memory.
+priv fn Gen.go_meta(mut s: Gen) {
+    let i = s.code[s.pc]
+    let op = i_op(i)
+    let a = i_a(i).to_u64(); let b = i_rb(i).to_u64(); let c = i_rc(i).to_u64()
+    if s.call[s.pc] != 0 || a + 4 >= 256 { s.go_out(); return }
+    if op == OP_CALL {
+        let n = i_b(i)
+        if n == 0 || n > 9 || s.sure[s.pc] != NONE { s.go_out(); return }
+        s.event(M_CALL, .Reg(a), .None)
+        s.j.movi(R8, n - 1)
+        s.j.movi(R11, n)
+        s.j.movi(R10, (i_c(i).to_i64() - 1).to_u64() & 0xffffffff)
+        s.j.lea(RBP, RBP, rb(a))
+        s.j.far(0xe9, s.g.object)
+        return
+    }
+    let x: Src = .Reg(b)
+    let y: Src = .Reg(c)
+    let ev: u64 = 0
+    if op == OP_EQ || op == OP_LT || op == OP_LE {
+        x = .Reg(a)
+        y = .Reg(b)
+        ev = if op == OP_EQ { M_EQ } else if op == OP_LT { M_LT } else { M_LE }
+    } else if op >= OP_ADD && op <= OP_SHR { ev = M_ARITH + (op - OP_ADD).to_u64() }
+    else if op >= OP_ADDI && op <= OP_BXORK {
+        let how = i_x(i) & 0x7f
+        ev = M_ARITH + how.to_u64()
+        if op == OP_ADDI { y = .K(Value.int(if how == SUB { 0 - i_sc(i) } else { i_sc(i) })) }
+        else if i_c(i) < s.ks.len() { y = .K(s.ks[i_c(i)]) } else { s.go_out(); return }
+        if i_x(i) & 0x80 != 0 { let z = x; x = y; y = z }
+    } else { s.go_out(); return }
+    if !s.may_src(x, TAB) && !s.may_src(y, TAB) { s.go_out(); return }
+    s.event(ev, x, .Some(y))
+    if ev < M_ARITH || ev >= M_LT {
+        s.j.movi(R10, if i_k(i) { 1 } else { 0 })
+        s.j.movi(R11, (K_LUA.to_i64() | C_TEST.to_i64() << 8).to_u64())
+    } else {
+        s.j.ldw(R10, R14, F_BASE)
+        s.j.ri(false, X_ADD, R10, a.to_i64())
+        s.j.movi(R11, (K_LUA.to_i64() | C_STORE.to_i64() << 8).to_u64())
+    }
+    // `Vm.scratch`: above the function's own registers.
+    s.j.lea(RBP, RBP, rb(s.temps - 1))
+    s.j.far(0xe9, s.g.oper)
+}
+/// Loads what `Asm.oper_code` takes for metamethod `ev` of `x` and `y`.
+priv fn Gen.event(mut s: Gen, ev: u64, x: Src, y: Option<Src>) {
+    match x { .Reg(r) => { s.j.ld(RSI, RBP, rb(r)); s.j.ldw(RDI, RBP, rt(r)) }, .K(k) => { s.j.movi(RSI, k.bits); s.j.movi(RDI, k.tag.to_u64()) } }
+    if y is .Some(v) { match v { .Reg(r) => { s.j.ld(R8, RBP, rb(r)); s.j.ldw(R9, RBP, rt(r)) }, .K(k) => { s.j.movi(R8, k.bits); s.j.movi(R9, k.tag.to_u64()) } } }
+    s.j.movi(R15, s.mm[ev].to_u64())
+    s.j.movi(R13, hash32(s.mm[ev].to_u64()).to_u64())
+    s.j.movi(RAX, s.first + s.orig[s.pc])
+}
 
 /// Every jump, as its instruction and where it goes to.
 priv fn Gen.jumps(s: Gen) -> Vec<(u64, u64)> {
@@ -1245,7 +1727,7 @@ priv fn Gen.prove(mut s: Gen, jumps: Vec<(u64, u64)>, from: u64, to: u64, id: u6
         if v.tag == NIL || (!first && (i == from || s.known[i - 1].tag != TAB)) { continue }
         if v.tag == TAB && (i == to || s.found[i + 1].tag != NAT || i_op(s.code[i + 1]) != OP_GETFIELD || !follows(jumps, i, i + 1)) { continue }
         s.known[i] = v
-        if v.tag == NAT { uses += 1 }
+        if v.tag != TAB { uses += 1 }
         if first {
             let new = true
             for k in 0..firsts.len() { if s.same_lookup(firsts[k], i) { new = false } }
@@ -1295,6 +1777,16 @@ priv fn Gen.prove(mut s: Gen, jumps: Vec<(u64, u64)>, from: u64, to: u64, id: u6
         for k in at + 1..i { if !stays(i_op(s.code[k])) && (s.sure[k] == NONE || enters(s.sure[k])) { plain = false } }
         if plain { s.spans.push((at, i)) }
     }
+    for i in from..to {
+        if s.known[i].tag != FN { continue }
+        let at = s.pasted_at(i)
+        // Up to the end of the pasted code: the interpreter makes the call again from anywhere in it.
+        let end = at
+        while end < to && s.call[end + 1] == s.call[at] { end += 1 }
+        if at == 0 || at > to || !follows(jumps, i, at) { continue }
+        s.sure[at] = 0
+        s.spans.push((i, end))
+    }
     for i in from..to { if s.known[i].tag == TAB { s.spans.push((i, i + 1)) } }
 }
 
@@ -1302,6 +1794,7 @@ priv fn Gen.prove(mut s: Gen, jumps: Vec<(u64, u64)>, from: u64, to: u64, id: u6
 priv fn inlined(id: u32) -> bool { is_math(id) || id == N_RANDOM || id == N_BYTE || id == N_INSERT || id == N_REMOVE || id == N_SELECT || id == N_SETMETATABLE }
 /// The ones that at most call a C function, and use no other machine registers than rax, rcx and rdx.
 priv fn is_math(id: u32) -> bool { id >= N_ABS && id <= N_MTYPE }
+priv fn calls_c(id: u32) -> bool { id == N_SIN || id == N_COS || id == N_TAN || id == N_ASIN || id == N_ACOS || id == N_ATAN || id == N_EXP || id == N_LOG }
 priv fn enters(id: u32) -> bool { id == N_PCALL || id == N_YIELD || id == N_RESUME }
 
 /// Instructions whose machine code leaves in no other way than by `way_out`.
@@ -1309,7 +1802,7 @@ priv fn stays(op: u8) -> bool {
     match op {
         OP_MOVE | OP_LOADI | OP_LOADF | OP_LOADK | OP_LOADNIL | OP_LOADTRUE | OP_LOADFALSE | OP_LFALSESKIP | OP_JMP | OP_LEN | OP_NOT | OP_UNM | OP_BNOT => true,
         OP_GETUPVAL | OP_GETTABUP | OP_GETFIELD | OP_GETTABLE | OP_GETI => true,
-        OP_EQ | OP_LT | OP_LE | OP_EQK | OP_EQI | OP_LTI | OP_LEI | OP_GTI | OP_GEI | OP_TEST | OP_TESTSET => true,
+        OP_EQ | OP_LT | OP_LE | OP_EQK | OP_EQI | OP_LTI | OP_LEI | OP_GTI | OP_GEI | OP_TEST | OP_TESTSET | OP_SAME => true,
         _ => op >= OP_ADDI && op <= OP_SHR,
     }
 }
@@ -1345,6 +1838,14 @@ priv fn Gen.check_code(mut s: Gen) {
                 s.j.ldw(RDX, RAX, 8)
             } else { let k = s.key(i_c(s.code[i])); s.table_up(up); s.field(k) }
             s.expect(s.known[i])
+            if s.known[i].tag == FN {
+                // The same number may be a new closure's.
+                s.j.movi(RAX, s.known[i].bits)
+                s.j.shift(true, 4, RAX, 5)
+                s.j.rm(true, X_ADD, RAX, RBX, VM_CLOS)
+                s.j.mi(false, X_CMP, RAX, 24, i_bx(s.code[s.pasted_at(i)]).to_i64())
+                s.leave(CC_NE)
+            }
             if s.known[i].tag == TAB {
                 s.j.movi(RAX, s.known[i].bits)
                 s.j.table(RAX)
@@ -1374,6 +1875,22 @@ priv fn Gen.expect(mut s: Gen, v: Value) {
     s.leave(CC_NE)
     s.j.ri(true, X_CMP, RCX, v.bits.to_i64())
     s.leave(CC_NE)
+}
+
+/// The step of the numeric loop that ends at instruction `at`, if it is always the same and small, or 0.
+priv fn Gen.step(s: Gen, at: u64) -> i64 {
+    let end = s.orig[at]
+    for p in 1..s.redone.len() {
+        let c = s.redone[p]
+        if i_op(c) != OP_FORPREP || aim_of(c, p) != end + 1 { continue }
+        let k = s.redone[p - 1]
+        if i_op(k) != OP_LOADI || i_a(k).to_u64() != i_a(c).to_u64() + 2 { return 0 }
+        // `x and 2 or 1` jumps there.
+        for i in 0..s.redone.len() { if aim_of(s.redone[i], i) == p { return 0 } }
+        for i in 0..p { if is_test(i_op(s.redone[i])) && i + 2 == p { return 0 } }
+        return i_sbx(k)
+    }
+    0
 }
 
 /// Finds the innermost loops, and gives the numbers they read most often a machine register.
@@ -1407,7 +1924,7 @@ priv fn Gen.find_homes(mut s: Gen) {
             let light = s.known[i].tag != NIL || is_math(s.sure[i])
             match op {
                 OP_NEWTABLE | OP_CLOSURE | OP_CLOSE | OP_SETLIST | OP_VARARGPREP => ints.truncate(1),
-                OP_MOVE | OP_LOADI | OP_LOADF | OP_LOADK | OP_LOADNIL | OP_LOADTRUE | OP_LOADFALSE | OP_LFALSESKIP | OP_JMP | OP_FORLOOP
+                OP_MOVE | OP_LOADI | OP_LOADF | OP_LOADK | OP_LOADNIL | OP_LOADTRUE | OP_LOADFALSE | OP_LFALSESKIP | OP_JMP | OP_FORLOOP | OP_SAME
                 | OP_EQ | OP_LT | OP_LE | OP_EQK | OP_EQI | OP_LTI | OP_LEI | OP_GTI | OP_GEI | OP_TEST | OP_TESTSET => (),
                 _ => if !light && (op < OP_ADDI || op > OP_SHR) && op != OP_UNM && op != OP_BNOT && op != OP_NOT && ints.len() > 3 { ints.truncate(3) },
             }
@@ -1417,6 +1934,12 @@ priv fn Gen.find_homes(mut s: Gen) {
                 let t = s.facts[i * s.regs + r[x]].to_u32()
                 if t == INT { uses[r[x]] += 1 } else if t == FLT { uses[256 + r[x]] += 1 }
             }
+        }
+        // Around calls of C functions registers have to go to memory: leave the loop's own numbers there.
+        if i_op(s.code[to]) == OP_FORLOOP {
+            let a = i_a(s.code[to]).to_u64()
+            if s.step(to) != 0 { uses[a + 1] = 0 }
+            for i in from..to + 1 { if calls_c(s.sure[i]) { uses[a] = 0 } }
         }
         let id = s.homes.len() / 512
         for _i in 0..512 { s.homes.push(0) }
@@ -1492,7 +2015,7 @@ priv fn Gen.needed(s: Gen, jumps: Vec<(u64, u64)>, from: u64, to: u64) -> Vec<bo
             for half in 0..2 {
                 let at = if half == 0 { i + 1 } else { jump[i - from] }
                 if half == 0 && op == OP_JMP || at == s.code.len() { continue }
-                for r in 0..n { if at < from || at > to || live[(at - from) * n + r] { now[r] = true } }
+                for r in 0..n { if ((at < from || at > to) && r < s.temps) || (at >= from && at <= to && live[(at - from) * n + r]) { now[r] = true } }
             }
             // First what it writes, then what it reads.
             match op {
@@ -1509,10 +2032,11 @@ priv fn Gen.needed(s: Gen, jumps: Vec<(u64, u64)>, from: u64, to: u64) -> Vec<bo
                     if op == OP_SETTABLE { now[b] = true }
                     if !i_k(c) { now[cc] = true }
                 }
-                OP_JMP => (),
+                OP_JMP | OP_SAME => (),
                 OP_LOADI | OP_LOADF | OP_LOADK | OP_LOADTRUE | OP_LOADFALSE | OP_LFALSESKIP | OP_GETUPVAL | OP_GETTABUP => now[a] = false,
                 _ => { now[a] = false; now[b] = true; if op >= OP_ADD && op <= OP_SHR { now[cc] = true } }
             }
+            if s.call[i] != 0 { let x = s.orig[i]; let c = s.redone[x]; for r in i_a(c).to_u64()..i_a(c).to_u64() + i_b(c) { now[r] = true } }
             for r in 0..n { if now[r] && !live[(i - from) * n + r] { live[(i - from) * n + r] = true; changed = true } }
         }
     }
@@ -1867,11 +2391,8 @@ priv fn Gen.whole_div(mut s: Gen, op: u8, a: u64, b: u64, c: Src) {
                     s.j.rr(true, X_SUB, RAX, RDX)
                     s.put_int(a, RAX)
                 } else { s.put_int(a, RDX) }
-                s.j.jmp(done)
-                s.j.bind(wide)
-                s.j.movi(RCX, k.bits)
-                s.slow_div(op, a, b)
                 s.j.bind(done)
+                s.cold.push((wide, done, s.pc, op, k.bits))
                 return
             }
             s.j.movi(RCX, k.bits)
@@ -2113,9 +2634,21 @@ priv fn Gen.field(mut s: Gen, key: i64) {
     s.j.bind(done)
 }
 
-/// `rcx` = the first node for `key`, or a jump to `slow` if it holds another one.
+/// `rcx` = the node that most likely has `key`, or a jump to `slow` if it holds another one.
 @overflow(wrap)
 priv fn Gen.probe(mut s: Gen, key: i64, h: i64, slow: u32) {
+    let at = s.place[s.pc]
+    if at != NONE && at < 1 << 20 {
+        s.j.mi(true, X_CMP, RAX, T_NLEN, at.to_i64())
+        s.j.jcc(CC_BE, slow)
+        s.j.ld(RCX, RAX, T_NODES)
+        s.j.ri(true, X_ADD, RCX, at.to_i64() * 32)
+        s.j.mi(true, X_CMP, RCX, 0, key)
+        s.j.jcc(CC_NE, slow)
+        s.j.mi(false, X_CMP, RCX, N_KT, STR.to_i64())
+        s.j.jcc(CC_NE, slow)
+        return
+    }
     s.j.ld(RCX, RAX, T_NLEN)
     s.j.ri(true, X_SUB, RCX, 1)
     s.j.jcc(CC_B, slow)
@@ -2323,7 +2856,7 @@ priv fn Gen.call(mut s: Gen, i: u64, a: u64) {
         s.leave(CC_A)
         s.j.stw(RDI, F_NVAR, R10)
     }
-    s.j.stwi(R14, F_PC, (s.first + s.pc + 1).to_i64())
+    s.j.stwi(R14, F_PC, (s.first + s.orig[s.pc] + 1).to_i64())
     s.enter(want, C_CALL)
     s.j.bind(native)
     if b == 0 { s.stop() } else { s.wrapped(a, a, a + 1, b - 1, want) }
@@ -2451,12 +2984,13 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             if s.may(a + 1, INT) { s.get(RAX, a + 1); s.j.jmp(done) }
             s.j.bind(float)
             s.need(a + 1, FLT)
-            s.float_op(0x66, 0x0f3a0b, 0, a + 1); s.j.b(if id == N_FLOOR { 9 } else { 10 })
+            // Rounding in place: the instruction waits for what was in its target.
+            s.float_op(0xf2, 0x0f10, 0, a + 1)
+            s.j.r(0x66, false, 0x0f3a0b, 0, 0); s.j.b(if id == N_FLOOR { 9 } else { 10 })
             s.j.r(0xf2, true, 0x0f2c, RAX, 0)
             // What does not fit comes out as the smallest integer.
-            s.j.movi(RCX, 1 << 63)
-            s.j.rr(true, X_CMP, RAX, RCX)
-            s.leave(CC_E)
+            s.j.ri(true, X_CMP, RAX, 1)
+            s.leave(CC_O)
             s.j.bind(done)
             s.put_int(a, RAX)
         }
@@ -2486,10 +3020,11 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             for r in a + 2..a + b { s.guard(r, INT, mixed) }
             s.get(RAX, a + 1)
             for r in a + 2..a + b {
-                s.get(RCX, r)
-                s.j.rr(true, X_CMP, RAX, RCX)
+                let h = if s.fact(r) == INT { s.home(r, INT) } else { 0 }
+                if h == 0 { h = RCX; s.get(RCX, r) }
+                s.j.rr(true, X_CMP, RAX, h)
                 // cmovl or cmovg
-                s.j.r(0, true, if id == N_MAX { 0x0f4c } else { 0x0f4f }, RAX, RCX)
+                s.j.r(0, true, if id == N_MAX { 0x0f4c } else { 0x0f4f }, RAX, h)
             }
             s.put_int(a, RAX)
             let ints = sure
@@ -2695,7 +3230,7 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.j.lea(RDI, R14, 2 * FRAME_SIZE)
             s.j.rm(true, X_CMP, RDI, RBX, VM_FRAME_LIMIT)
             s.leave(CC_AE)
-            s.j.stwi(R14, F_PC, (s.first + s.pc + 1).to_i64())
+            s.j.stwi(R14, F_PC, (s.first + s.orig[s.pc] + 1).to_i64())
             s.j.ldw(R10, R14, F_BASE)
             s.j.ri(false, X_ADD, R10, a.to_i64())
             s.j.movi(R9, 0)
@@ -2735,7 +3270,7 @@ priv fn Gen.c_name(s: Gen, id: u32) -> u64 {
 priv fn Gen.c_call(mut s: Gen, f: u64) {
     s.flush(BY_C)
     s.j.movi(RAX, s.libm[f])
-    s.j.far(0xe8, s.g.c_call)
+    s.j.r(0, false, 0xff, 2, RAX)
     // It keeps none of the homes but r15.
     if s.loops[s.pc] == NONE { return }
     for r in 0..s.regs { let t = s.fact(r); if !s.is_spent(r) && (t == FLT || (t == INT && s.home(r, INT) != R15)) { s.load_home(r, t) } }
@@ -2749,7 +3284,7 @@ priv fn Gen.switch(mut s: Gen, a: u64, from: u64, n: u64, want: i64, resume: boo
     s.j.ri(false, X_ADD, R9, a.to_i64())
     s.j.movi(RCX, n)
     s.j.movi(R10, if want < 0 { 0xffffffff } else { want.to_u64() })
-    s.j.movi(RAX, s.first + s.pc)
+    s.j.movi(RAX, s.first + s.orig[s.pc])
     s.j.far(0xe9, if resume { s.g.resume_co } else { s.g.yield_co })
 }
 
@@ -2933,9 +3468,49 @@ priv fn Gen.closure(mut s: Gen, a: u64, which: u64) {
 }
 
 /// `n` values without a nil go to the end of a new table's array part, where there is room for them.
+/// `set_list` for all values up to `x.top`: the last item was a call or `...`.
+priv fn Gen.set_open(mut s: Gen, a: u64, after: u64) {
+    s.j.mi(true, X_CMP, RAX, T_LEN, after.to_i64())
+    s.leave(CC_NE)
+    s.j.mi(true, X_CMP, RAX, T_NLEN, 0)
+    s.leave(CC_NE)
+    // r8 = how many, at least one.
+    s.j.ld(R8, RBX, VM_TOP)
+    s.j.ldw(RCX, R14, F_BASE)
+    s.j.rr(true, X_SUB, R8, RCX)
+    s.j.ri(true, X_SUB, R8, a.to_i64() + 1)
+    s.leave(CC_BE)
+    s.j.lea(RCX, R8, after.to_i64())
+    s.j.rm(true, X_CMP, RCX, RAX, T_CAP)
+    s.leave(CC_A)
+    s.j.mov(R9, R8)
+    s.j.shift(true, 4, R9, 4)
+    // No nils.
+    s.j.lea(RSI, RBP, rb(a + 1) - 8)
+    s.j.mov(RDX, R9)
+    let look = s.j.here()
+    s.j.mx(0, false, 0x8b, RDI, RSI, RDX, 0)
+    s.j.test(false, RDI)
+    s.leave(CC_E)
+    s.j.ri(true, X_SUB, RDX, 16)
+    s.j.jcc(CC_NE, look)
+    s.j.ri(true, X_ADD, RSI, 8)
+    s.j.ld(RCX, RAX, T_ARR)
+    s.j.ri(true, X_ADD, RCX, after.to_i64() * 16)
+    let copy = s.j.here()
+    s.j.mx(0, false, 0x0f10, 0, RSI, RDX, 0)
+    s.j.mx(0, false, 0x0f11, 0, RCX, RDX, 0)
+    s.j.ri(true, X_ADD, RDX, 16)
+    s.j.rr(true, X_CMP, RDX, R9)
+    s.j.jcc(CC_NE, copy)
+    s.j.ri(true, X_ADD, R8, after.to_i64())
+    s.j.st(RAX, T_LEN, R8)
+    s.j.stw(RAX, T_N, R8)
+}
 priv fn Gen.set_list(mut s: Gen, a: u64, n: u64, after: u64) {
-    if n == 0 || n > 16 || a + n >= 256 || after > 1 << 20 { s.stop(); return }
+    if n > 16 || a + n >= 256 || after > 1 << 20 { s.stop(); return }
     s.table_of(a)
+    if n == 0 { s.set_open(a, after); return }
     s.j.mi(true, X_CMP, RAX, T_LEN, after.to_i64())
     s.leave(CC_NE)
     s.j.mi(true, X_CMP, RAX, T_CAP, (after + n).to_i64())
@@ -2991,10 +3566,20 @@ priv fn Gen.iterate(mut s: Gen, i: u64, a: u64) {
     s.j.jmp(store)
     s.j.bind(pairs)
     s.j.ldw(R9, RBP, rt(a + 3))
+    // The place in the table is kept in the nil that is the loop's closing value.
+    let closes = s.j.label()
+    s.j.movi(RDI, 0)
+    s.j.mi(false, X_CMP, RBP, rt(a + 2), NIL.to_i64())
+    s.j.jcc(CC_NE, closes)
+    s.j.ld(RDI, RBP, rb(a + 2))
+    s.j.bind(closes)
     s.shared_call(s.g.next)
     s.j.test(false, R9)
     s.j.jcc(CC_E, end)
     s.leave(CC_S)
+    s.j.mi(false, X_CMP, RBP, rt(a + 2), NIL.to_i64())
+    s.j.jcc(CC_NE, store)
+    s.j.st(RBP, rb(a + 2), RDI)
     s.j.bind(store)
     s.j.st(RBP, rb(a + 3), RSI)
     s.j.stw(RBP, rt(a + 3), R9)
@@ -3040,7 +3625,7 @@ priv fn Gen.ret(mut s: Gen, a: u64, n: u64) {
     s.j.jcc(CC_BE, plain)
     s.j.lea(RSI, RBP, rb(a))
     s.j.movi(RCX, n)
-    s.j.movi(RAX, s.first + s.pc)
+    s.j.movi(RAX, s.first + s.orig[s.pc])
     s.j.far(0xe9, s.g.special)
     s.j.bind(plain)
     s.j.ldw(RDI, R14, 0)
@@ -3108,6 +3693,15 @@ priv fn Gen.one(mut s: Gen, i: u64) {
         return
     }
     match op {
+        OP_SAME => {
+            if s.sure[s.pc] != NONE { return }
+            s.need(a, FN)
+            s.get(RAX, a)
+            s.j.shift(true, 4, RAX, 5)
+            s.j.rm(true, X_ADD, RAX, RBX, VM_CLOS)
+            s.j.mi(false, X_CMP, RAX, 24, i_bx(i).to_i64())
+            s.leave(CC_NE)
+        }
         OP_MOVE => {
             let t = s.fact(b)
             if t == INT || t == FLT {
@@ -3441,7 +4035,8 @@ priv fn Gen.one(mut s: Gen, i: u64) {
                 let index = if s.fact(a + 2) == INT { s.home(a + 2, INT) } else { 0 }
                 if count != 0 { s.j.ri(true, X_SUB, count, 1); if !s.is_lazy(a, INT) { s.j.st(RBP, rb(a), count) } } else { s.j.mi(true, X_SUB, RBP, rb(a), 1) }
                 s.j.jcc(CC_B, next)
-                if index != 0 { s.int_rm(X_ADD, index, a + 1); if !s.is_lazy(a + 2, INT) { s.j.st(RBP, rb(a + 2), index) } } else {
+                let step = s.step(s.pc)
+                if index != 0 { if step != 0 { s.j.ri(true, X_ADD, index, step) } else { s.int_rm(X_ADD, index, a + 1) }; if !s.is_lazy(a + 2, INT) { s.j.st(RBP, rb(a + 2), index) } } else {
                     s.get(RAX, a + 1)
                     s.j.m(0, true, 0x01, RAX, RBP, rb(a + 2))
                 }

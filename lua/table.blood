@@ -80,6 +80,19 @@ pub fn Tabs.alloc(mut t: Tabs) -> u32 {
     }
 }
 
+/// More free tables with room for `na` and `nh`, as `reserve` has it, once none are left: machine code makes
+/// new tables only from those.
+pub fn Tabs.refill(mut t: Tabs, na: u64, nh: u64) {
+    if t.free.len() > 0 { return }
+    let first = t.v.len()
+    for i in first..first + 64 {
+        t.v.push(Table.new())
+        if na <= 16 && nh <= 4 { t.reserve(i, na, nh) }
+        t.v[i].live = false
+    }
+    for i in 0..64 { t.free.push((first + 63 - i).to_u32()) }
+}
+
 /// Makes room for `na` array items and `nh` other keys in a new table.
 pub fn Tabs.reserve(mut t: Tabs, id: u64, na: u64, nh: u64) {
     if na > t.v[id].arr.cap() {

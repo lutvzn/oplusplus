@@ -203,7 +203,9 @@ pub fn Vm.debug(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails { Throw
             }
             let .Some(i) = vm.need_frame(a, d + 1, thr)? else { fail vm.arg_error(d + 1, "level out of range") }
             let .Some(l) = vm.find_local(thr, i, n) else { return vm.ret(a, VNIL) }
-            vm.ret2(a, Value.string(l.0), vm.slot(thr, l.1))
+            // A nil here may have the place of a `pairs` loop in its bits.
+            let v = vm.slot(thr, l.1)
+            vm.ret2(a, Value.string(l.0), if v.is_nil() { VNIL } else { v })
         }
         5 => vm.ret(a, Value.obj(TAB, vm.registry)),
         6 => { let v = vm.need_any(a, 1)?; let m = vm.meta_of(v); vm.ret(a, if m == 0 { VNIL } else { Value.obj(TAB, m) }) }
