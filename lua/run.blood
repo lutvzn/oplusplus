@@ -97,11 +97,12 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 let p = vm.clos[cl].proto.to_u64()
                 if (warm || pc == vm.hot[p].code.to_u64()) && vm.hot[p].heat < JIT_HEAT {
                     vm.hot[p].heat += 1
-                    if vm.hot[p].heat == JIT_HEAT { vm.jit_compile(p, base, cl) }
+                    if vm.hot[p].heat == JIT_HEAT { vm.jit_compile(p, base, cl, true) }
                 }
             }
             warm = false
             let at = vm.jat[pc]
+            let from = pc
             if at != 0 {
                 Native.enter(mut vm, vm.jc[0] + at.to_u64())
                 if vm.jc[4] != 0 { vm.jc[4] = 0; return }
@@ -111,6 +112,13 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 cl = vm.x.frames[fi].cl.to_u64()
                 kb = vm.x.frames[fi].kb.to_u64()
                 one = vm.code[pc]
+                if pc == from {
+                    let p = vm.clos[cl].proto.to_u64()
+                    if vm.hot[p].misses < JIT_MISSES {
+                        vm.hot[p].misses += 1
+                        if vm.hot[p].misses == JIT_MISSES { vm.jit_compile(p, base, cl, false) }
+                    }
+                }
             }
         }
         if hk {

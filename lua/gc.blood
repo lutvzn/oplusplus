@@ -357,7 +357,7 @@ fn Vm.sweep(mut vm: Vm) {
                 if h.nk > 0 { vm.free_k.push((h.k, h.nk)) }
                 vm.protos[i] = Proto.new(0, 0)
                 vm.protos[i].live = false
-                vm.hot[i] = Hot { code: 0, ncode: 0, k: 0, nk: 0, entry: 0, heat: 0, params: 0, stack: 0, flags: 0 }
+                vm.hot[i] = Hot { code: 0, ncode: 0, k: 0, nk: 0, entry: 0, heat: 0, misses: 0, params: 0, stack: 0, flags: 0 }
                 vm.free_protos.push(i.to_u32())
             }
         }

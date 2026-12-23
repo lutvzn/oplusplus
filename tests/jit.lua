@@ -26,6 +26,19 @@ local bodies = {
   "local n = 0 for k, v in ipairs(a) do n = n + v if k > 9 then break end end return n", "local n = 0 for k in pairs(a) do n = n + 1 end return n",
   "return math.max(a, b)", "return math.floor(a)", "return (a + 1) // 1 | 0", "return rawequal(setmetatable(a, {}), a)", "local function f(n) if n < 1 then return a end return f(n - 1) end return f(5)",
 }
+-- Loops whose numbers have machine registers: more of them than there are, types that change on the way, and all ways out.
+for _, body in ipairs{
+  "local s, t, x = 0, 1.5, a for i = 1, 9 do s = s + i t = t * 1.5 - s x = x + b end return s, t, x",
+  "local s, x = 0, a for i = 1, 9 do if i == 5 then x = b end s = s + (i & 3) x = x * 2 end return s, x",
+  "local p, q, r, s, t, u, v, w = 1, 2, 3, 4, 5, 6, 7, 8 for i = 1, 9 do p = q + i q = r - p r = s ~ q s = t + r t = u & s u = v | t v = w - u w = p * 3 + v end return p, q, r, s, t, u, v, w, a + b",
+  "local c, d, e, f, g, h, i, j, k, l, m, n, o, p = 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5, 1.25, 2.25, 3.25, 4.25, 5.25 for z = 1, 5 do c = d - e d = e * f e = f + g f = g - h g = h + i h = i - j i = j / k j = k + l k = l - m l = m * n m = n + o n = o - p o = p * c p = -c end return c, d, e, f, g, h, i, j, k, l, m, n, o, p, a - b",
+  "local s, t = 0, {} for i = 1, 9 do t[i] = i * 2 s = s + t[i] + #t local u = {i} s = s + u[1] end return s, a / b",
+  "local s, x = 0, 0.5 for i = 1, 9 do local ok, e = pcall(function() return a + i end) s = s + i x = x + math.sqrt(i) + math.max(i, 3) - math.floor(x) end return s, x",
+  "local n, z = 0, 0.25 while n < 9 do n = n + 1 if n == 7 then goto on end z = z * z + 0.5 ::on:: end return n, z, a < b",
+  "local x, y = a, b for i = 1, 9 do x, y = y, x if i == 8 then return x, y, i end end",
+  "local s = 0 for x = 1.0, 3.0, 0.25 do s = s + x end for i = 9, 1, -2 do s = s - i / 2 end return s, ~a",
+  "local s = 0 for i = 1, 9 do for j = i, 3 do s = s + i * j end s = s + (a - b) end return s",
+} do bodies[#bodies + 1] = body end
 -- Metamethods that end in a tail call of a built-in. Few rounds, or the interpreted one gets compiled too.
 bodies[#bodies + 1] = [[local t = {} for _, k in ipairs{"add", "concat", "lt", "eq", "len", "index", "unm"} do t["__" .. k] = function() return setmetatable({v = 1}, t) end end
   local x, y = setmetatable({}, t), setmetatable({}, t) local r
@@ -43,8 +56,9 @@ end
 local count = 0
 for _, body in ipairs(bodies) do
   local src = "local a, b = ... " .. body
+  for _, warm in ipairs{1, 1.5} do
   local hot = load(src, "=f")
-  for i = 1, 60 do pcall(hot, 1, 2) end
+  for i = 1, 60 do pcall(hot, warm, warm + 1) end
   for i = 1, #args() do for j = 1, #args() do
     local cold = load(src, "=f")
     local x, y = args(), args()
@@ -52,5 +66,6 @@ for _, body in ipairs(bodies) do
     if want ~= got then error(("%s\n  arguments %d, %d\n  interpreted %s\n  compiled    %s"):format(body, i, j, want, got)) end
     count = count + 1
   end end
+  end
 end
 print(count .. " results are the same compiled and interpreted")

@@ -149,9 +149,10 @@ pub struct Upval { pub v: Value, pub idx: u32, pub thr: u32, pub mark: u8, pub l
 
 pub struct Udata { pub kind: u32, pub data: u64, pub meta: u32, pub user: Vec<Value>, pub mark: u8, pub live: bool, pub fin: bool }
 
-/// Where a prototype's code and constants are, its machine code (or 0), and how often it was seen running without any.
+/// Where a prototype's code and constants are, its machine code (or 0), how often it was seen running
+/// without any, and how often machine code made on a guess was of no use (`NONE` if there was no guess).
 @repr(C) @derive(Copy)
-pub struct Hot { pub code: u32, pub ncode: u32, pub k: u32, pub nk: u32, pub entry: u32, pub heat: u32, pub params: u8, pub stack: u8, pub flags: u8 }
+pub struct Hot { pub code: u32, pub ncode: u32, pub k: u32, pub nk: u32, pub entry: u32, pub heat: u32, pub misses: u32, pub params: u8, pub stack: u8, pub flags: u8 }
 
 /// Machine code reads the fields down to `s` at fixed offsets: see `jit.blood`.
 @repr(C)
@@ -1017,7 +1018,7 @@ pub fn Vm.install(mut vm: Vm, move list: Vec<Proto>) -> Value {
         } else {
             ids.push(vm.protos.len().to_u32())
             vm.protos.push(Proto.new(0, 0))
-            vm.hot.push(Hot { code: 0, ncode: 0, k: 0, nk: 0, entry: 0, heat: 0, params: 0, stack: 0, flags: 0 })
+            vm.hot.push(Hot { code: 0, ncode: 0, k: 0, nk: 0, entry: 0, heat: 0, misses: 0, params: 0, stack: 0, flags: 0 })
         }
     }
     let main: u32 = 0
@@ -1039,7 +1040,7 @@ pub fn Vm.install(mut vm: Vm, move list: Vec<Proto>) -> Value {
             if at < vm.k.len() { vm.k[at] = p.k[j] } else { vm.k.push(p.k[j]) }
         }
         vm.t.fresh += (nc * 12 + nk * 16 + 200).to_u64()
-        vm.hot[id] = Hot { code, ncode: nc, k, nk, entry: 0, heat: 0, params: p.params, stack: p.stack, flags: p.flags }
+        vm.hot[id] = Hot { code, ncode: nc, k, nk, entry: 0, heat: 0, misses: 0, params: p.params, stack: p.stack, flags: p.flags }
         nups = p.ups.len()
         p.code = []
         p.k = []

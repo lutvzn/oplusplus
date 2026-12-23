@@ -35,7 +35,7 @@ Provide `opp.Native.Off` to only interpret. For machine code, also depend on `na
 
 ## How it gets fast
 
-A function or loop that has run 40 times becomes x86-64 machine code (`lua/jit.blood`), on Linux only; elsewhere everything is interpreted. What the machine code does not cover, it hands to the interpreter one instruction at a time. Code memory is never writable and executable at once.
+A function or loop that has run 40 times becomes x86-64 machine code (`lua/jit.blood`), on Linux only; elsewhere everything is interpreted. The busiest numbers of each innermost loop stay in CPU registers. What the machine code does not cover, it hands to the interpreter one instruction at a time. Code memory is never writable and executable at once.
 
 ## Use from C, Python and others
 
@@ -58,31 +58,29 @@ This runs Lua's own test suite (in its portable mode), a comparison of compiled 
 
 ## Speed
 
-O++ used fewer CPU cycles in all 24 benchmarks, with speedups up to **8.8×**.
+O++ is faster than PUC Lua in 23 of 24 benchmarks, by up to **8.7×**, and level with it in the last one, coroutine switching.
 
-Speedup is the CPU cycles used by PUC Lua 5.5.1 (`-O2`) divided by those used by profile-guided O++, measured on an Intel Core i7-13620H. The dashed **1×** line marks parity. [`bench/run.sh`](bench/run.sh) measures wall time.
+Speedup is the CPU cycles used by PUC Lua 5.5.1 (`-O2`) divided by those used by profile-guided O++, the median of 3 runs on an Intel Core i7-13620H. The dashed **1×** line marks parity. [`bench/run.sh`](bench/run.sh) measures wall time.
 
-![Benchmarks ranked 1–12: speedups range from 8.8× for mandel to 2.8× for queens.](assets/speed-1.svg)
-
-![Benchmarks ranked 13–24: speedups range from 2.7× for strops to 1.1× for coro.](assets/speed-2.svg)
+![Bar chart of O++ speedup over PUC Lua on 24 benchmarks: from 8.7× for mandel down to 1.0×, a tie, for coro.](assets/speed-dark.svg)
 
 <details>
 <summary>Benchmark values</summary>
 
 | Benchmark | Speedup | Benchmark | Speedup |
 |:--|--:|:--|--:|
-| mandel | 8.8× | strops | 2.7× |
-| loop | 5.6× | gc | 2.6× |
-| pairs | 5.5× | fib | 2.4× |
-| pcall | 4.3× | strings | 2.2× |
+| mandel | 8.7× | spectral | 2.8× |
+| pairs | 5.6× | gc | 2.5× |
+| loop | 5.5× | fib | 2.3× |
 | insert | 4.3× | inherit | 2.2× |
-| nbody | 3.9× | strbuild | 2.1× |
-| closures | 3.9× | sieve | 2.0× |
+| pcall | 4.2× | strbuild | 2.2× |
+| closures | 3.9× | strings | 2.2× |
+| nbody | 3.7× | sieve | 2.0× |
 | oop | 3.4× | trees | 1.8× |
 | matmul | 3.2× | mathy | 1.8× |
 | vararg | 3.0× | sort | 1.5× |
-| spectral | 2.8× | meta | 1.3× |
-| queens | 2.8× | coro | 1.1× |
+| queens | 3.0× | meta | 1.3× |
+| strops | 2.8× | coro | 1.0× |
 
 </details>
 
