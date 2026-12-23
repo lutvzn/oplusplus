@@ -1,0 +1,268 @@
+/// The `debug` library.
+namespace opp
+
+/// The thread a `debug` function works on, and how many arguments naming it took.
+fn Vm.debug_thread(vm: Vm, a: Args) -> (u32, u64) {
+    let v = vm.arg(a, 1)
+    if v.tag == THR { (v.bits.to_u32(), 1) } else { (vm.cur, 0) }
+}
+
+fn Vm.need_frame(mut vm: Vm, a: Args, i: u64, thr: u32) -> Option<u64> fails { Throw } {
+    let n = vm.need_int(a, i)?
+    if n < 0 { .None } else { vm.level_index(thr, n.to_u64()) }
+}
+
+fn Vm.slot(vm: Vm, thr: u32, i: u64) -> Value { if thr == vm.cur { vm.x.stk[i] } else { vm.thrs[thr].x.stk[i] } }
+
+/// The name (0 for none) and stack slot of local `n` of frame `i`.
+fn Vm.find_local(mut vm: Vm, thr: u32, i: u64, n: i64) -> Option<(u32, u64)> {
+    let f = vm.frame(thr, i)
+    if f.kind == K_LUA {
+        if n < 0 {
+            let p = vm.proto_of(f)
+            if vm.hot[p].flags & F_VARARG != 0 && vm.hot[p].flags & F_VATAB == 0 && f.pc > vm.hot[p].code && -n <= f.nvar.to_i64() {
+                return .Some((vm.s.intern(b"(vararg)"), f.base.to_u64() - f.nvar.to_u64() + (-n - 1).to_u64()))
+            }
+            return .None
+        }
+        if n > 0 {
+            let id = vm.local_at(vm.proto_of(f), (n - 1).to_u64(), vm.rel_pc(f))
+            if id != 0 { return .Some((id, f.base.to_u64() + (n - 1).to_u64())) }
+        }
+    }
+    if n <= 0 { return .None }
+    let limit: u64 = if vm.level_index(thr, 0) == .Some(i) { if thr == vm.cur { vm.x.top } else { vm.thrs[thr].x.top } } else { vm.frame(thr, i + 1).func.to_u64() }
+    let at = f.base.to_u64() + (n - 1).to_u64()
+    if at >= limit { return .None }
+    .Some((vm.s.intern(if f.kind == K_LUA { "(temporary)" } else { "(C temporary)" }), at))
+}
+
+/// Upvalue `n` of function `f`: its name's id (0 for an unnamed one) and the upvalue.
+fn Vm.find_up(vm: Vm, f: Value, n: i64) -> Option<(u32, u32)> {
+    if f.tag != FN || n < 1 || n.to_u64() > vm.clos[f.bits].up.len() { return .None }
+    let p = vm.clos[f.bits].proto
+    let name: u32 = if p >= NATIVE { 0 } else { vm.protos[p].ups[(n - 1).to_u64()].name }
+    .Some((name, vm.clos[f.bits].up[(n - 1).to_u64()]))
+}
+
+fn Vm.need_up(mut vm: Vm, a: Args, fi: u64, ni: u64) -> u64 fails { Throw } {
+    let n = vm.need_int(a, ni)?
+    let f = vm.need_func(a, fi)?
+    if vm.find_up(f, n) is .None { fail vm.arg_error(ni, "invalid upvalue index") }
+    if vm.clos[f.bits].proto >= NATIVE { fail vm.arg_error(fi, "Lua function expected") }
+    (n - 1).to_u64()
+}
+
+fn Vm.getinfo(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let (thr, d) = vm.debug_thread(a)
+    let opt = vm.opt_str(a, d + 2, b"flnSrtu")?
+    let o = std.bytes.Bytes.new()
+    o.push_bytes(vm.bytes(opt))
+    if o.len() > 0 && o.byte(0) == '>' { fail vm.arg_error(d + 2, "invalid option '>'") }
+    let func = vm.arg(a, d + 1)
+    let at: Option<u64> = .None
+    if !func.is_func() {
+        at = vm.need_frame(a, d + 1, thr)?
+        let .Some(i) = at else { return vm.ret(a, VNIL) }
+        func = vm.frame_func(thr, vm.frame(thr, i))
+    }
+    for i in 0..o.len() { if std.bytes.find_byte_opt(b"SlnrutLf", o.byte(i)) is .None { fail vm.arg_error(d + 2, "invalid option") } }
+    let p: u32 = if func.tag == FN { vm.clos[func.bits].proto } else { NATIVE }
+    let lua = p < NATIVE
+    let f: Option<Frame> = if at is .Some(i) { .Some(vm.frame(thr, i)) } else { .None }
+    let r = vm.t.alloc().to_u64()
+    // Keeps the function alive after the results replace the arguments.
+    let _ = vm.push(func)
+    for k in 0..o.len() {
+        match o.byte(k) {
+            'S' => {
+                let src = std.bytes.Bytes.new()
+                if !lua { src.push_str("=[C]") } else if vm.protos[p].source == 0 { src.push_str("=?") } else { src.push_bytes(vm.s.view(vm.protos[p].source.to_u64())) }
+                let short = std.bytes.Bytes.new()
+                push_chunk_id(mut short, src)
+                let v = vm.str(src)
+                vm.set_field(r, "source", v)
+                v = vm.str(short)
+                vm.set_field(r, "short_src", v)
+                vm.set_field(r, "linedefined", Value.int(if lua { vm.protos[p].line.to_i64() } else { -1 }))
+                vm.set_field(r, "lastlinedefined", Value.int(if lua { vm.protos[p].last_line.to_i64() } else { -1 }))
+                v = vm.str(if !lua { "C" } else if vm.protos[p].line == 0 { "main" } else { "Lua" })
+                vm.set_field(r, "what", v)
+            }
+            'l' => {
+                let line: i64 = -1
+                if f is .Some(x) && x.kind == K_LUA { line = vm.line_of(x) }
+                vm.set_field(r, "currentline", Value.int(line))
+            }
+            'u' => {
+                vm.set_field(r, "nups", Value.int(if func.tag == FN { vm.clos[func.bits].up.len().to_i64() } else { 0 }))
+                vm.set_field(r, "nparams", Value.int(if lua { vm.hot[p].params.to_i64() } else { 0 }))
+                vm.set_field(r, "isvararg", Value.bool(!lua || vm.hot[p].flags & F_VARARG != 0))
+            }
+            'n' => {
+                let named: Option<Named> = if at is .Some(i) { vm.frame_name(thr, i) } else { .None }
+                let what = vm.str(b"")
+                if named is .Some(n) { what = vm.str(n.kind); vm.set_field(r, "name", Value.string(n.name)) }
+                vm.set_field(r, "namewhat", what)
+            }
+            'r' => {
+                let m: (i64, i64) = (0, 0)
+                if f is .Some(x) && x.flags & FL_HOOKED != 0 { m = vm.lib.moved }
+                vm.set_field(r, "ftransfer", Value.int(m.0))
+                vm.set_field(r, "ntransfer", Value.int(m.1))
+            }
+            't' => {
+                vm.set_field(r, "istailcall", Value.bool(if f is .Some(x) { x.flags & FL_TAIL != 0 } else { false }))
+                vm.set_field(r, "extraargs", Value.int(if f is .Some(x) { x.ext.to_i64() } else { 0 }))
+            }
+            'L' => {
+                if lua {
+                    let t = vm.t.alloc()
+                    let from: u64 = if vm.hot[p].flags & F_VARARG != 0 { 1 } else { 0 }
+                    for i in from..vm.protos[p].lines.len() { vm.t.fresh += vm.t.v[t].set_int(vm.protos[p].lines[i].to_i64(), Value.bool(true)) }
+                    vm.set_field(r, "activelines", Value.obj(TAB, t))
+                }
+            }
+            _ => vm.set_field(r, "func", func),
+        }
+    }
+    vm.ret(a, Value.obj(TAB, r.to_u32()))
+}
+
+fn Vm.sethook(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let (thr, d) = vm.debug_thread(a)
+    let hook = VNIL
+    let mask: u8 = 0
+    let count: i64 = 0
+    if !vm.arg(a, d + 1).none_or_nil() {
+        let s = vm.need_str(a, d + 2)?
+        hook = vm.need_func(a, d + 1)?
+        count = vm.opt_int(a, d + 3, 0)?
+        let m = vm.bytes(s)
+        if std.bytes.find_byte_opt(m, 'c') is .Some(_) { mask |= 1 }
+        if std.bytes.find_byte_opt(m, 'r') is .Some(_) { mask |= 2 }
+        if std.bytes.find_byte_opt(m, 'l') is .Some(_) { mask |= 4 }
+        if count > 0 { mask |= 8 } else { count = 0 }
+    }
+    if mask == 0 { hook = VNIL }
+    if thr == vm.cur {
+        vm.x.hook = hook
+        vm.x.hmask = mask
+        vm.x.hcount = count.to_u32()
+        vm.x.hleft = count.to_u32()
+        // The rest of the line that set the hook is not a new line.
+        let n = vm.x.frames.len()
+        if n > 0 && !vm.x.in_hook && vm.x.frames[n - 1].kind == K_LUA { vm.x.hpc = vm.x.frames[n - 1].pc - 1 }
+    } else {
+        vm.thrs[thr].x.hook = hook
+        vm.thrs[thr].x.hmask = mask
+        vm.thrs[thr].x.hcount = count.to_u32()
+        vm.thrs[thr].x.hleft = count.to_u32()
+    }
+    0
+}
+
+/// The `debug` functions, by place in the list `DEBUG`.
+pub fn Vm.debug(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let (thr, d) = vm.debug_thread(a)
+    match op {
+        0 => {
+            loop {
+                std.sys.Stdio.write_err_bytes(b"lua_debug> ") ?? ()
+                let err: i32 = 0
+                let l = vm.read_line(0, true, mut err)
+                if l.is_nil() || std.bytes.eq(vm.bytes(l), b"cont") { return 0 }
+                let src = std.bytes.Bytes.new()
+                src.push_bytes(vm.bytes(l))
+                let ok = try { let f = vm.load(src, b"=(debug command)", true, false)?; let _ = vm.call1(f, VNIL, VNIL)?; true } catch { Throw { .. } => false }
+                if !ok { let e = vm.err; let s = vm.show(e)?; std.sys.Stdio.eprintln(vm.text(s.bits.to_u32())) }
+            }
+        }
+        1 => {
+            let n = vm.opt_int(a, 2, 1)?
+            let v = vm.arg(a, 1)
+            if v.tag != UDATA || n < 1 || n.to_u64() > vm.uds[v.bits].user.len() { return vm.ret(a, VNIL) }
+            vm.ret2(a, vm.uds[v.bits].user[(n - 1).to_u64()], Value.bool(true))
+        }
+        2 => {
+            let hook = if thr == vm.cur { vm.x.hook } else { vm.thrs[thr].x.hook }
+            let mask = if thr == vm.cur { vm.x.hmask } else { vm.thrs[thr].x.hmask }
+            let count = if thr == vm.cur { vm.x.hcount } else { vm.thrs[thr].x.hcount }
+            if hook.is_nil() { return vm.ret(a, VNIL) }
+            let m = vm.str("${if mask & 1 != 0 { "c" } else { "" }}${if mask & 2 != 0 { "r" } else { "" }}${if mask & 4 != 0 { "l" } else { "" }}")
+            vm.ret3(a, hook, m, Value.int(count.to_i64()))
+        }
+        3 => vm.getinfo(a)?,
+        4 => {
+            let n = vm.need_int(a, d + 2)?
+            let f = vm.arg(a, d + 1)
+            if f.is_func() {
+                if f.tag != FN || vm.clos[f.bits].proto >= NATIVE || n < 1 { return vm.ret(a, VNIL) }
+                let id = vm.local_at(vm.clos[f.bits].proto, (n - 1).to_u64(), 0)
+                return vm.ret(a, if id == 0 { VNIL } else { Value.string(id) })
+            }
+            let .Some(i) = vm.need_frame(a, d + 1, thr)? else { fail vm.arg_error(d + 1, "level out of range") }
+            let .Some(l) = vm.find_local(thr, i, n) else { return vm.ret(a, VNIL) }
+            vm.ret2(a, Value.string(l.0), vm.slot(thr, l.1))
+        }
+        5 => vm.ret(a, Value.obj(TAB, vm.registry)),
+        6 => { let v = vm.need_any(a, 1)?; let m = vm.meta_of(v); vm.ret(a, if m == 0 { VNIL } else { Value.obj(TAB, m) }) }
+        7 | 14 => {
+            if op == 14 { let _ = vm.need_any(a, 3)? }
+            let n = vm.need_int(a, 2)?
+            let f = vm.need_func(a, 1)?
+            let .Some(u) = vm.find_up(f, n) else { return 0 }
+            let name = if u.0 != 0 { Value.string(u.0) } else { vm.str(if vm.clos[f.bits].proto >= NATIVE { "" } else { "(no name)" }) }
+            if op == 7 { return vm.ret2(a, name, vm.get_up(u.1)) }
+            vm.set_up(u.1, vm.arg(a, 3))
+            vm.ret(a, name)
+        }
+        8 => {
+            let i = vm.need_up(a, 1, 2)?
+            let j = vm.need_up(a, 3, 4)?
+            let f = vm.arg(a, 1).bits
+            vm.clos[f].up[i] = vm.clos[vm.arg(a, 3).bits].up[j]
+            0
+        }
+        9 => {
+            let n = vm.need_int(a, 2)?
+            let f = vm.need_func(a, 1)?
+            vm.ret(a, if vm.find_up(f, n) is .Some(u) { Value.obj(LIGHT, u.1) } else { VNIL })
+        }
+        10 => {
+            let n = vm.opt_int(a, 3, 1)?
+            let v = vm.arg(a, 1)
+            if v.tag != UDATA { fail vm.arg_type_error(a, 1, "userdata") }
+            let w = vm.need_any(a, 2)?
+            if n < 1 || n.to_u64() > vm.uds[v.bits].user.len() { return vm.ret(a, VNIL) }
+            vm.uds[v.bits].user[(n - 1).to_u64()] = w
+            vm.ret(a, v)
+        }
+        11 => vm.sethook(a)?,
+        12 => {
+            let n = vm.need_int(a, d + 2)?
+            let .Some(i) = vm.need_frame(a, d + 1, thr)? else { fail vm.arg_error(d + 1, "level out of range") }
+            let v = vm.need_any(a, d + 3)?
+            let .Some(l) = vm.find_local(thr, i, n) else { return vm.ret(a, VNIL) }
+            if thr == vm.cur { vm.put(l.1, v) } else { vm.thrs[thr].x.stk[l.1] = v }
+            vm.ret(a, Value.string(l.0))
+        }
+        13 => {
+            let m = vm.arg(a, 2)
+            if m.tag != NIL && m.tag != TAB { fail vm.arg_type_error(a, 2, "nil or table") }
+            let v = vm.arg(a, 1)
+            let id: u32 = if m.tag == TAB { m.bits.to_u32() } else { 0 }
+            vm.set_meta(v, id)
+            if v.tag == TAB || v.tag == UDATA { vm.watch_gc(v, id) }
+            vm.ret(a, v)
+        }
+        _ => {
+            let m = vm.arg(a, d + 1)
+            if !m.none_or_nil() && m.tag != STR && !m.is_num() { return vm.ret(a, m) }
+            let level = vm.opt_int(a, d + 2, if thr == vm.cur { 1 } else { 0 })?
+            let msg: Option<Value> = if m.none_or_nil() { .None } else { .Some(vm.need_str(a, d + 1)?) }
+            let v = vm.traceback(thr, msg, if level < 0 { 0xffffffff } else { level.to_u64() })
+            vm.ret(a, v)
+        }
+    }
+}

@@ -1,0 +1,243 @@
+/// Lua patterns: a backtracking matcher after the reference's.
+namespace opp
+
+pub struct BadPattern { pub why: str }
+
+priv const OPEN: i64 = -1
+priv const POSITION: i64 = -2
+
+/// The captures of one match.
+@derive(Copy)
+pub struct Match {
+    pub level: u64
+    pub from: [u64; 32]
+    /// A length, or `OPEN`, or `POSITION` for `()`.
+    pub len: [i64; 32]
+    depth: u32
+}
+
+pub fn Match.new() -> Match { Match { level: 0, from: [0; 32], len: [0; 32], depth: 0 } }
+
+/// Matches pattern `p` from `pi` on against `s` at `si`; the end of the match.
+pub fn Match.at(mut m: Match, s: [u8], p: [u8], si: u64, pi: u64) -> Option<u64> fails { BadPattern } {
+    m.level = 0
+    m.depth = 0
+    m.go(s, p, si, pi)?
+}
+
+priv fn Match.go(mut m: Match, s: [u8], p: [u8], si0: u64, pi0: u64) -> Option<u64> fails { BadPattern } {
+    let si = si0
+    let pi = pi0
+    m.depth += 1
+    if m.depth > 200 { fail BadPattern { why: "pattern too complex" } }
+    defer { m.depth -= 1 }
+    while pi < p.len() {
+        let c = p[pi]
+        if c == '(' {
+            let at_pos = pi + 1 < p.len() && p[pi + 1] == ')'
+            if m.level >= 32 { fail BadPattern { why: "too many captures" } }
+            m.from[m.level] = si
+            m.len[m.level] = if at_pos { POSITION } else { OPEN }
+            m.level += 1
+            let r = m.go(s, p, si, if at_pos { pi + 2 } else { pi + 1 })?
+            if r is .None { m.level -= 1 }
+            return r
+        }
+        if c == ')' {
+            let l = m.level
+            while l > 0 && m.len[l - 1] != OPEN { l -= 1 }
+            if l == 0 { fail BadPattern { why: "invalid pattern capture" } }
+            m.len[l - 1] = (si - m.from[l - 1]).to_i64()
+            let r = m.go(s, p, si, pi + 1)?
+            if r is .None { m.len[l - 1] = OPEN }
+            return r
+        }
+        if c == '$' && pi + 1 == p.len() { return if si == s.len() { .Some(si) } else { .None } }
+        if c == '%' && pi + 1 < p.len() {
+            let d = p[pi + 1]
+            if d == 'b' {
+                let .Some(e) = balance(s, p, si, pi + 2)? else { return .None }
+                si = e
+                pi += 4
+                continue
+            }
+            if d == 'f' {
+                pi += 2
+                if pi >= p.len() || p[pi] != '[' { fail BadPattern { why: "missing '[' after '%f' in pattern" } }
+                let ep = class_end(p, pi)?
+                let prev: u8 = if si == 0 { 0 } else { s[si - 1] }
+                let here: u8 = if si < s.len() { s[si] } else { 0 }
+                if in_set(prev, p, pi, ep - 1) || !in_set(here, p, pi, ep - 1) { return .None }
+                pi = ep
+                continue
+            }
+            if is_digit(d) {
+                let l = m.closed(d)?
+                let from = m.from[l]
+                let n = m.len[l].to_u64()
+                if s.len() - si < n || !std.bytes.eq(s[from..from + n], s[si..si + n]) { return .None }
+                si += n
+                pi += 2
+                continue
+            }
+        }
+        let ep = class_end(p, pi)?
+        let suffix: u8 = if ep < p.len() { p[ep] } else { 0 }
+        if suffix == '*' || suffix == '+' || suffix == '-' {
+            if suffix == '-' {
+                loop {
+                    let r = m.go(s, p, si, ep + 1)?
+                    if r is .Some(_) { return r }
+                    if si < s.len() && one(s[si], p, pi, ep) { si += 1 } else { return .None }
+                }
+            }
+            let i: u64 = 0
+            while si + i < s.len() && one(s[si + i], p, pi, ep) { i += 1 }
+            let low: u64 = if suffix == '+' { 1 } else { 0 }
+            if i < low { return .None }
+            // Nothing follows: the longest run is the match.
+            if ep + 1 == p.len() { return .Some(si + i) }
+            loop {
+                let r = m.go(s, p, si + i, ep + 1)?
+                if r is .Some(_) { return r }
+                if i == low { return .None }
+                i -= 1
+            }
+        }
+        let hit = si < s.len() && one(s[si], p, pi, ep)
+        if suffix == '?' {
+            if hit {
+                let r = m.go(s, p, si + 1, ep + 1)?
+                if r is .Some(_) { return r }
+            }
+            pi = ep + 1
+            continue
+        }
+        if !hit { return .None }
+        si += 1
+        pi = ep
+    }
+    .Some(si)
+}
+
+/// The capture a `%1` refers to.
+priv fn Match.closed(m: Match, d: u8) -> u64 fails { BadPattern } {
+    let l = d.to_i64() - 49
+    if l < 0 || l.to_u64() >= m.level || m.len[l.to_u64()] == OPEN { fail BadPattern { why: "invalid capture index %${l + 1} in pattern" } }
+    l.to_u64()
+}
+
+priv fn balance(s: [u8], p: [u8], si: u64, pi: u64) -> Option<u64> fails { BadPattern } {
+    if pi + 1 >= p.len() { fail BadPattern { why: "malformed pattern (missing arguments to '%b')" } }
+    if si >= s.len() || s[si] != p[pi] { return .None }
+    let open = p[pi]
+    let close = p[pi + 1]
+    let depth: u64 = 1
+    let i = si + 1
+    while i < s.len() {
+        let c = s[i]
+        if c == close { depth -= 1; if depth == 0 { return .Some(i + 1) } }
+        else if c == open { depth += 1 }
+        i += 1
+    }
+    .None
+}
+
+/// Where the single-character class at `pi0` ends.
+priv fn class_end(p: [u8], pi0: u64) -> u64 fails { BadPattern } {
+    let pi = pi0 + 1
+    if p[pi0] == '%' {
+        if pi >= p.len() { fail BadPattern { why: "malformed pattern (ends with '%')" } }
+        return pi + 1
+    }
+    if p[pi0] == '[' {
+        if pi < p.len() && p[pi] == '^' { pi += 1 }
+        loop {
+            if pi >= p.len() { fail BadPattern { why: "malformed pattern (missing ']')" } }
+            let c = p[pi]
+            pi += 1
+            if c == '%' { pi += 1 }
+            if pi < p.len() && p[pi] == ']' { return pi + 1 }
+        }
+    }
+    pi
+}
+
+@inline
+priv fn one(c: u8, p: [u8], pi: u64, ep: u64) -> bool {
+    match p[pi] {
+        '.' => true,
+        '%' => in_class(c, p[pi + 1]),
+        '[' => in_set(c, p, pi, ep - 1),
+        x => x == c,
+    }
+}
+
+priv fn in_class(c: u8, cl: u8) -> bool {
+    let r = match cl | 0x20 {
+        'a' => is_alpha(c),
+        'c' => c < 32 || c == 127,
+        'd' => is_digit(c),
+        'g' => c > 32 && c < 127,
+        'l' => c >= 'a' && c <= 'z',
+        'p' => c > 32 && c < 127 && !is_alpha(c) && !is_digit(c),
+        's' => is_space(c),
+        'u' => c >= 'A' && c <= 'Z',
+        'w' => is_alpha(c) || is_digit(c),
+        'x' => hex_val(c) != 99,
+        'z' => c == 0,
+        _ => return cl == c,
+    }
+    if !is_alpha(cl) { return cl == c }
+    if cl >= 'a' { r } else { !r }
+}
+
+/// Whether the set from `[` at `pi0` to `]` at `end` holds `c`.
+priv fn in_set(c: u8, p: [u8], pi0: u64, end: u64) -> bool {
+    let sense = true
+    let i = pi0 + 1
+    if p[i] == '^' { sense = false; i += 1 }
+    while i < end {
+        if p[i] == '%' {
+            if in_class(c, p[i + 1]) { return sense }
+            i += 2
+        } else if i + 2 < end && p[i + 1] == '-' {
+            if p[i] <= c && c <= p[i + 2] { return sense }
+            i += 3
+        } else {
+            if p[i] == c { return sense }
+            i += 1
+        }
+    }
+    !sense
+}
+
+/// Whether a pattern has no special characters.
+pub fn is_plain(p: [u8]) -> bool {
+    for i in 0..p.len() { match p[i] { '^' | '$' | '*' | '+' | '?' | '.' | '(' | ')' | '[' | ']' | '%' | '-' => return false, _ => () } }
+    true
+}
+
+/// Capture `i` of a match from `si` to `ei`; with no captures, 0 is the whole match.
+pub fn Vm.capture(mut vm: Vm, m: Match, i: u64, s: Value, si: u64, ei: u64) -> Value fails { Throw } {
+    let from = si
+    let to = ei
+    if i < m.level {
+        if m.len[i] == POSITION { return Value.int(m.from[i].to_i64() + 1) }
+        if m.len[i] == OPEN { fail vm.error("unfinished capture") }
+        from = m.from[i]
+        to = from + m.len[i].to_u64()
+    } else if i != 0 {
+        fail vm.error("invalid capture index %${i + 1}")
+    }
+    vm.sub_str(s, from, to)
+}
+
+/// The string of bytes `from..to` of string `s`.
+pub fn Vm.sub_str(mut vm: Vm, s: Value, from: u64, to: u64) -> Value {
+    if from == 0 && to == vm.s.len(s.bits) { return s }
+    // `intern` cannot read the pool it writes, so the bytes go through the buffer.
+    vm.buf.clear()
+    vm.buf.push_bytes(vm.s.view(s.bits)[from..to])
+    Value.string(vm.s.intern(vm.buf))
+}

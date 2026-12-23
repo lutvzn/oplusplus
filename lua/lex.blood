@@ -1,0 +1,417 @@
+/// The scanner half of the compiler.
+namespace opp
+
+/// A token: a character's own code, or one of these.
+pub const TK_AND: i64 = 256
+pub const TK_BREAK: i64 = 257
+pub const TK_DO: i64 = 258
+pub const TK_ELSE: i64 = 259
+pub const TK_ELSEIF: i64 = 260
+pub const TK_END: i64 = 261
+pub const TK_FALSE: i64 = 262
+pub const TK_FOR: i64 = 263
+pub const TK_FUNCTION: i64 = 264
+pub const TK_GOTO: i64 = 265
+pub const TK_IF: i64 = 266
+pub const TK_IN: i64 = 267
+pub const TK_LOCAL: i64 = 268
+pub const TK_NIL: i64 = 269
+pub const TK_NOT: i64 = 270
+pub const TK_OR: i64 = 271
+pub const TK_REPEAT: i64 = 272
+pub const TK_RETURN: i64 = 273
+pub const TK_THEN: i64 = 274
+pub const TK_TRUE: i64 = 275
+pub const TK_UNTIL: i64 = 276
+pub const TK_WHILE: i64 = 277
+pub const TK_IDIV: i64 = 278
+pub const TK_CONCAT: i64 = 279
+pub const TK_DOTS: i64 = 280
+pub const TK_EQ: i64 = 281
+pub const TK_GE: i64 = 282
+pub const TK_LE: i64 = 283
+pub const TK_NE: i64 = 284
+pub const TK_SHL: i64 = 285
+pub const TK_SHR: i64 = 286
+pub const TK_DBCOLON: i64 = 287
+pub const TK_EOS: i64 = 288
+pub const TK_FLT: i64 = 289
+pub const TK_INT: i64 = 290
+pub const TK_NAME: i64 = 291
+pub const TK_STRING: i64 = 292
+
+priv const WORD_COUNT: u64 = 22
+
+pub fn token_text(t: i64) -> str {
+    match t {
+        256 => "and", 257 => "break", 258 => "do", 259 => "else", 260 => "elseif", 261 => "end",
+        262 => "false", 263 => "for", 264 => "function", 265 => "goto", 266 => "if", 267 => "in",
+        268 => "local", 269 => "nil", 270 => "not", 271 => "or", 272 => "repeat", 273 => "return",
+        274 => "then", 275 => "true", 276 => "until", 277 => "while", 278 => "//", 279 => "..",
+        280 => "...", 281 => "==", 282 => ">=", 283 => "<=", 284 => "~=", 285 => "<<", 286 => ">>",
+        287 => "::", 288 => "<eof>", 289 => "<number>", 290 => "<integer>", 291 => "<name>", _ => "<string>",
+    }
+}
+
+/// Marks the reserved words in a new pool; the sweep keeps them.
+pub fn intern_words(mut s: Strs) {
+    for i in 0..WORD_COUNT {
+        let w = token_text(256 + i.to_i64())
+        let id = s.intern(w)
+        s.ents[id].word = (i + 1).to_u8()
+    }
+}
+
+/// The source text was refused; `Comp.msg` says why.
+@derive(Copy, Show)
+pub struct Refused { pub line: u32 }
+
+@derive(Copy)
+pub struct Token { pub t: i64, pub v: Value }
+
+priv const EOZ: i64 = -1
+
+@inline(always)
+priv fn Comp.cur(c: Comp) -> i64 { if c.pos < c.src.len() { c.src.byte(c.pos).to_i64() } else { EOZ } }
+
+@inline(always)
+priv fn Comp.save(mut c: Comp) {
+    if c.pos < c.src.len() { c.buf.push_byte(c.src.byte(c.pos)) }
+    c.pos += 1
+}
+
+/// How the source is named in messages.
+pub fn push_chunk_id(mut out: std.bytes.Bytes, src: [u8]) {
+    let max: u64 = 60
+    let n = src.len()
+    if n > 0 && src[0] == '=' {
+        out.push_bytes(src[1..std.num.min(n, max)])
+    } else if n > 0 && src[0] == '@' {
+        if n <= max { out.push_bytes(src[1..n]) } else {
+            out.push_str("...")
+            out.push_bytes(src[n - (max - 4)..n])
+        }
+    } else {
+        let nl = std.bytes.find_byte(src, 0, n, '\n')
+        out.push_str("[string \"")
+        let room = max - 15
+        if n <= room && nl == n { out.push_bytes(src) } else {
+            out.push_bytes(src[0..std.num.min(std.num.min(nl, n), room)])
+            out.push_str("...")
+        }
+        out.push_str("\"]")
+    }
+}
+
+priv fn Comp.push_token(mut c: Comp, t: i64) {
+    if t >= 256 {
+        if t < TK_EOS { c.msg.push_byte('\'') }
+        c.msg.push_str(token_text(t))
+        if t < TK_EOS { c.msg.push_byte('\'') }
+    } else if t >= 32 && t < 127 {
+        c.msg.push_byte('\'')
+        c.msg.push_byte(t.to_u8())
+        c.msg.push_byte('\'')
+    } else {
+        c.msg.push_str("'<\\")
+        c.msg.push_i64(t)
+        c.msg.push_str(">'")
+    }
+}
+
+/// Refuses the source at token `t`; 0 names no token.
+pub fn Comp.lex_error(mut c: Comp, what: str, t: i64) -> Refused {
+    c.msg.clear()
+    push_chunk_id(mut c.msg, c.s.view(c.source.to_u64()))
+    c.msg.push_byte(':')
+    c.msg.push_i64(c.line)
+    c.msg.push_str(": ")
+    c.msg.push_str(what)
+    if t != 0 {
+        c.msg.push_str(" near ")
+        if t >= TK_FLT {
+            c.msg.push_byte('\'')
+            c.msg.push_bytes(c.buf)
+            c.msg.push_byte('\'')
+        } else {
+            c.push_token(t)
+        }
+    }
+    Refused { line: c.line.to_u32() }
+}
+
+pub fn Comp.syntax(mut c: Comp, what: str) -> Refused { c.lex_error(what, c.t.t) }
+
+/// An error about meaning, not about the current token.
+pub fn Comp.semantic(mut c: Comp, what: str) -> Refused {
+    c.line = c.last_line
+    c.lex_error(what, 0)
+}
+
+pub fn Comp.expected(mut c: Comp, t: i64) -> Refused {
+    let s = c.token_str(t)
+    c.syntax("$s expected")
+}
+
+pub fn Comp.token_str(mut c: Comp, t: i64) -> str {
+    c.msg.clear()
+    c.push_token(t)
+    c.msg.to_str() ?? "?"
+}
+
+priv fn Comp.newline(mut c: Comp) fails { Refused } {
+    let old = c.cur()
+    c.pos += 1
+    let now = c.cur()
+    if (now == 10 || now == 13) && now != old { c.pos += 1 }
+    c.line += 1
+    if c.line >= 2147483647 { fail c.lex_error("chunk has too many lines", 0) }
+}
+
+pub fn Comp.next(mut c: Comp) fails { Refused } {
+    c.last_line = c.line
+    if c.ahead.t != TK_EOS {
+        c.t = c.ahead
+        c.ahead.t = TK_EOS
+    } else {
+        c.t = c.scan()?
+    }
+}
+
+pub fn Comp.look_ahead(mut c: Comp) -> i64 fails { Refused } {
+    c.ahead = c.scan()?
+    c.ahead.t
+}
+
+priv fn Comp.pair(mut c: Comp, second: i64, both: i64, alone: i64) -> Token {
+    if c.cur() == second { c.pos += 1; Token { t: both, v: VNIL } } else { Token { t: alone, v: VNIL } }
+}
+
+priv fn Comp.scan(mut c: Comp) -> Token fails { Refused } {
+    c.buf.clear()
+    loop {
+        let ch = c.cur()
+        if ch == EOZ { return Token { t: TK_EOS, v: VNIL } }
+        match ch.to_u8() {
+            '\n' | '\r' => c.newline()?,
+            ' ' | '\t' | 11 | 12 => { c.pos += 1 }
+            '-' => {
+                c.pos += 1
+                if c.cur() != 45 { return Token { t: 45, v: VNIL } }
+                c.pos += 1
+                let long = false
+                if c.cur() == 91 {
+                    let sep = c.skip_sep()
+                    c.buf.clear()
+                    if sep >= 2 {
+                        c.long_string(sep, false)?
+                        c.buf.clear()
+                        long = true
+                    }
+                }
+                if !long { while c.pos < c.src.len() && c.src.byte(c.pos) != '\n' && c.src.byte(c.pos) != '\r' { c.pos += 1 } }
+            }
+            '[' => {
+                let sep = c.skip_sep()
+                if sep >= 2 {
+                    c.long_string(sep, true)?
+                    let id = c.s.intern(c.buf.view_range(sep, c.buf.len() - sep))
+                    return Token { t: TK_STRING, v: Value.string(id) }
+                }
+                if sep == 0 { fail c.lex_error("invalid long string delimiter", TK_STRING) }
+                return Token { t: 91, v: VNIL }
+            }
+            '=' => { c.pos += 1; return c.pair(61, TK_EQ, 61) }
+            '<' => {
+                c.pos += 1
+                if c.cur() == 61 { c.pos += 1; return Token { t: TK_LE, v: VNIL } }
+                return c.pair(60, TK_SHL, 60)
+            }
+            '>' => {
+                c.pos += 1
+                if c.cur() == 61 { c.pos += 1; return Token { t: TK_GE, v: VNIL } }
+                return c.pair(62, TK_SHR, 62)
+            }
+            '/' => { c.pos += 1; return c.pair(47, TK_IDIV, 47) }
+            '~' => { c.pos += 1; return c.pair(61, TK_NE, 126) }
+            ':' => { c.pos += 1; return c.pair(58, TK_DBCOLON, 58) }
+            '"' | '\'' => {
+                c.short_string(ch)?
+                let id = c.s.intern(c.buf.view_range(1, c.buf.len() - 1))
+                return Token { t: TK_STRING, v: Value.string(id) }
+            }
+            '.' => {
+                c.save()
+                if c.cur() == 46 {
+                    c.pos += 1
+                    return c.pair(46, TK_DOTS, TK_CONCAT)
+                }
+                let d = c.cur()
+                if d < 48 || d > 57 { return Token { t: 46, v: VNIL } }
+                return c.numeral()?
+            }
+            _ => {
+                let b = ch.to_u8()
+                if is_name_start(b) {
+                    while c.pos < c.src.len() && is_name(c.src.byte(c.pos)) { c.save() }
+                    let id = c.s.intern(c.buf)
+                    let w = c.s.ents[id].word
+                    if w != 0 { return Token { t: 255 + w.to_i64(), v: VNIL } }
+                    return Token { t: TK_NAME, v: Value.string(id) }
+                }
+                if is_digit(b) { return c.numeral()? }
+                c.pos += 1
+                return Token { t: ch, v: VNIL }
+            }
+        }
+    }
+}
+
+priv fn Comp.numeral(mut c: Comp) -> Token fails { Refused } {
+    let first = c.cur()
+    let started = c.buf.len() > 0
+    c.save()
+    let hex = false
+    if first == 48 && !started && (c.cur() == 120 || c.cur() == 88) { hex = true; c.save() }
+    loop {
+        let ch = c.cur()
+        if (if hex { ch == 80 || ch == 112 } else { ch == 69 || ch == 101 }) {
+            c.save()
+            if c.cur() == 43 || c.cur() == 45 { c.save() }
+        } else if ch != EOZ && (hex_val(ch.to_u8()) != 99 || ch == 46) {
+            c.save()
+        } else {
+            break
+        }
+    }
+    let ch = c.cur()
+    if ch != EOZ && is_name_start(ch.to_u8()) { c.save() }
+    let v = str_to_num(c.buf)
+    if v.is_nil() { fail c.lex_error("malformed number", TK_FLT) }
+    Token { t: if v.tag == INT { TK_INT } else { TK_FLT }, v }
+}
+
+/// At `[` or `]`: 2 + the number of `=` in a long bracket, 1 for a lone bracket, else 0.
+priv fn Comp.skip_sep(mut c: Comp) -> u64 {
+    let s = c.cur()
+    c.save()
+    let count: u64 = 0
+    while c.cur() == 61 { c.save(); count += 1 }
+    if c.cur() == s { count + 2 } else if count == 0 { 1 } else { 0 }
+}
+
+priv fn Comp.long_string(mut c: Comp, sep: u64, keep: bool) fails { Refused } {
+    let line = c.line
+    c.save()
+    if c.cur() == 10 || c.cur() == 13 { c.newline()? }
+    loop {
+        let ch = c.cur()
+        if ch == EOZ {
+            let what = if keep { "string" } else { "comment" }
+            fail c.lex_error("unfinished long $what (starting at line $line)", TK_EOS)
+        }
+        if ch == 93 {
+            if c.skip_sep() == sep { c.save(); return }
+        } else if ch == 10 || ch == 13 {
+            c.buf.push_byte('\n')
+            c.newline()?
+            if !keep { c.buf.clear() }
+        } else if keep { c.save() } else { c.pos += 1 }
+    }
+}
+
+priv fn Comp.esc_check(mut c: Comp, ok: bool, what: str) fails { Refused } {
+    if !ok {
+        if c.cur() != EOZ { c.save() }
+        fail c.lex_error(what, TK_STRING)
+    }
+}
+
+priv fn Comp.hex_digit(mut c: Comp) -> u32 fails { Refused } {
+    c.save()
+    let ch = c.cur()
+    let v: u32 = if ch == EOZ { 99 } else { hex_val(ch.to_u8()) }
+    c.esc_check(v != 99, "hexadecimal digit expected")?
+    v
+}
+
+/// Lua's extended UTF-8: up to six bytes, for code points below 2^31.
+pub fn push_utf8(mut out: std.bytes.Bytes, x: u32) {
+    if x < 0x80 { out.push_byte(x.to_u8()); return }
+    let n: u32 = if x < 0x800 { 2 } else if x < 0x10000 { 3 } else if x < 0x200000 { 4 } else if x < 0x4000000 { 5 } else { 6 }
+    let lead: u32 = (0xff00 >> n) & 0xff
+    out.push_byte((lead | (x >> (6 * (n - 1)))).to_u8())
+    let i = n - 1
+    while i > 0 {
+        i -= 1
+        out.push_byte((0x80 | ((x >> (6 * i)) & 0x3f)).to_u8())
+    }
+}
+
+priv fn Comp.short_string(mut c: Comp, del: i64) fails { Refused } {
+    c.save()
+    loop {
+        let ch = c.cur()
+        if ch == del { c.save(); return }
+        if ch == EOZ { fail c.lex_error("unfinished string", TK_EOS) }
+        if ch == 10 || ch == 13 { fail c.lex_error("unfinished string", TK_STRING) }
+        if ch != 92 { c.save(); continue }
+        // The buffer keeps the raw escape until it is known to be good, for error messages.
+        let from = c.buf.len()
+        c.save()
+        let e = c.cur()
+        if e == EOZ { continue }
+        let simple: i64 = match e.to_u8() {
+            'a' => 7, 'b' => 8, 'f' => 12, 'n' => 10, 'r' => 13, 't' => 9, 'v' => 11,
+            '\\' | '"' | '\'' => e,
+            _ => -1,
+        }
+        if simple >= 0 {
+            c.pos += 1
+            c.buf.truncate(from)
+            c.buf.push_byte(simple.to_u8())
+        } else if e == 10 || e == 13 {
+            c.newline()?
+            c.buf.truncate(from)
+            c.buf.push_byte('\n')
+        } else if e == 120 {
+            let hi = c.hex_digit()?
+            let lo = c.hex_digit()?
+            c.pos += 1
+            c.buf.truncate(from)
+            c.buf.push_byte((hi * 16 + lo).to_u8())
+        } else if e == 122 {
+            c.buf.truncate(from)
+            c.pos += 1
+            while c.pos < c.src.len() && is_space(c.src.byte(c.pos)) {
+                if c.src.byte(c.pos) == '\n' || c.src.byte(c.pos) == '\r' { c.newline()? } else { c.pos += 1 }
+            }
+        } else if e == 117 {
+            c.save()
+            c.esc_check(c.cur() == 123, "missing '{'")?
+            let r = c.hex_digit()?
+            c.save()
+            while c.cur() != EOZ && hex_val(c.cur().to_u8()) != 99 {
+                c.esc_check(r <= 0x7FFFFFF, "UTF-8 value too large")?
+                r = r * 16 + hex_val(c.cur().to_u8())
+                c.save()
+            }
+            c.esc_check(c.cur() == 125, "missing '}'")?
+            c.pos += 1
+            c.buf.truncate(from)
+            push_utf8(mut c.buf, r)
+        } else {
+            c.esc_check(is_digit(e.to_u8()), "invalid escape sequence")?
+            let r: u32 = 0
+            let i: u32 = 0
+            while i < 3 && c.cur() != EOZ && is_digit(c.cur().to_u8()) {
+                r = r * 10 + (c.cur() - 48).to_u32()
+                c.save()
+                i += 1
+            }
+            c.esc_check(r <= 255, "decimal escape too large")?
+            c.buf.truncate(from)
+            c.buf.push_byte(r.to_u8())
+        }
+    }
+}

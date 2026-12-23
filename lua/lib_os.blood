@@ -1,0 +1,279 @@
+/// The `os` library.
+namespace opp
+
+/// Broken-down time, as in C: `year` counts from 0, `mon` from 0, `wday` from Sunday.
+@derive(Copy)
+priv struct Tm { year: i64, mon: i64, day: i64, hour: i64, min: i64, sec: i64, yday: i64, wday: i64, dst: bool, off: i64 }
+
+priv fn days_of(y0: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y0 - 1 } else { y0 }
+    let era = int_floor_div(y, 400)
+    let yoe = y - era * 400
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+
+priv fn split_time(t: i64, off: i64, dst: bool) -> Tm {
+    let s = t + off
+    let days = int_floor_div(s, 86400)
+    let r = s - days * 86400
+    let z = days + 719468
+    let era = int_floor_div(z, 146097)
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let y = yoe + era * 400 + (if m <= 2 { 1 } else { 0 })
+    Tm { year: y, mon: m - 1, day: doy - (153 * mp + 2) / 5 + 1, hour: r / 3600, min: r / 60 % 60, sec: r % 60, yday: days - days_of(y, 1, 1), wday: int_floor_mod(days + 4, 7), dst, off }
+}
+
+/// The local offset from UTC in seconds at time `t`.
+/// shortcut: times outside 1678 to 2262 use the nearest known offset, as the host counts nanoseconds.
+priv fn zone(t: i64) -> i64 needs { Sys } {
+    let s = std.num.max(std.num.min(t, 9000000000), -9000000000)
+    std.sys.Clock.zone_offset(std.time.Timestamp { ns: s * 1000000000 }) ?? 0
+}
+
+priv fn local_time(t: i64) -> Tm needs { Sys } {
+    let off = zone(t)
+    let y = split_time(t, off, false).year
+    // The host does not name daylight saving time; it is the larger of the year's two offsets.
+    let jan = zone(days_of(y, 1, 1) * 86400)
+    let jul = zone(days_of(y, 7, 1) * 86400)
+    split_time(t, off, jan != jul && off == std.num.max(jan, jul))
+}
+
+priv const MONTHS: str = "January February March April May June July August September October November December"
+priv const DAYS: str = "Sunday Monday Tuesday Wednesday Thursday Friday Saturday"
+
+priv fn nth(names: str, n: i64) -> str {
+    let i: i64 = 0
+    for w in std.text.split(names, " ") { if i == n { return "$w" }; i += 1 }
+    "?"
+}
+
+priv fn push_padded(mut out: std.bytes.Bytes, v: i64, width: u64, fill: u8) {
+    let b = std.bytes.Bytes.new()
+    b.push_i64(v)
+    for _i in b.len()..width { out.push_byte(fill) }
+    out.push_bytes(b)
+}
+
+/// The ISO 8601 week and the year it belongs to.
+priv fn iso_week(t: Tm) -> (i64, i64) {
+    let wd = (t.wday + 6) % 7
+    let y = t.year
+    let w = (t.yday - wd + 10) / 7
+    if w < 1 {
+        y -= 1
+        let days = days_of(y + 1, 1, 1) - days_of(y, 1, 1)
+        w = (t.yday + days - wd + 10) / 7
+    } else if w == 53 {
+        let days = days_of(y + 1, 1, 1) - days_of(y, 1, 1)
+        if t.yday - wd + 3 >= days { w = 1; y += 1 }
+    }
+    (w, y)
+}
+
+/// `strftime` for one conversion, in the C locale.
+priv fn push_date(mut out: std.bytes.Bytes, c: u8, t: Tm, utc: bool, at: i64) {
+    let h12 = if t.hour % 12 == 0 { 12 } else { t.hour % 12 }
+    match c {
+        'a' => out.push_str_range(nth(DAYS, t.wday), 0, 3),
+        'A' => out.push_str(nth(DAYS, t.wday)),
+        'b' | 'h' => out.push_str_range(nth(MONTHS, t.mon), 0, 3),
+        'B' => out.push_str(nth(MONTHS, t.mon)),
+        'c' => { push_date(mut out, 'a', t, utc, at); out.push_byte(' '); push_date(mut out, 'b', t, utc, at); out.push_byte(' '); push_padded(mut out, t.day, 2, ' '); out.push_byte(' '); push_date(mut out, 'T', t, utc, at); out.push_byte(' '); out.push_i64(t.year) }
+        'C' => push_padded(mut out, int_floor_div(t.year, 100), 2, '0'),
+        'd' => push_padded(mut out, t.day, 2, '0'),
+        'D' | 'x' => { push_padded(mut out, t.mon + 1, 2, '0'); out.push_byte('/'); push_padded(mut out, t.day, 2, '0'); out.push_byte('/'); push_padded(mut out, int_floor_mod(t.year, 100), 2, '0') }
+        'e' => push_padded(mut out, t.day, 2, ' '),
+        'F' => { out.push_i64(t.year); out.push_byte('-'); push_padded(mut out, t.mon + 1, 2, '0'); out.push_byte('-'); push_padded(mut out, t.day, 2, '0') }
+        'g' => push_padded(mut out, int_floor_mod(iso_week(t).1, 100), 2, '0'),
+        'G' => out.push_i64(iso_week(t).1),
+        'H' => push_padded(mut out, t.hour, 2, '0'),
+        'I' => push_padded(mut out, h12, 2, '0'),
+        'j' => push_padded(mut out, t.yday + 1, 3, '0'),
+        'm' => push_padded(mut out, t.mon + 1, 2, '0'),
+        'M' => push_padded(mut out, t.min, 2, '0'),
+        'n' => out.push_byte('\n'),
+        'p' => out.push_str(if t.hour < 12 { "AM" } else { "PM" }),
+        'r' => { push_date(mut out, 'I', t, utc, at); out.push_byte(':'); push_date(mut out, 'M', t, utc, at); out.push_byte(':'); push_date(mut out, 'S', t, utc, at); out.push_byte(' '); push_date(mut out, 'p', t, utc, at) }
+        'R' => { push_date(mut out, 'H', t, utc, at); out.push_byte(':'); push_date(mut out, 'M', t, utc, at) }
+        's' => out.push_i64(at),
+        'S' => push_padded(mut out, t.sec, 2, '0'),
+        't' => out.push_byte('\t'),
+        'T' | 'X' => { push_date(mut out, 'R', t, utc, at); out.push_byte(':'); push_date(mut out, 'S', t, utc, at) }
+        'u' => out.push_i64(if t.wday == 0 { 7 } else { t.wday }),
+        'U' => push_padded(mut out, (t.yday + 7 - t.wday) / 7, 2, '0'),
+        'V' => push_padded(mut out, iso_week(t).0, 2, '0'),
+        'w' => out.push_i64(t.wday),
+        'W' => push_padded(mut out, (t.yday + 7 - (t.wday + 6) % 7) / 7, 2, '0'),
+        'y' => push_padded(mut out, int_floor_mod(t.year, 100), 2, '0'),
+        'Y' => out.push_i64(t.year),
+        'z' | 'Z' => {
+            // The host does not name time zones, so `%Z` shows a local one by its offset.
+            if c == 'Z' && t.off == 0 { out.push_str(if utc { "GMT" } else { "UTC" }); return }
+            out.push_byte(if t.off < 0 { '-' } else { '+' })
+            let m = t.off.abs() / 60
+            push_padded(mut out, m / 60 * 100 + m % 60, 4, '0')
+        }
+        _ => out.push_byte('%'),
+    }
+}
+
+fn Vm.set_time_fields(mut vm: Vm, t: u64, x: Tm) {
+    vm.set_field(t, "year", Value.int(x.year))
+    vm.set_field(t, "month", Value.int(x.mon + 1))
+    vm.set_field(t, "day", Value.int(x.day))
+    vm.set_field(t, "hour", Value.int(x.hour))
+    vm.set_field(t, "min", Value.int(x.min))
+    vm.set_field(t, "sec", Value.int(x.sec))
+    vm.set_field(t, "yday", Value.int(x.yday + 1))
+    vm.set_field(t, "wday", Value.int(x.wday + 1))
+    vm.set_field(t, "isdst", Value.bool(x.dst))
+}
+
+/// An integer field of a date table; `d` below 0 means that it must be there.
+fn Vm.time_field(mut vm: Vm, t: Value, name: str, d: i64, delta: i64) -> i64 needs { Sys } fails { Throw } {
+    let k = vm.str(name)
+    let v = vm.get(t, k)?
+    let .Some(n) = vm.to_int(v) else {
+        if !v.is_nil() { fail vm.error("field '$name' is not an integer") }
+        if d < 0 { fail vm.error("field '$name' missing in date table") }
+        return d
+    }
+    if !(if n >= 0 { n - delta <= 2147483647 } else { -2147483648 + delta <= n }) { fail vm.error("field '$name' is out-of-bound") }
+    n - delta
+}
+
+priv const NO_TIME: str = "time result cannot be represented in this installation"
+
+fn Vm.os_time(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    if vm.arg(a, 1).none_or_nil() { return vm.ret(a, Value.int(std.sys.Clock.wall().ns / 1000000000)) }
+    let _ = vm.need_table(a, 1)?
+    let v = vm.arg(a, 1)
+    let year = vm.time_field(v, "year", -1, 1900)?
+    let mon = vm.time_field(v, "month", -1, 1)?
+    let day = vm.time_field(v, "day", -1, 0)?
+    let hour = vm.time_field(v, "hour", 12, 0)?
+    let min = vm.time_field(v, "min", 0, 0)?
+    let sec = vm.time_field(v, "sec", 0, 0)?
+    let k = vm.str(b"isdst")
+    let dst = vm.get(v, k)?
+    let y = year + 1900 + int_floor_div(mon, 12)
+    let t = days_of(y, int_floor_mod(mon, 12) + 1, 1) * 86400 + (day - 1) * 86400 + hour * 3600 + min * 60 + sec
+    // The offset depends on the time it yields; the second guess is right except inside a change.
+    let off = zone(t)
+    off = zone(t - off)
+    let r = local_time(t - off)
+    if !dst.is_nil() && !dst.falsy() && !r.dst { r = local_time(t - off - 3600); t -= 3600 }
+    if r.year - 1900 > 2147483647 || r.year - 1900 < -2147483648 { fail vm.error(NO_TIME) }
+    vm.set_time_fields(v.bits, r)
+    vm.ret(a, Value.int(t - off))
+}
+
+fn Vm.os_date(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let f = vm.opt_str(a, 1, b"%c")?
+    let fmt = std.bytes.Bytes.new()
+    fmt.push_bytes(vm.bytes(f))
+    let t = if vm.arg(a, 2).none_or_nil() { std.sys.Clock.wall().ns / 1000000000 } else { vm.need_int(a, 2)? }
+    let utc = fmt.len() > 0 && fmt.byte(0) == '!'
+    let i: u64 = if utc { 1 } else { 0 }
+    // Years outside C's `int`.
+    if t > 67768036191676799 || t < -67768040609740800 { fail vm.error("date result cannot be represented in this installation") }
+    let x = if utc { split_time(t, 0, false) } else { local_time(t) }
+    if std.bytes.eq(fmt.view_range(i, fmt.len()), b"*t") {
+        let r = vm.t.alloc()
+        vm.set_time_fields(r.to_u64(), x)
+        return vm.ret(a, Value.obj(TAB, r))
+    }
+    let out = std.bytes.Bytes.new()
+    while i < fmt.len() {
+        let c = fmt.byte(i)
+        i += 1
+        if c != '%' { out.push_byte(c); continue }
+        let d: u8 = if i < fmt.len() { fmt.byte(i) } else { 0 }
+        let n: u64 = 1
+        let ok = std.bytes.find_byte_opt(b"aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYzZ%", d) is .Some(_)
+        if d == 'E' || d == 'O' {
+            let e: u8 = if i + 1 < fmt.len() { fmt.byte(i + 1) } else { 0 }
+            ok = std.bytes.find_byte_opt(if d == 'E' { "cCxXyY" } else { "deHImMSuUVwWy" }, e) is .Some(_)
+            d = e
+            n = 2
+        }
+        if !ok { fail vm.arg_error(1, "invalid conversion specifier '%${std.text.from_utf8_lossy(fmt.view_range(i, fmt.len()))}'") }
+        i += n
+        push_date(mut out, d, x, utc, t)
+    }
+    vm.ret_str(a, out)
+}
+
+/// The `os` functions, by place in the list `OS`.
+pub fn Vm.os(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails { Throw } {
+    match op {
+        // shortcut: this is the time since the start, not processor time, which the host does not offer.
+        0 => vm.ret(a, Value.float((std.perf.now_ns() - vm.lib.started).to_f64() / 1e9)),
+        1 => vm.os_date(a)?,
+        2 => { let x = vm.need_int(a, 1)?; let y = vm.need_int(a, 2)?; vm.ret(a, Value.float(x.to_f64() - y.to_f64())) }
+        3 => {
+            if vm.arg(a, 1).none_or_nil() { return vm.ret(a, Value.bool(true)) }
+            let s = vm.need_str(a, 1)?
+            // Standard output's record serves to hold the status.
+            let e = vm.run_command(vm.text(s.bits.to_u32()), 1)
+            if e != 0 { vm.io_result(a, e, "") } else { vm.exit_result(a, 1) }
+        }
+        4 => {
+            let v = vm.arg(a, 1)
+            let code: i64 = if v.tag == TRUE { 0 } else if v.tag == FALSE { 1 } else { vm.opt_int(a, 1, 0)? }
+            if a.n >= 2 && !vm.arg(a, 2).falsy() { vm.close() }
+            vm.flush_all()
+            std.sys.Process.exit((code & 255).to_u8())
+            0
+        }
+        5 => {
+            let s = vm.need_str(a, 1)?
+            if std.sys.Env.var_bytes(vm.text(s.bits.to_u32())) is .Some(v) { vm.ret_str(a, v) } else { vm.ret(a, VNIL) }
+        }
+        6 => {
+            let s = vm.need_str(a, 1)?
+            let path = vm.text(s.bits.to_u32())
+            let e = try { std.sys.Fs.remove(path)?; 0 } catch { std.sys.IoError { kind, .. } => errno_of(kind) }
+            vm.io_result(a, e, path)
+        }
+        7 => {
+            let s = vm.need_str(a, 1)?
+            let d = vm.need_str(a, 2)?
+            let path = vm.text(s.bits.to_u32())
+            let e = try { std.sys.Fs.rename(path, vm.text(d.bits.to_u32()))?; 0 } catch { std.sys.IoError { kind, .. } => errno_of(kind) }
+            vm.io_result(a, e, path)
+        }
+        8 => {
+            let l = vm.opt_str(a, 1, b"C")?
+            let _ = vm.option(a, 2, "all collate ctype monetary numeric time")?
+            let s = vm.bytes(l)
+            if s.len() == 0 || std.bytes.eq(s, b"C") || std.bytes.eq(s, b"POSIX") { vm.ret_str(a, b"C") } else { vm.ret(a, VNIL) }
+        }
+        9 => vm.os_time(a)?,
+        _ => {
+            let name = vm.temp_name()
+            let ok = try { std.sys.Fs.write(name, [])?; true } catch { std.sys.IoError { .. } => false }
+            if !ok { fail vm.error("unable to generate a unique filename") }
+            vm.ret_str(a, name)
+        }
+    }
+}
+
+/// Ends the state: pending variables close, every finalizer runs, and files are written out.
+pub fn Vm.close(mut vm: Vm) needs { Sys } {
+    let _ = vm.close_all(1, false)
+    vm.gc.stopped = true
+    // From here on new objects get no finalizer. One that calls `os.exit` comes back here for the rest.
+    vm.gc.closing = true
+    vm.gc.busy = false
+    let list = std.mem.replace(mut vm.gc.fin, [])
+    for i in 0..list.len() { vm.gc.ready.push(list[i]) }
+    vm.finalize()
+    vm.flush_all()
+}

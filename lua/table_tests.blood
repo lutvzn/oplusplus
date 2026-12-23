@@ -1,0 +1,57 @@
+namespace opp
+
+test "interning" {
+    let s = Strs.new()
+    let a = s.intern(b"hello")
+    assert s.intern(b"hello") == a && s.intern(b"hellp") != a
+    assert std.bytes.eq(s.view(a.to_u64()), b"hello")
+    for i in 0..5000 { let _ = s.intern("k$i") }
+    assert s.intern(b"hello") == a
+    s.ents[a].mark = 1
+    let _ = s.sweep(1)
+    assert s.count == 1 && s.intern(b"hello") == a
+}
+
+test "tables agree with a map" (seed: u64) {
+    let t = Table.new()
+    let m: Map<i64, i64> = Map.new()
+    let x: u64 = seed * 7919 + 12345
+    for step in 0..6000 {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let k = ((x >> 33) % 300).to_i64() - 20
+        let del = (x >> 20) % 3 == 0
+        let v = if del { VNIL } else { Value.int(step.to_i64()) }
+        let _ = t.set(Value.int(k), v)
+        if del { let _ = m.remove(k) } else { m.insert(k, step.to_i64()) }
+    }
+    for off in 0..300 {
+        let k: i64 = off.to_i64() - 20
+        let want = m.lookup(k)
+        let got = t.get(Value.int(k))
+        assert (want is .None && got.is_nil()) || ((want ?? -1) == got.as_int() && !got.is_nil())
+    }
+    let n = t.len().to_i64()
+    assert (n == 0 || !t.get(Value.int(n)).is_nil()) && t.get(Value.int(n + 1)).is_nil()
+    let seen: u64 = 0
+    let pos: u64 = 0
+    while t.seek(pos) is .Some(p) {
+        seen += 1
+        assert t.pos_after(t.key_at(p)) == .Some(p + 1)
+        pos = p + 1
+    }
+    assert seen == m.len()
+}
+
+test "arrays fill backwards and queue" {
+    let t = Table.new()
+    for i in 0..1000 { let _ = t.set_int(1000 - i.to_i64(), Value.int(i.to_i64())) }
+    assert t.len() == 1000 && t.arr.len() >= 1000
+    let q = Table.new()
+    for u in 1..20000 {
+        let i: i64 = u.to_i64()
+        let _ = q.set_int(i, Value.int(i))
+        if i > 4 { let _ = q.set_int(i - 4, VNIL) }
+    }
+    assert q.arr.cap() + q.nodes.len() < 2000
+    assert q.get_int(19999).as_int() == 19999 && q.get_int(19995).is_nil()
+}

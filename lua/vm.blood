@@ -1,0 +1,1045 @@
+/// The state of one interpreter, and how calls, errors and coroutines move through it.
+///
+/// Lua calls never recurse in Blood: calls, metamethods, `pcall` and coroutines are all frames on
+/// `Exec.frames`, and a frame's `cont` says what happens to its results. Only a native that needs a
+/// result right away (`table.sort`'s comparator, `gsub`'s callback) nests `exec` through `call_at`.
+namespace opp
+
+/// A Lua error is on its way; its value is in `Vm.err`.
+@derive(Copy)
+pub struct Throw {}
+
+/// Functions the embedding program offers to Lua. `id` is what `Vm.add_host` returned; arguments
+/// are `vm.arg(a, 1)` and on; the result is what `vm.ret` returned, or -1 for the error in `vm.err`.
+pub service Host { fn call(mut vm: Vm, id: u32, a: Args) -> i64; }
+
+/// A `Host` with no functions.
+pub layer Host.None: Host {
+    fn call(mut vm: Vm, id: u32, a: Args) -> i64 { let _ = vm.error("host function $id is not provided"); -1 }
+}
+
+pub bundle Sys = { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, Host }
+
+/// The arguments of a native call: `n` of them, from stack slot `base`.
+@derive(Copy)
+pub struct Args { pub base: u64, pub n: u64 }
+
+/// What a native returns when it changed the frames instead of returning values.
+pub const SWITCH: u64 = 0xffffffffffffffff
+/// `Closure.proto` for a native with upvalues.
+pub const NATIVE: u32 = 0x80000000
+/// Native ids from here on are the host's.
+pub const HOST: u32 = 0x10000
+
+// Frame kinds.
+pub const K_LUA: u8 = 0
+/// A native that is waiting for a nested call.
+pub const K_NAT: u8 = 1
+pub const K_PCALL: u8 = 2
+pub const K_XPCALL: u8 = 3
+/// `coroutine.resume` while the coroutine runs, and a wrapped coroutine's call.
+pub const K_RESUME: u8 = 4
+pub const K_WRAP: u8 = 5
+pub const K_YIELD: u8 = 6
+/// A native that forwards what its callee returns.
+pub const K_PASS: u8 = 7
+
+// What to do with a frame's results.
+pub const C_CALL: u8 = 0
+/// Leave `exec`.
+pub const C_FRESH: u8 = 1
+/// Store the first one in slot `cdst`.
+pub const C_STORE: u8 = 2
+/// Its truth decides the comparison before `pc`, whose sense is `cdst`.
+pub const C_TEST: u8 = 3
+pub const C_DROP: u8 = 4
+/// Put it where the operands were and go on concatenating `saved` values from slot `cdst`.
+pub const C_CONCAT: u8 = 5
+/// It returns to a `pcall` frame below.
+pub const C_PCALL: u8 = 6
+/// A `__close` call while a `pcall` unwinds.
+pub const C_UNWIND: u8 = 7
+/// The coroutine's body.
+pub const C_BODY: u8 = 8
+/// It returns to a `K_PASS` frame below; `pairs` takes exactly 4 results.
+pub const C_PASS: u8 = 9
+pub const C_PAIRS: u8 = 10
+
+pub const FL_TAIL: u8 = 1
+pub const FL_HOOKED: u8 = 2
+pub const FL_GC: u8 = 4
+/// `pc` is at the current instruction, which will run again, not after it.
+pub const FL_REDO: u8 = 8
+
+@derive(Copy)
+pub struct Frame {
+    pub func: u32
+    pub base: u32
+    pub pc: u32
+    pub cl: u32
+    pub kb: u32
+    /// Before VARARGPREP the number of arguments, then the number of extra ones below `base`.
+    pub nvar: u32
+    /// How many results the caller wants, or -1 for all.
+    pub want: i32
+    pub cdst: u32
+    pub saved: u32
+    /// While a RETURN closes variables: 1 plus how many values it returns.
+    pub nret: u32
+    pub kind: u8
+    pub cont: u8
+    pub flags: u8
+    /// Arguments that `__call` metamethods put in front.
+    pub ext: u8
+}
+
+/// What a running thread needs; `Vm.x` holds the current one.
+pub struct Exec {
+    pub stk: Vec<Value>
+    pub frames: Vec<Frame>
+    /// Open upvalues, by ascending stack slot.
+    pub open: Vec<u32>
+    /// Slots of pending to-be-closed variables.
+    pub tbc: Vec<u32>
+    pub top: u64
+    /// Nested `exec` calls on this thread: it can yield when there are none.
+    pub nested: u32
+    pub hook: Value
+    /// 1: call, 2: return, 4: line, 8: count.
+    pub hmask: u8
+    pub hcount: u32
+    pub hleft: u32
+    pub hpc: u32
+    pub in_hook: bool
+}
+
+pub const T_NEW: u8 = 0
+pub const T_YIELDED: u8 = 1
+pub const T_RUNNING: u8 = 2
+/// It resumed another one.
+pub const T_NORMAL: u8 = 3
+pub const T_DEAD: u8 = 4
+/// Dead by an error, which is in `err`.
+pub const T_FAILED: u8 = 5
+
+pub struct Thread { pub x: Exec, pub status: u8, pub from: u32, pub err: Value, pub mark: u8, pub live: bool }
+
+pub struct Closure { pub proto: u32, pub up: Vec<u32>, pub mark: u8, pub live: bool }
+
+/// An upvalue: open while `thr` names the thread whose stack slot `idx` holds it.
+@derive(Copy)
+pub struct Upval { pub v: Value, pub idx: u32, pub thr: u32, pub mark: u8, pub live: bool }
+
+pub struct Udata { pub kind: u32, pub data: u64, pub meta: u32, pub user: Vec<Value>, pub mark: u8, pub live: bool, pub fin: bool }
+
+/// Where a prototype's code and constants are.
+@derive(Copy)
+pub struct Hot { pub code: u32, pub ncode: u32, pub k: u32, pub nk: u32, pub params: u8, pub stack: u8, pub flags: u8 }
+
+pub struct Vm {
+    pub x: Exec
+    pub code: Vec<u64>
+    pub k: Vec<Value>
+    pub hot: Vec<Hot>
+    pub clos: Vec<Closure>
+    pub ups: Vec<Upval>
+    pub t: Tabs
+    pub s: Strs
+    pub cur: u32
+    /// The running native's function slot, or 0.
+    pub nat: u64
+    /// Set when a `C_FRESH` frame finished.
+    pub exit: bool
+    /// What the call that a native serves wants done with its results.
+    pub pend: Frame
+    pub err: Value
+    /// The message handler has seen `err`.
+    pub handled: bool
+    /// `coroutine.close` on the running coroutine: unwind past every `pcall`.
+    pub kill: bool
+    pub overflow: bool
+    pub depth: u32
+    pub mm: [u32; 32]
+    /// Metatables of the types that share one, by tag.
+    pub basemeta: [u32; 12]
+    pub buf: std.bytes.Bytes
+    pub protos: Vec<Proto>
+    pub thrs: Vec<Thread>
+    pub uds: Vec<Udata>
+    pub free_clos: Vec<u32>
+    pub free_ups: Vec<u32>
+    pub free_uds: Vec<u32>
+    pub free_thrs: Vec<u32>
+    pub free_protos: Vec<u32>
+    pub free_code: Vec<(u32, u32)>
+    pub free_k: Vec<(u32, u32)>
+    pub globals: u32
+    pub registry: u32
+    pub loaded: u32
+    pub gc: Gc
+    pub lib: Lib
+    pub hosts: u32
+}
+
+// Metamethod numbers; the first six can be known absent (`Table.absent`).
+pub const M_INDEX: u64 = 0
+pub const M_NEWINDEX: u64 = 1
+pub const M_GC: u64 = 2
+pub const M_MODE: u64 = 3
+pub const M_LEN: u64 = 4
+pub const M_EQ: u64 = 5
+/// Plus the operator.
+pub const M_ARITH: u64 = 6
+pub const M_LT: u64 = 20
+pub const M_LE: u64 = 21
+pub const M_CONCAT: u64 = 22
+pub const M_CALL: u64 = 23
+pub const M_CLOSE: u64 = 24
+pub const M_NAME: u64 = 25
+pub const M_TOSTRING: u64 = 26
+pub const M_METATABLE: u64 = 27
+pub const M_PAIRS: u64 = 28
+pub const S_N: u64 = 29
+
+priv const MM_NAMES: str = "__index __newindex __gc __mode __len __eq __add __sub __mul __mod __pow __div __idiv __band __bor __bxor __shl __shr __unm __bnot __lt __le __concat __call __close __name __tostring __metatable __pairs n"
+
+/// Slots kept free above every frame, so a frame's 256 registers and a native's results always fit.
+pub const SLACK: u64 = 600
+priv const MAX_STACK: u64 = 1000000
+priv const MAX_DEPTH_CALLS: u32 = 200
+
+pub fn Exec.new(size: u64) -> Exec {
+    Exec { stk: Vec.filled<Value>(size, VNIL), frames: [], open: [], tbc: [], top: 0, nested: 0, hook: VNIL, hmask: 0, hcount: 0, hleft: 0, hpc: 0, in_hook: false }
+}
+
+/// A state with nothing in it, not even libraries: only good to hold the place of a real one.
+pub fn Vm.blank(stack: u64) -> Vm {
+    Vm {
+        x: Exec.new(stack)
+        code: [], k: [], hot: []
+        clos: []
+        ups: []
+        t: Tabs.new()
+        s: Strs.new()
+        cur: 0, nat: 0, exit: false
+        pend: Frame { func: 0, base: 0, pc: 0, cl: 0, kb: 0, nvar: 0, want: 0, cdst: 0, saved: 0, nret: 0, kind: 0, cont: 0, flags: 0, ext: 0 }
+        err: VNIL, handled: false, kill: false, overflow: false, depth: 0
+        mm: [0; 32]
+        basemeta: [0; 12]
+        buf: std.bytes.Bytes.new()
+        protos: [], thrs: [], uds: []
+        free_clos: [], free_ups: [], free_uds: [], free_thrs: [], free_protos: [], free_code: [], free_k: []
+        globals: 0, registry: 0, loaded: 0
+        gc: Gc.new()
+        lib: Lib.new()
+        hosts: 0
+    }
+}
+
+pub fn Vm.new() -> Vm {
+    let vm = Vm.blank(SLACK * 2)
+    intern_words(mut vm.s)
+    let i: u64 = 0
+    for w in std.text.split(MM_NAMES, " ") {
+        vm.mm[i] = vm.s.intern(w)
+        i += 1
+    }
+    vm.t.ix = vm.mm[M_INDEX].to_u64()
+    vm.thrs.push(Thread { x: Exec.new(0), status: T_RUNNING, from: 0, err: VNIL, mark: 0, live: true })
+    // The main thread never yields.
+    vm.x.nested = 1
+    vm.x.top = 1
+    vm.globals = vm.t.alloc()
+    vm.registry = vm.t.alloc()
+    vm.open_libs()
+    vm
+}
+
+// Small helpers.
+
+@inline(always) pub fn Vm.at(vm: Vm, i: u64) -> Value { vm.x.stk[i] }
+@inline(always) pub fn Vm.put(mut vm: Vm, i: u64, v: Value) {
+    vm.x.stk[i].tag = v.tag
+    vm.x.stk[i].bits = v.bits
+}
+/// Pushes above the running native's arguments. `SLACK` slots are always there.
+@inline pub fn Vm.push(mut vm: Vm, v: Value) -> u64 {
+    let i = vm.x.top
+    vm.put(i, v)
+    vm.x.top = i + 1
+    i
+}
+pub fn Vm.str(mut vm: Vm, s: [u8]) -> Value { Value.string(vm.s.intern(s)) }
+pub fn Vm.bytes(vm: Vm, v: Value) -> [u8] { vm.s.view(v.bits) }
+
+/// Makes sure slots up to `n` exist, with slack.
+@inline
+pub fn Vm.ensure(mut vm: Vm, n: u64) needs { Sys } fails { Throw } { if n + SLACK > vm.x.stk.len() { vm.grow_stack(n)? } }
+
+@inline(never)
+fn Vm.grow_stack(mut vm: Vm, n: u64) needs { Sys } fails { Throw } {
+    let limit: u64 = if vm.overflow { MAX_STACK + 20000 } else { MAX_STACK }
+    if n > limit {
+        if vm.overflow {
+            vm.err = vm.str(b"error in error handling")
+            vm.handled = true
+            fail Throw {}
+        }
+        // The message handler gets some room above the limit.
+        vm.overflow = true
+        fail vm.rt_error("stack overflow")
+    }
+    let want = std.num.min(vm.x.stk.len() * 2, limit + SLACK)
+    if want < n + SLACK { want = n + SLACK }
+    vm.x.stk.reserve(want - vm.x.stk.len())
+    while vm.x.stk.len() < want { vm.x.stk.push(VNIL) }
+}
+
+/// A slot above everything the current thread uses.
+pub fn Vm.scratch(vm: Vm) -> u64 {
+    let n = vm.x.frames.len()
+    if vm.nat != 0 || n == 0 { return vm.x.top }
+    let f = vm.x.frames[n - 1]
+    if f.kind != K_LUA { return vm.x.top }
+    let lim = f.base.to_u64() + vm.hot[vm.clos[f.cl].proto].stack.to_u64()
+    // A pending multi-value list can reach past the registers.
+    if f.nret != 0 { std.num.max(lim, vm.x.top) } else { lim }
+}
+
+// Errors.
+
+pub fn Vm.throw(mut vm: Vm, v: Value) -> Throw {
+    vm.err = v
+    vm.handled = false
+    Throw {}
+}
+
+pub fn Vm.throw_str(mut vm: Vm, s: str) -> Throw { let v = vm.str(s); vm.throw(v) }
+
+/// An error raised by the interpreter itself: it names the line when Lua code is running.
+pub fn Vm.rt_error(mut vm: Vm, msg: str) -> Throw {
+    vm.buf.clear()
+    let n = vm.x.frames.len()
+    if vm.nat == 0 && n > 0 && vm.x.frames[n - 1].kind == K_LUA { vm.push_where(vm.x.frames[n - 1]) }
+    vm.buf.push_str(msg)
+    let v = Value.string(vm.s.intern(vm.buf))
+    vm.throw(v)
+}
+
+/// Appends `source:line: ` for a Lua frame.
+pub fn Vm.push_where(mut vm: Vm, f: Frame) {
+    let p = vm.clos[f.cl].proto.to_u64()
+    if vm.protos[p].source == 0 || vm.protos[p].lines.len() == 0 {
+        if vm.protos[p].source == 0 { vm.buf.push_str("?:?: ") } else {
+            push_chunk_id(mut vm.buf, vm.s.view(vm.protos[p].source.to_u64()))
+            vm.buf.push_str(":?: ")
+        }
+        return
+    }
+    push_chunk_id(mut vm.buf, vm.s.view(vm.protos[p].source.to_u64()))
+    vm.buf.push_byte(':')
+    vm.buf.push_i64(vm.line_of(f))
+    vm.buf.push_str(": ")
+}
+
+/// The line a Lua frame is at, or -1.
+pub fn Vm.line_of(vm: Vm, f: Frame) -> i64 {
+    let p = vm.proto_of(f)
+    let pc = vm.rel_pc(f)
+    if pc < vm.protos[p].lines.len() { vm.protos[p].lines[pc].to_i64() } else { -1 }
+}
+
+/// An error raised by a native: `error` at level 1.
+pub fn Vm.error(mut vm: Vm, msg: str) -> Throw {
+    let m = std.bytes.Bytes.new()
+    m.push_str(msg)
+    vm.error_at(1, m)
+}
+
+/// Throws `msg` with the position of the function `level` levels up, if it is a Lua one.
+pub fn Vm.error_at(mut vm: Vm, level: u64, msg: [u8]) -> Throw {
+    vm.buf.clear()
+    if vm.level(level) is .Some(f) && f.kind == K_LUA { vm.push_where(f) }
+    vm.buf.push_bytes(msg)
+    let v = Value.string(vm.s.intern(vm.buf))
+    vm.throw(v)
+}
+
+/// Runs the innermost message handler on the error, once, while the failing frames still exist.
+fn Vm.handle(mut vm: Vm) needs { Sys } {
+    if vm.handled { return }
+    vm.handled = true
+    if !vm.kill {
+        let i = vm.x.frames.len()
+        while i > 0 {
+            i -= 1
+            let f = vm.x.frames[i]
+            if f.kind == K_PCALL { break }
+            if f.kind == K_XPCALL {
+                let p = vm.scratch()
+                let ok = try { vm.ensure(p)?; true } catch { Throw { .. } => false }
+                if !ok { return }
+                vm.put(p, vm.at(f.func.to_u64() + 1))
+                vm.put(p + 1, vm.err)
+                // A failing handler is itself handled, by the nested call, until calls run out.
+                let done = try { let _ = vm.call_at(p, 1, 1)?; true } catch { Throw { .. } => false }
+                if done { vm.err = vm.at(p) }
+                vm.handled = true
+                break
+            }
+        }
+    }
+    if vm.err.is_nil() { vm.err = vm.str(b"<no error object>") }
+}
+
+// Calls.
+
+/// Calls the function in slot `func` with the `n` values after it. A Lua function gets its frame;
+/// a native runs to its end, and its results go where `cont` says.
+pub fn Vm.precall(mut vm: Vm, func: u64, n0: u64, want: i32, cont: u8, cdst: u32, saved: u32) needs { Sys } fails { Throw } {
+    let n = n0
+    let ext: u8 = 0
+    loop {
+        let f = vm.x.stk[func]
+        let id: u32 = NATIVE
+        if f.tag == FN {
+            let p = vm.clos[f.bits].proto
+            if p < NATIVE {
+                let h = vm.hot[p]
+                let base = func + 1
+                vm.x.frames.push(Frame { func: func.to_u32(), base: base.to_u32(), pc: h.code, cl: f.bits.to_u32(), kb: h.k, nvar: n.to_u32(), want, cdst, saved, nret: 0, kind: K_LUA, cont, flags: 0, ext })
+                vm.nat = 0
+                vm.ensure(base + n + 256)?
+                for i in n..h.params.to_u64() { vm.put(base + i, VNIL) }
+                if vm.x.hmask != 0 { vm.hook_enter(false)? }
+                return
+            }
+            id = p - NATIVE
+        } else if f.tag == NAT {
+            id = f.bits.to_u32()
+        }
+        if id != NATIVE {
+            vm.ensure(func + n)?
+            let fr = Frame { func: func.to_u32(), base: func.to_u32() + 1, pc: 0, cl: 0, kb: 0, nvar: 0, want, cdst, saved, nret: 0, kind: K_NAT, cont, flags: 0, ext }
+            let nr = vm.call_native(id, n, fr)?
+            if nr != SWITCH { vm.finish(fr, nr)? }
+            return
+        }
+        let m = vm.metamethod(f, M_CALL)
+        if m.is_nil() { fail vm.call_error(f, func) }
+        if ext >= 15 { fail vm.rt_error("'__call' chain too long") }
+        vm.ensure(func + n + 1)?
+        let i = func + n + 1
+        while i > func { vm.put(i, vm.at(i - 1)); i -= 1 }
+        vm.put(func, m)
+        n += 1
+        ext += 1
+    }
+}
+
+/// Runs native `id` for the call that `fr` describes and returns its result count, or `SWITCH`.
+/// The results start in the function's own slot.
+pub fn Vm.call_native(mut vm: Vm, id: u32, n: u64, fr: Frame) -> u64 needs { Sys } fails { Throw } {
+    let func = fr.func.to_u64()
+    if vm.x.hmask & 1 != 0 { vm.hook_native(b"call", fr, n)? }
+    vm.nat = func
+    vm.x.top = func + 1 + n
+    vm.pend = fr
+    let r = vm.native(id, Args { base: func + 1, n })?
+    vm.nat = 0
+    if vm.x.hmask & 2 != 0 && r != SWITCH { vm.hook_native(b"return", fr, r)? }
+    r
+}
+
+/// Nests: calls slot `func` with `n` arguments, runs it to its end and returns how many results
+/// it left from slot `func` on. `func` must be at or above everything in use.
+pub fn Vm.call_at(mut vm: Vm, func: u64, n: u64, want: i32) -> u64 needs { Sys } fails { Throw } {
+    if vm.depth >= MAX_DEPTH_CALLS {
+        if vm.depth >= MAX_DEPTH_CALLS / 10 * 11 {
+            vm.err = vm.str(b"error in error handling")
+            vm.handled = true
+            fail Throw {}
+        }
+        if vm.depth == MAX_DEPTH_CALLS {
+            // Handlers for this very error still get a few levels.
+            vm.depth += 1
+            let e = vm.rt_error("C stack overflow")
+            vm.handle()
+            vm.depth -= 1
+            fail e
+        }
+    }
+    let nat = vm.nat
+    let pend = vm.pend
+    let depth = vm.x.frames.len()
+    if nat != 0 {
+        let f = pend
+        f.kind = K_NAT
+        f.func = nat.to_u32()
+        f.base = nat.to_u32() + 1
+        f.pc = vm.x.top.to_u32()
+        vm.x.frames.push(f)
+        vm.nat = 0
+    }
+    let level = vm.depth
+    vm.depth += 1
+    vm.x.nested += 1
+    let ok = try {
+        let floor = vm.x.frames.len()
+        let me = vm.cur
+        let begun = try { vm.precall(func, n, want, C_FRESH, 0, 0)?; true } catch { Throw { .. } => false }
+        if !begun { vm.recover(me, floor)? }
+        if vm.exit { vm.exit = false } else { vm.exec(me, floor)? }
+        true
+    } catch { Throw { .. } => false }
+    if !ok { vm.handle() }
+    vm.depth = level
+    vm.x.nested -= 1
+    vm.x.frames.truncate(depth)
+    vm.nat = nat
+    vm.pend = pend
+    if !ok { fail Throw {} }
+    let nr = if want < 0 { vm.x.top - func } else { want.to_u64() }
+    if nat != 0 { vm.x.top = func }
+    nr
+}
+
+/// Calls `f` from a native; the first result, or nil.
+pub fn Vm.call1(mut vm: Vm, f: Value, a: Value, b: Value) -> Value needs { Sys } fails { Throw } {
+    let p = vm.scratch()
+    vm.ensure(p)?
+    vm.put(p, f)
+    vm.put(p + 1, a)
+    vm.put(p + 2, b)
+    let _ = vm.call_at(p, 2, 1)?
+    vm.at(p)
+}
+
+/// Runs frames until the `C_FRESH` one finishes. It is the first above `floor` on thread `owner`.
+fn Vm.exec(mut vm: Vm, owner: u32, floor: u64) needs { Sys } fails { Throw } {
+    loop {
+        let ok = try { vm.run()?; true } catch { Throw { .. } => false }
+        if ok { vm.exit = false; return }
+        vm.recover(owner, floor)?
+        if vm.exit { vm.exit = false; return }
+    }
+}
+
+/// Finds who catches the error: a `pcall`, the coroutine's resumer, or the nested call's caller.
+fn Vm.recover(mut vm: Vm, owner: u32, floor: u64) needs { Sys } fails { Throw } {
+    loop {
+        let running = vm.nat != 0
+        let nat = vm.frame(vm.cur, vm.x.frames.len() - (if running { 0 } else { 1 }))
+        vm.handle()
+        vm.nat = 0
+        let i = vm.x.frames.len()
+        let body = false
+        let found = false
+        let low = if vm.cur == owner { floor } else { 0 }
+        while i > low && !found && !body {
+            i -= 1
+            let f = vm.x.frames[i]
+            if (f.kind == K_PCALL || f.kind == K_XPCALL) && !vm.kill { found = true }
+            else if f.cont == C_BODY { body = true }
+        }
+        // The body itself may be a native, which has no frame.
+        if !found && vm.cur != owner { body = true }
+        if !found && !body { fail Throw {} }
+        let again = try {
+            if found {
+                vm.x.frames.truncate(i + 1)
+                vm.unwind()?
+            } else {
+                // A dead coroutine's traceback starts at the native that failed.
+                if running && !vm.kill { vm.x.frames.push(nat) }
+                vm.body_failed()?
+            }
+            false
+        } catch { Throw { .. } => true }
+        if !again { return }
+    }
+}
+
+/// With a `pcall` frame on top: closes the pending variables above it, one call at a time, then
+/// returns `false` and the error.
+fn Vm.unwind(mut vm: Vm) needs { Sys } fails { Throw } {
+    let p = vm.x.frames[vm.x.frames.len() - 1]
+    let level = p.func.to_u64() + 1
+    if vm.next_tbc(level) is .Some(slot) {
+        vm.close_ups(slot)
+        let v = vm.at(slot)
+        let f = slot + 2
+        vm.ensure(f)?
+        vm.put(slot + 1, vm.err)
+        vm.put(f, vm.metamethod(v, M_CLOSE))
+        vm.put(f + 1, v)
+        vm.put(f + 2, vm.err)
+        return vm.precall(f, 2, 0, C_UNWIND, 0, 0)?
+    }
+    vm.close_ups(level)
+    vm.x.frames.truncate(vm.x.frames.len() - 1)
+    vm.overflow = false
+    vm.put(p.func.to_u64(), Value.bool(false))
+    vm.put(p.func.to_u64() + 1, vm.err)
+    vm.err = VNIL
+    vm.finish(p, 2)?
+}
+
+/// Takes the highest pending to-be-closed slot at or above `level`.
+pub fn Vm.next_tbc(mut vm: Vm, level: u64) -> Option<u64> {
+    let n = vm.x.tbc.len()
+    if n == 0 || vm.x.tbc[n - 1].to_u64() < level { return .None }
+    let slot = vm.x.tbc[n - 1].to_u64()
+    vm.x.tbc.truncate(n - 1)
+    .Some(slot)
+}
+
+/// Delivers the `nr` results from slot `fr.func` on, for a frame that is gone from the stack.
+pub fn Vm.finish(mut vm: Vm, fr: Frame, nr: u64) needs { Sys } fails { Throw } {
+    if fr.kind > K_NAT && vm.x.hmask & 2 != 0 {
+        vm.hook_native(b"return", fr, nr)?
+    }
+    let func = fr.func.to_u64()
+    match fr.cont {
+        C_CALL => {
+            vm.adjust(func, nr, fr.want)
+            // A loop that only calls through `pcall` or metamethods has no other safepoint.
+            let i = vm.x.frames.len()
+            if (vm.t.fresh > vm.t.limit || vm.s.fresh > vm.s.limit) && i > 0 && vm.x.frames[i - 1].kind == K_LUA {
+                vm.collect_at(if fr.want < 0 { vm.x.top } else { func + fr.want.to_u64() })
+            }
+        }
+        C_FRESH => {
+            vm.adjust(func, nr, fr.want)
+            vm.exit = true
+        }
+        C_STORE => vm.put(fr.cdst.to_u64(), if nr > 0 { vm.at(func) } else { VNIL }),
+        C_TEST => {
+            let cond = nr > 0 && !vm.at(func).falsy()
+            let i = vm.x.frames.len() - 1
+            let pc = vm.x.frames[i].pc.to_u64()
+            let next = if cond == (fr.cdst != 0) { pc.to_i64() + 1 + i_sbx(vm.code[pc]) } else { pc.to_i64() + 1 }
+            vm.x.frames[i].pc = next.to_u32()
+        }
+        C_DROP => (),
+        C_CONCAT => {
+            let left = fr.saved.to_u64()
+            vm.put(fr.cdst.to_u64() + left - 1, if nr > 0 { vm.at(func) } else { VNIL })
+            if left > 1 { vm.concat(fr.cdst.to_u64(), left)? }
+        }
+        C_PCALL => {
+            let p = vm.pop_frame()
+            let to = p.func.to_u64()
+            vm.put(to, Value.bool(true))
+            if func != to + 1 { for i in 0..nr { vm.put(to + 1 + i, vm.at(func + i)) } }
+            vm.finish(p, nr + 1)?
+        }
+        C_UNWIND => {
+            vm.err = vm.at(func - 1)
+            vm.unwind()?
+        }
+        C_BODY => vm.body_done(func, nr)?,
+        C_PASS | C_PAIRS => {
+            let p = vm.pop_frame()
+            let to = p.func.to_u64()
+            let n = if fr.cont == C_PAIRS { 4 } else { nr }
+            for i in 0..n { vm.put(to + i, if i < nr { vm.at(func + i) } else { VNIL }) }
+            vm.finish(p, n)?
+        }
+        _ => (),
+    }
+}
+
+fn Vm.pop_frame(mut vm: Vm) -> Frame {
+    let n = vm.x.frames.len() - 1
+    let f = vm.x.frames[n]
+    vm.x.frames.truncate(n)
+    f
+}
+
+@inline
+pub fn Vm.adjust(mut vm: Vm, func: u64, nr: u64, want: i32) {
+    if want < 0 { vm.x.top = func + nr } else { for i in nr..want.to_u64() { vm.put(func + i, VNIL) } }
+}
+
+/// Pushes a frame of `kind` for the running native, which `pend` describes.
+pub fn Vm.stand_in(mut vm: Vm, kind: u8) {
+    let f = vm.pend
+    f.kind = kind
+    vm.x.frames.push(f)
+    vm.nat = 0
+}
+
+// Upvalues.
+
+/// The open upvalue for stack slot `idx` of the current thread, made if there is none.
+pub fn Vm.find_upval(mut vm: Vm, idx: u32) -> u32 {
+    let i = vm.x.open.len()
+    while i > 0 {
+        let u = vm.x.open[i - 1]
+        let at = vm.ups[u].idx
+        if at == idx { return u }
+        if at < idx { break }
+        i -= 1
+    }
+    let u = vm.new_upval(Upval { v: VNIL, idx, thr: vm.cur, mark: 0, live: true })
+    if i == vm.x.open.len() { vm.x.open.push(u) } else { vm.x.open.insert_copy(i, u) ?? () }
+    u
+}
+
+pub fn Vm.new_upval(mut vm: Vm, u: Upval) -> u32 {
+    vm.t.fresh += 40
+    let n = vm.free_ups.len()
+    if n > 0 {
+        let id = vm.free_ups[n - 1]
+        vm.free_ups.truncate(n - 1)
+        vm.ups[id] = u
+        id
+    } else {
+        vm.ups.push(u)
+        (vm.ups.len() - 1).to_u32()
+    }
+}
+
+/// A closed upvalue that holds `v`.
+pub fn Vm.cell(mut vm: Vm, v: Value) -> u32 { vm.new_upval(Upval { v, idx: 0, thr: NONE, mark: 0, live: true }) }
+
+@inline
+pub fn Vm.close_ups(mut vm: Vm, level: u64) {
+    let n = vm.x.open.len()
+    while n > 0 {
+        let u = vm.x.open[n - 1]
+        let idx = vm.ups[u].idx.to_u64()
+        if idx < level { return }
+        vm.ups[u].v = vm.x.stk[idx]
+        vm.ups[u].thr = NONE
+        n -= 1
+        vm.x.open.truncate(n)
+    }
+}
+
+@inline(always)
+pub fn Vm.get_up(vm: Vm, u: u32) -> Value {
+    let e = vm.ups[u]
+    if e.thr == NONE { e.v } else if e.thr == vm.cur { vm.x.stk[e.idx] } else { vm.thrs[e.thr].x.stk[e.idx] }
+}
+
+@inline(always)
+pub fn Vm.set_up(mut vm: Vm, u: u32, v: Value) {
+    let thr = vm.ups[u].thr
+    let idx = vm.ups[u].idx
+    if thr == NONE { vm.ups[u].v.tag = v.tag; vm.ups[u].v.bits = v.bits }
+    else if thr == vm.cur { vm.x.stk[idx] = v }
+    else { vm.thrs[thr].x.stk[idx] = v }
+}
+
+pub fn Vm.new_closure(mut vm: Vm, proto: u32) -> u32 {
+    vm.t.fresh += 64
+    let n = vm.free_clos.len()
+    if n > 0 {
+        let id = vm.free_clos[n - 1]
+        vm.free_clos.truncate(n - 1)
+        vm.clos[id].proto = proto
+        vm.clos[id].mark = 0
+        vm.clos[id].live = true
+        id
+    } else {
+        vm.clos.push(Closure { proto, up: [], mark: 0, live: true })
+        (vm.clos.len() - 1).to_u32()
+    }
+}
+
+/// A native with its own values, which it reads through `own`.
+pub fn Vm.native_closure(mut vm: Vm, id: u32, vals: [Value]) -> Value {
+    let c = vm.new_closure(NATIVE | id)
+    for i in 0..vals.len() {
+        let u = vm.cell(vals[i])
+        vm.clos[c].up.push(u)
+    }
+    Value.obj(FN, c)
+}
+
+/// Upvalue `i` of the running native closure.
+pub fn Vm.own(vm: Vm, i: u64) -> Value { vm.get_up(vm.clos[vm.x.stk[vm.nat].bits].up[i]) }
+pub fn Vm.set_own(mut vm: Vm, i: u64, v: Value) {
+    let u = vm.clos[vm.x.stk[vm.nat].bits].up[i]
+    vm.set_up(u, v)
+}
+
+// Coroutines.
+
+pub fn Vm.new_thread(mut vm: Vm, f: Value) -> u32 {
+    let x = Exec.new(SLACK + 64)
+    // Slot 0 stays unused, as `nat` 0 means no native.
+    x.stk[1] = f
+    x.top = 2
+    x.hook = vm.x.hook
+    x.hmask = vm.x.hmask
+    x.hcount = vm.x.hcount
+    x.hleft = vm.x.hcount
+    vm.t.fresh += 1000 + (SLACK + 64) * VAL_COST
+    let th = Thread { x: move x, status: T_NEW, from: 0, err: VNIL, mark: 0, live: true }
+    let n = vm.free_thrs.len()
+    if n > 0 {
+        let id = vm.free_thrs[n - 1]
+        vm.free_thrs.truncate(n - 1)
+        vm.thrs[id] = move th
+        id
+    } else {
+        vm.thrs.push(move th)
+        (vm.thrs.len() - 1).to_u32()
+    }
+}
+
+/// Makes thread `to` the current one. The one that was keeps its state in its own slot.
+fn Vm.switch_to(mut vm: Vm, to: u32) {
+    std.mem.swap(mut vm.x, mut vm.thrs[vm.cur].x)
+    std.mem.swap(mut vm.x, mut vm.thrs[to].x)
+    vm.cur = to
+}
+
+/// Starts or continues thread `co` with the `n` values from slot `from` on. `kind` says who asks:
+/// `K_RESUME` or `K_WRAP`. A refusal is a message, for the caller to deliver.
+pub fn Vm.resume(mut vm: Vm, co: u32, from: u64, n: u64, kind: u8) -> Option<str> needs { Sys } fails { Throw } {
+    let st = vm.thrs[co].status
+    if st == T_DEAD || st == T_FAILED { return .Some("cannot resume dead coroutine") }
+    if st != T_NEW && st != T_YIELDED { return .Some("cannot resume non-suspended coroutine") }
+    if vm.depth >= MAX_DEPTH_CALLS - 5 { return .Some("C stack overflow") }
+    // The arguments cross into the other stack.
+    let at = vm.thrs[co].x.top
+    let size = vm.thrs[co].x.stk.len()
+    while size < at + n + SLACK { vm.thrs[co].x.stk.push(VNIL); size += 1 }
+    for i in 0..n { vm.thrs[co].x.stk[at + i] = vm.x.stk[from + i] }
+    vm.thrs[co].x.top = at + n
+    vm.stand_in(kind)
+    vm.thrs[vm.cur].status = T_NORMAL
+    vm.thrs[co].status = T_RUNNING
+    vm.thrs[co].from = vm.cur
+    vm.switch_to(co)
+    vm.depth += 1
+    if st == T_NEW {
+        vm.precall(1, n, -1, C_BODY, 0, 0)?
+    } else {
+        // `yield` returns what it was resumed with.
+        let y = vm.pop_frame()
+        if y.kind == K_YIELD {
+            let to = y.func.to_u64()
+            for i in 0..n { vm.put(to + i, vm.at(at + i)) }
+            vm.finish(y, n)?
+        }
+    }
+    .None
+}
+
+/// Back in the thread that resumed the current one, whose new status is `status`: its `resume` call returns
+/// the `n` values from slot `from` of the thread just left.
+fn Vm.back(mut vm: Vm, status: u8, from: u64, n: u64) needs { Sys } fails { Throw } {
+    let co = vm.cur
+    vm.thrs[co].status = status
+    vm.switch_to(vm.thrs[co].from)
+    vm.thrs[vm.cur].status = T_RUNNING
+    vm.depth -= 1
+    let r = vm.pop_frame()
+    let to = r.func.to_u64()
+    if r.kind == K_RESUME { vm.put(to, Value.bool(true)); to += 1 }
+    vm.nat = 0
+    vm.ensure(to + n)?
+    for i in 0..n { vm.put(to + i, vm.thrs[co].x.stk[from + i]) }
+    vm.finish(r, n + (to - r.func.to_u64()))?
+}
+
+/// `coroutine.yield`, with the `n` values from slot `from` on.
+pub fn Vm.yield_vals(mut vm: Vm, from: u64, n: u64) needs { Sys } fails { Throw } {
+    if vm.x.nested > 0 {
+        fail vm.rt_error(if vm.cur == 0 { "attempt to yield from outside a coroutine" } else { "attempt to yield across a C-call boundary" })
+    }
+    vm.stand_in(K_YIELD)
+    // Everything below `from` is live; the resume values will land there.
+    vm.x.top = from
+    vm.back(T_YIELDED, from, n)?
+}
+
+fn Vm.body_done(mut vm: Vm, func: u64, n: u64) needs { Sys } fails { Throw } {
+    vm.x.top = 1
+    vm.back(T_DEAD, func, n)?
+}
+
+/// The error in `err` left the current coroutine's body.
+fn Vm.body_failed(mut vm: Vm) needs { Sys } fails { Throw } {
+    let killed = vm.kill
+    vm.kill = false
+    let e = vm.err
+    if killed && e.is_nil() {
+        vm.x.frames.clear()
+        vm.x.top = 1
+        return vm.back(T_DEAD, 1, 0)?
+    }
+    let co = vm.cur
+    vm.thrs[co].status = T_FAILED
+    vm.thrs[co].err = e
+    vm.x.top = vm.scratch()
+    vm.x.nested = 0
+    vm.overflow = false
+    vm.switch_to(vm.thrs[co].from)
+    vm.thrs[vm.cur].status = T_RUNNING
+    vm.depth -= 1
+    let r = vm.pop_frame()
+    let to = r.func.to_u64()
+    if r.kind == K_RESUME {
+        vm.put(to, Value.bool(false))
+        vm.put(to + 1, e)
+        return vm.finish(r, 2)?
+    }
+    // A wrapped coroutine passes its error on, with the position of the call.
+    r.kind = K_NAT
+    vm.x.frames.push(r)
+    vm.nat = 0
+    if !killed { e = vm.close_thread(co) }
+    vm.x.frames.truncate(vm.x.frames.len() - 1)
+    if e.tag == STR {
+        vm.nat = to
+        let text = std.bytes.Bytes.new()
+        text.push_bytes(vm.bytes(e))
+        fail vm.error_at(1, text)
+    }
+    fail vm.throw(e)
+}
+
+/// Closes a coroutine that is not running; returns its error, or nil.
+pub fn Vm.close_thread(mut vm: Vm, co: u32) -> Value needs { Sys } {
+    let e = if vm.thrs[co].status == T_FAILED { vm.thrs[co].err } else { VNIL }
+    let had = vm.thrs[co].status == T_FAILED
+    let me = vm.cur
+    let nat = vm.nat
+    let pend = vm.pend
+    vm.nat = 0
+    vm.thrs[me].status = T_NORMAL
+    vm.thrs[co].from = me
+    vm.switch_to(co)
+    vm.thrs[co].status = T_RUNNING
+    vm.x.frames.clear()
+    vm.err = e
+    vm.x.nested += 1
+    let bad = vm.close_all(1, had)
+    vm.x.nested -= 1
+    e = vm.err
+    vm.x.top = 1
+    vm.thrs[co].status = T_DEAD
+    vm.switch_to(me)
+    vm.thrs[me].status = T_RUNNING
+    vm.nat = nat
+    vm.pend = pend
+    if bad { e } else { VNIL }
+}
+
+/// Closes everything from `level` up with nested calls. With `had`, `err` holds an error already;
+/// returns whether it holds one at the end.
+pub fn Vm.close_all(mut vm: Vm, level: u64, had: bool) -> bool needs { Sys } {
+    let bad = had
+    while vm.next_tbc(level) is .Some(slot) {
+        vm.close_ups(slot)
+        let v = vm.at(slot)
+        vm.put(slot + 1, vm.err)
+        vm.put(slot + 2, vm.metamethod(v, M_CLOSE))
+        vm.put(slot + 3, v)
+        vm.put(slot + 4, vm.err)
+        let ok = try { let _ = vm.call_at(slot + 2, if bad { 2 } else { 1 }, 0)?; true } catch { Throw { .. } => false }
+        if ok { vm.err = vm.at(slot + 1) } else { bad = true }
+    }
+    vm.close_ups(level)
+    bad
+}
+
+// Loading.
+
+/// Moves a compiled chunk into the state and returns its main function, with `env` as its first
+/// upvalue. The last prototype is the main one.
+pub fn Vm.install(mut vm: Vm, move list: Vec<Proto>) -> Value {
+    let ids: Vec<u32> = []
+    for i in 0..list.len() {
+        let n = vm.free_protos.len()
+        if n > 0 {
+            ids.push(vm.free_protos[n - 1])
+            vm.free_protos.truncate(n - 1)
+        } else {
+            ids.push(vm.protos.len().to_u32())
+            vm.protos.push(Proto.new(0, 0))
+            vm.hot.push(Hot { code: 0, ncode: 0, k: 0, nk: 0, params: 0, stack: 0, flags: 0 })
+        }
+    }
+    let main: u32 = 0
+    let nups: u64 = 0
+    for i in 0..list.len() {
+        let p = std.mem.replace(mut list[i], Proto.new(0, 0))
+        let id = ids[i]
+        for j in 0..p.kids.len() { p.kids[j] = ids[p.kids[j]] }
+        let nc = p.code.len().to_u32()
+        let nk = p.k.len().to_u32()
+        let code = take_range(mut vm.free_code, nc, vm.code.len().to_u32())
+        for j in 0..p.code.len() {
+            let at = code.to_u64() + j
+            if at < vm.code.len() { vm.code[at] = p.code[j] } else { vm.code.push(p.code[j]) }
+        }
+        let k = take_range(mut vm.free_k, nk, vm.k.len().to_u32())
+        for j in 0..p.k.len() {
+            let at = k.to_u64() + j
+            if at < vm.k.len() { vm.k[at] = p.k[j] } else { vm.k.push(p.k[j]) }
+        }
+        vm.t.fresh += (nc * 12 + nk * 16 + 200).to_u64()
+        vm.hot[id] = Hot { code, ncode: nc, k, nk, params: p.params, stack: p.stack, flags: p.flags }
+        nups = p.ups.len()
+        p.code = []
+        p.k = []
+        vm.protos[id] = move p
+        main = id
+    }
+    let c = vm.new_closure(main)
+    for i in 0..nups {
+        let u = vm.cell(if i == 0 { Value.obj(TAB, vm.globals) } else { VNIL })
+        vm.clos[c].up.push(u)
+    }
+    Value.obj(FN, c)
+}
+
+/// First fit from the freed ranges, else at the end.
+/// shortcut: neighbouring free ranges never merge, add merging if a program loads code of ever-growing size.
+priv fn take_range(mut list: Vec<(u32, u32)>, n: u32, end: u32) -> u32 {
+    if n == 0 { return 0 }
+    for i in 0..list.len() {
+        let (at, len) = list[i]
+        if len >= n {
+            if len == n { let _ = list.swap_remove(i) ?? (0, 0) } else { list[i] = (at + n, len - n) }
+            return at
+        }
+    }
+    end
+}
+
+/// Compiles source text, or loads a binary chunk. On a refusal the message is in `vm.err`.
+/// `mode` holds `t`, `b` or both.
+pub fn Vm.load(mut vm: Vm, src: [u8], name: [u8], text: bool, binary: bool) -> Value fails { Throw } {
+    let is_bin = src.len() > 0 && src[0] == 27
+    if (is_bin && !binary) || (!is_bin && !text) {
+        let what = if is_bin { "binary" } else { "text" }
+        let mode = if text { "t" } else if binary { "b" } else { "" }
+        fail vm.throw_str("attempt to load a $what chunk (mode is '$mode')")
+    }
+    let source = vm.s.intern(name)
+    let list: Vec<Proto> = []
+    if is_bin {
+        list = undump(mut vm.s, src, source) catch { std.Malformed => {
+            vm.buf.clear()
+            push_chunk_id(mut vm.buf, vm.s.view(source.to_u64()))
+            vm.buf.push_str(": bad binary format (truncated or corrupted chunk)")
+            let v = Value.string(vm.s.intern(vm.buf))
+            fail vm.throw(v)
+        } }
+    } else {
+        let msg = std.bytes.Bytes.new()
+        list = compile(mut vm.s, src, source, vm.depth, mut msg) catch { Refused { .. } => {
+            let v = vm.str(msg)
+            fail vm.throw(v)
+        } }
+    }
+    vm.install(move list)
+}

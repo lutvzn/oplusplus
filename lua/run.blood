@@ -1,0 +1,886 @@
+/// The interpreter loop. Every fast path works on `r`, the current frame's 256 registers, which
+/// one bounds check covers; everything else saves `pc`, calls a slow function in `meta.blood` and
+/// reloads the frame.
+namespace opp
+
+/// Copies a value field by field: a 16-byte load right after two 8-byte stores would stall.
+@inline(always)
+priv fn cp(mut r: [Value], a: u64, b: u64) {
+    let tag = r[b].tag
+    let bits = r[b].bits
+    r[a].tag = tag
+    r[a].bits = bits
+}
+@inline(always) priv fn put(mut r: [Value], a: u64, tag: u32, bits: u64) { r[a].tag = tag; r[a].bits = bits }
+@inline(always) priv fn num_f(tag: u32, bits: u64) -> f64 { if tag == FLT { std.f64.from_bits(bits) } else { bits.to_i64().to_f64() } }
+
+/// The new `pc` after a test: a true one takes the jump that follows it, a false one skips it.
+@inline(always) @overflow(wrap)
+priv fn after(jump: u64, pc: u64, taken: bool) -> u64 { if taken { pc + 1 + i_sbx(jump).to_u64() } else { pc + 1 } }
+
+/// The instruction at `pc`: while a hook is set `code` is empty.
+@inline(always)
+priv fn code_at(code: [u64], pc: u64, all: Vec<u64>) -> u64 { if pc < code.len() { code[pc] } else { all[pc] } }
+
+/// `r[a] = r[b] op y` for numbers, where `op` is a constant ADD, SUB or MUL. False for anything else.
+@inline(always) @overflow(wrap)
+priv fn num_op(mut r: [Value], a: u64, b: u64, yt: u32, yb: u64, op: u8) -> bool {
+    let tag = r[b].tag
+    let bits = r[b].bits
+    if tag == INT && yt == INT {
+        put(mut r, a, INT, if op == ADD { bits + yb } else if op == SUB { bits - yb } else { bits * yb })
+        return true
+    }
+    let x: f64 = 0.0
+    let z: f64 = 0.0
+    if tag == FLT && yt == FLT {
+        x = std.f64.from_bits(bits)
+        z = std.f64.from_bits(yb)
+    } else if tag - INT <= 1 && yt - INT <= 1 {
+        x = num_f(tag, bits)
+        z = num_f(yt, yb)
+    } else {
+        return false
+    }
+    put(mut r, a, FLT, (if op == ADD { x + z } else if op == SUB { x - z } else { x * z }).to_bits())
+    true
+}
+
+/// `r[a] = r[b] op y` for integers, where `op` is a constant BAND, BOR or BXOR and `y` an integer.
+@inline(always)
+priv fn bit_op(mut r: [Value], a: u64, b: u64, yt: u32, yb: u64, op: u8) -> bool {
+    if r[b].tag != INT { return false }
+    let x = r[b].bits
+    put(mut r, a, INT, if op == BAND { x & yb } else if op == BOR { x | yb } else { x ^ yb })
+    true
+}
+
+/// Compares number `x` with the immediate `n`, where `op` is a constant opcode.
+@inline(always)
+priv fn num_cmp(x: Value, n: i64, op: u8) -> bool {
+    if x.tag == INT {
+        let i = x.bits.to_i64()
+        if op == OP_LTI { i < n } else if op == OP_LEI { i <= n } else if op == OP_GTI { i > n } else { i >= n }
+    } else {
+        let f = std.f64.from_bits(x.bits)
+        let y = n.to_f64()
+        if op == OP_LTI { f < y } else if op == OP_LEI { f <= y } else if op == OP_GTI { f > y } else { f >= y }
+    }
+}
+
+@overflow(wrap) @inline(never)
+pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
+    let fi: u64 = 0
+    let base: u64 = 0
+    let pc: u64 = 0
+    let cl: u64 = 0
+    let kb: u64 = 0
+    let hk = false
+    // Set when the locals above are already right for the next instruction.
+    let keep = false
+    loop {
+        if keep { keep = false } else {
+            if vm.exit { return }
+            fi = vm.x.frames.len() - 1
+            base = vm.x.frames[fi].base.to_u64()
+            pc = vm.x.frames[fi].pc.to_u64()
+            cl = vm.x.frames[fi].cl.to_u64()
+            kb = vm.x.frames[fi].kb.to_u64()
+            hk = vm.x.hmask != 0
+        }
+        let one: u64 = 0
+        if hk {
+            vm.x.frames[fi].pc = pc.to_u32()
+            vm.trace(fi)?
+            one = vm.code[pc]
+        }
+        // These views live until an instruction needs `vm` itself, which then has to `break`.
+        let r = vm.x.stk.items.slice_mut(base, base + 256)
+        // With a hook set the code view is empty, so that each instruction comes back here.
+        let code = vm.code.items.slice(0, if hk { 0 } else { vm.code.len() })
+        let ks = vm.k.items.slice(0, vm.k.len())
+        loop {
+            let i: u64 = 0
+            if pc < code.len() { i = code[pc] } else if one != 0 { i = one; one = 0 } else { keep = true; break }
+            pc += 1
+            let a: u64 = i_a(i).to_u64()
+            match i_op(i) {
+                OP_MOVE => cp(mut r, a, i_rb(i).to_u64()),
+                OP_LOADI => put(mut r, a, INT, i_sbx(i).to_u64()),
+                OP_LOADF => put(mut r, a, FLT, i_sbx(i).to_f64().to_bits()),
+                OP_LOADK => { let v = ks[kb + i_bx(i)]; put(mut r, a, v.tag, v.bits) }
+                OP_LOADFALSE => { r[a].tag = FALSE; r[a].bits = 0 }
+                OP_LFALSESKIP => { r[a].tag = FALSE; r[a].bits = 0; pc += 1 }
+                OP_LOADTRUE => { r[a].tag = TRUE; r[a].bits = 0 }
+                OP_LOADNIL => {
+                    let n = i_rb(i).to_u64()
+                    let at = a
+                    while at <= a + n && at < 256 { put(mut r, at, NIL, 0); at += 1 }
+                }
+                OP_GETUPVAL => {
+                    let u = vm.clos[cl].up[i_b(i)]
+                    if vm.ups[u].thr == NONE { put(mut r, a, vm.ups[u].v.tag, vm.ups[u].v.bits); continue }
+                    if vm.ups[u].thr == vm.cur {
+                        let v = vm.x.stk[vm.ups[u].idx]
+                        r = vm.x.stk.items.slice_mut(base, base + 256)
+                        put(mut r, a, v.tag, v.bits)
+                        continue
+                    }
+                    let v = vm.get_up(u)
+                    vm.x.stk[base + a].tag = v.tag
+                    vm.x.stk[base + a].bits = v.bits
+                    keep = true
+                    break
+                }
+                OP_SETUPVAL => {
+                    let v = r[a]
+                    let u = vm.clos[cl].up[i_b(i)]
+                    if vm.ups[u].thr == NONE { vm.ups[u].v.tag = v.tag; vm.ups[u].v.bits = v.bits; continue }
+                    if vm.ups[u].thr == vm.cur {
+                        let idx = vm.ups[u].idx
+                        vm.x.stk[idx].tag = v.tag
+                        vm.x.stk[idx].bits = v.bits
+                        r = vm.x.stk.items.slice_mut(base, base + 256)
+                        continue
+                    }
+                    vm.set_up(u, v)
+                    keep = true
+                    break
+                }
+                OP_GETTABUP => {
+                    let u = vm.clos[cl].up[i_b(i)]
+                    let key = ks[kb + i_c(i)].bits
+                    if vm.ups[u].thr == NONE && vm.ups[u].v.tag == TAB {
+                        let p = vm.t.v[vm.ups[u].v.bits].probe(key)
+                        if p.tag != NIL { put(mut r, a, p.tag, p.bits); continue }
+                        let v = vm.t.chain(vm.ups[u].v.bits, key)
+                        if v.tag != NONE { put(mut r, a, v.tag, v.bits); continue }
+                    }
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    let t = vm.get_up(u)
+                    vm.index(t, Value.string(key.to_u32()), base + a, -2 - i_b(i).to_i64())?
+                    break
+                }
+                OP_GETTABLE => {
+                    let b = i_rb(i).to_u64()
+                    let c = i_rc(i).to_u64()
+                    let done = false
+                    if r[b].tag == TAB {
+                        let t = vm.t.v[r[b].bits]
+                        if r[c].tag == INT {
+                            let k = r[c].bits - 1
+                            if k < t.arr.len() {
+                                let v = t.arr[k]
+                                if v.tag != NIL || t.meta == 0 { put(mut r, a, v.tag, v.bits); done = true }
+                            } else if t.meta == 0 {
+                                let v = t.get_node(INT, k + 1)
+                                put(mut r, a, v.tag, v.bits)
+                                done = true
+                            }
+                        } else if r[c].tag == STR {
+                            let v = vm.t.chain(r[b].bits, r[c].bits)
+                            if v.tag != NONE { put(mut r, a, v.tag, v.bits); done = true }
+                        }
+                    }
+                    if !done {
+                        vm.x.frames[fi].pc = pc.to_u32()
+                        let rb = r[b]; let rc = r[c]
+                        vm.index(rb, rc, base + a, b.to_i64())?
+                        break
+                    }
+                }
+                OP_GETI => {
+                    let b = i_rb(i).to_u64()
+                    let k = i_c(i)
+                    if r[b].tag == TAB {
+                        let v = vm.t.v[r[b].bits].get_int(k.to_i64())
+                        if v.tag != NIL || vm.t.v[r[b].bits].meta == 0 { put(mut r, a, v.tag, v.bits); continue }
+                    }
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    let rb = r[b]
+                    vm.index(rb, Value.int(k.to_i64()), base + a, b.to_i64())?
+                    break
+                }
+                OP_GETFIELD => {
+                    let b = i_rb(i).to_u64()
+                    let key = ks[kb + i_c(i)].bits
+                    if r[b].tag == TAB {
+                        let p = vm.t.v[r[b].bits].probe(key)
+                        if p.tag != NIL { put(mut r, a, p.tag, p.bits); continue }
+                        let v = vm.t.chain(r[b].bits, key)
+                        if v.tag != NONE { put(mut r, a, v.tag, v.bits); continue }
+                    }
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    let rb = r[b]
+                    vm.index(rb, Value.string(key.to_u32()), base + a, b.to_i64())?
+                    break
+                }
+                OP_SETTABUP => {
+                    let u = vm.clos[cl].up[a]
+                    let key = ks[kb + i_b(i)]
+                    let v = if i_k(i) { ks[kb + i_c(i)] } else { r[i_rc(i).to_u64()] }
+                    if vm.ups[u].thr == NONE && vm.ups[u].v.tag == TAB && vm.t.v[vm.ups[u].v.bits].update(STR, key.bits, v) { continue }
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    let t = vm.get_up(u)
+                    let _ = vm.set_index(t, key, v, -2 - a.to_i64())?
+                    break
+                }
+                OP_SETTABLE => {
+                    let b = i_rb(i).to_u64()
+                    let v = if i_k(i) { ks[kb + i_c(i)] } else { r[i_rc(i).to_u64()] }
+                    if r[a].tag == TAB {
+                        if r[b].tag == INT {
+                            let k = r[b].bits - 1
+                            if vm.t.v[r[a].bits].update_int(k, v) { continue }
+                            if vm.t.v[r[a].bits].meta == 0 { vm.t.fresh += vm.t.v[r[a].bits].set_int(r[b].bits.to_i64(), v); continue }
+                        } else if r[b].tag == STR {
+                            if vm.t.v[r[a].bits].update(STR, r[b].bits, v) { continue }
+                        }
+                    }
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    let ra = r[a]; let rb = r[b]
+                    let _ = vm.set_index(ra, rb, v, a.to_i64())?
+                    break
+                }
+                OP_SETI => {
+                    let k = i_b(i)
+                    let v = if i_k(i) { ks[kb + i_c(i)] } else { r[i_rc(i).to_u64()] }
+                    if r[a].tag == TAB {
+                        if vm.t.v[r[a].bits].update_int(k - 1, v) { continue }
+                    }
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    let ra = r[a]
+                    let _ = vm.set_index(ra, Value.int(k.to_i64()), v, a.to_i64())?
+                    break
+                }
+                OP_SETFIELD => {
+                    let key = ks[kb + i_b(i)]
+                    let v = if i_k(i) { ks[kb + i_c(i)] } else { r[i_rc(i).to_u64()] }
+                    if r[a].tag == TAB {
+                        if vm.t.v[r[a].bits].update(STR, key.bits, v) { continue }
+                        if vm.t.v[r[a].bits].meta == 0 { vm.t.fresh += vm.t.v[r[a].bits].set(key, v); continue }
+                    }
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    let ra = r[a]
+                    let _ = vm.set_index(ra, key, v, a.to_i64())?
+                    break
+                }
+                OP_NEWTABLE => {
+                    if vm.t.fresh > vm.t.limit {
+                        // Then this instruction again; a collection leaves `fresh` under `limit`.
+                        vm.x.frames[fi].pc = (pc - 1).to_u32()
+                        vm.collect_at(base + a)
+                        break
+                    }
+                    let id = vm.t.alloc()
+                    let nh = i_b(i)
+                    let na = i_c(i)
+                    if nh != 0 || na != 0 { vm.t.reserve(id.to_u64(), na, if nh == 0 { 0 } else { 1 << (nh - 1) }) }
+                    put(mut r, a, TAB, id.to_u64())
+                }
+                OP_SELF => {
+                    let b = i_rb(i).to_u64()
+                    let key = ks[kb + i_c(i)].bits
+                    let o = r[b]
+                    put(mut r, (a + 1) & 255, o.tag, o.bits)
+                    if o.tag == TAB || o.tag == STR {
+                        let v = if o.tag == TAB { vm.t.chain(o.bits, key) } else { vm.t.chain_from(vm.basemeta[STR], key) }
+                        if v.tag != NONE { put(mut r, a, v.tag, v.bits); continue }
+                    }
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    vm.index(o, Value.string(key.to_u32()), base + a, b.to_i64())?
+                    break
+                }
+                OP_ADDI => {
+                    let b = i_rb(i).to_u64()
+                    if r[b].tag == INT { put(mut r, a, INT, r[b].bits + i_sc(i).to_u64()) }
+                    else if r[b].tag == FLT { put(mut r, a, FLT, (std.f64.from_bits(r[b].bits) + i_sc(i).to_f64()).to_bits()) }
+                    else {
+                        vm.x.frames[fi].pc = pc.to_u32()
+                        // `x - n` was compiled as `x + -n`.
+                        let n = if i_x(i) == SUB { 0 - i_sc(i) } else { i_sc(i) }
+                        let rb = r[b]
+                        vm.arith_k(i, rb, Value.int(n), base + a, b.to_i64())?
+                        break
+                    }
+                }
+                OP_ADDK => {
+                    let b = i_rb(i).to_u64()
+                    let at = kb + i_c(i)
+                    if num_op(mut r, a, b, ks[at].tag, ks[at].bits, ADD) { continue }
+                    let y = ks[at]
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    let rb = r[b]
+                    vm.arith_k(i, rb, y, base + a, b.to_i64())?
+                    break
+                }
+                OP_SUBK => {
+                    let b = i_rb(i).to_u64()
+                    let at = kb + i_c(i)
+                    if num_op(mut r, a, b, ks[at].tag, ks[at].bits, SUB) { continue }
+                    let y = ks[at]
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    let rb = r[b]
+                    vm.arith_k(i, rb, y, base + a, b.to_i64())?
+                    break
+                }
+                OP_MULK => {
+                    let b = i_rb(i).to_u64()
+                    let at = kb + i_c(i)
+                    if num_op(mut r, a, b, ks[at].tag, ks[at].bits, MUL) { continue }
+                    let y = ks[at]
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    let rb = r[b]
+                    vm.arith_k(i, rb, y, base + a, b.to_i64())?
+                    break
+                }
+                OP_MODK => {
+                    let b = i_rb(i).to_u64()
+                    let y = ks[kb + i_c(i)]
+                    if r[b].tag == INT && y.tag == INT && y.bits.to_i64() > 0 {
+                        let x = r[b].bits.to_i64()
+                        let n = y.bits.to_i64()
+                        // Most operands fit in 32 bits, where division is several times faster.
+                        let m = if (x | n).to_u64() >> 32 == 0 { (x.to_u64().to_u32() % n.to_u64().to_u32()).to_i64() } else {
+                            let m = x % n
+                            if m < 0 { m + n } else { m }
+                        }
+                        put(mut r, a, INT, m.to_u64())
+                    } else {
+                        vm.x.frames[fi].pc = pc.to_u32()
+                        let rb = r[b]
+                        vm.arith_k(i, rb, y, base + a, b.to_i64())?
+                        break
+                    }
+                }
+                OP_DIVK => {
+                    let b = i_rb(i).to_u64()
+                    let y = ks[kb + i_c(i)]
+                    if r[b].tag - INT <= 1 { put(mut r, a, FLT, (num_f(r[b].tag, r[b].bits) / num_f(y.tag, y.bits)).to_bits()) }
+                    else {
+                        vm.x.frames[fi].pc = pc.to_u32()
+                        let rb = r[b]
+                        vm.arith_k(i, rb, y, base + a, b.to_i64())?
+                        break
+                    }
+                }
+                OP_IDIVK => {
+                    let b = i_rb(i).to_u64()
+                    let y = ks[kb + i_c(i)]
+                    if r[b].tag == INT && y.tag == INT && y.bits.to_i64() > 0 { put(mut r, a, INT, int_floor_div(r[b].bits.to_i64(), y.bits.to_i64()).to_u64()) }
+                    else {
+                        vm.x.frames[fi].pc = pc.to_u32()
+                        let rb = r[b]
+                        vm.arith_k(i, rb, y, base + a, b.to_i64())?
+                        break
+                    }
+                }
+                OP_POWK => {
+                    let b = i_rb(i).to_u64()
+                    let y = ks[kb + i_c(i)]
+                    if r[b].tag - INT <= 1 { put(mut r, a, FLT, float_pow(num_f(r[b].tag, r[b].bits), num_f(y.tag, y.bits)).to_bits()) }
+                    else {
+                        vm.x.frames[fi].pc = pc.to_u32()
+                        let rb = r[b]
+                        vm.arith_k(i, rb, y, base + a, b.to_i64())?
+                        break
+                    }
+                }
+                OP_BANDK => {
+                    let b = i_rb(i).to_u64()
+                    let at = kb + i_c(i)
+                    if bit_op(mut r, a, b, ks[at].tag, ks[at].bits, BAND) { continue }
+                    let y = ks[at]
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    let rb = r[b]
+                    vm.arith_k(i, rb, y, base + a, b.to_i64())?
+                    break
+                }
+                OP_BORK => {
+                    let b = i_rb(i).to_u64()
+                    let at = kb + i_c(i)
+                    if bit_op(mut r, a, b, ks[at].tag, ks[at].bits, BOR) { continue }
+                    let y = ks[at]
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    let rb = r[b]
+                    vm.arith_k(i, rb, y, base + a, b.to_i64())?
+                    break
+                }
+                OP_BXORK => {
+                    let b = i_rb(i).to_u64()
+                    let at = kb + i_c(i)
+                    if bit_op(mut r, a, b, ks[at].tag, ks[at].bits, BXOR) { continue }
+                    let y = ks[at]
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    let rb = r[b]
+                    vm.arith_k(i, rb, y, base + a, b.to_i64())?
+                    break
+                }
+                OP_SHLI => {
+                    let b = i_rb(i).to_u64()
+                    if r[b].tag == INT { put(mut r, a, INT, shift_left(i_sc(i), r[b].bits.to_i64()).to_u64()) }
+                    else {
+                        vm.x.frames[fi].pc = pc.to_u32()
+                        let rb = r[b]
+                        vm.arith_k(i, rb, Value.int(i_sc(i)), base + a, b.to_i64())?
+                        break
+                    }
+                }
+                OP_SHRI => {
+                    let b = i_rb(i).to_u64()
+                    if r[b].tag == INT { put(mut r, a, INT, shift_left(r[b].bits.to_i64(), 0 - i_sc(i)).to_u64()) }
+                    else {
+                        vm.x.frames[fi].pc = pc.to_u32()
+                        // `x << n` was compiled as `x >> -n`.
+                        let n = if i_x(i) == SHL { 0 - i_sc(i) } else { i_sc(i) }
+                        let rb = r[b]
+                        vm.arith_k(i, rb, Value.int(n), base + a, b.to_i64())?
+                        break
+                    }
+                }
+                OP_ADD => {
+                    let b = i_rb(i).to_u64()
+                    let c = i_rc(i).to_u64()
+                    if num_op(mut r, a, b, r[c].tag, r[c].bits, ADD) { continue }
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    let rb = r[b]; let rc = r[c]
+                    vm.arith(ADD, rb, rc, base + a, b.to_i64(), c.to_i64())?
+                    break
+                }
+                OP_SUB => {
+                    let b = i_rb(i).to_u64()
+                    let c = i_rc(i).to_u64()
+                    if num_op(mut r, a, b, r[c].tag, r[c].bits, SUB) { continue }
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    let rb = r[b]; let rc = r[c]
+                    vm.arith(SUB, rb, rc, base + a, b.to_i64(), c.to_i64())?
+                    break
+                }
+                OP_MUL => {
+                    let b = i_rb(i).to_u64()
+                    let c = i_rc(i).to_u64()
+                    if num_op(mut r, a, b, r[c].tag, r[c].bits, MUL) { continue }
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    let rb = r[b]; let rc = r[c]
+                    vm.arith(MUL, rb, rc, base + a, b.to_i64(), c.to_i64())?
+                    break
+                }
+                OP_DIV => {
+                    let b = i_rb(i).to_u64()
+                    let c = i_rc(i).to_u64()
+                    if r[b].tag - INT <= 1 && r[c].tag - INT <= 1 { put(mut r, a, FLT, (num_f(r[b].tag, r[b].bits) / num_f(r[c].tag, r[c].bits)).to_bits()) }
+                    else {
+                        vm.x.frames[fi].pc = pc.to_u32()
+                        let rb = r[b]; let rc = r[c]
+                        vm.arith(DIV, rb, rc, base + a, b.to_i64(), c.to_i64())?
+                        break
+                    }
+                }
+                OP_MOD | OP_POW | OP_IDIV | OP_BAND | OP_BOR | OP_BXOR | OP_SHL | OP_SHR => {
+                    let b = i_rb(i).to_u64()
+                    let c = i_rc(i).to_u64()
+                    let op = i_op(i) - OP_ADD
+                    if r[b].tag == INT && r[c].tag == INT && r[c].bits != 0 && op != POW {
+                        let x = r[b].bits.to_i64()
+                        let y = r[c].bits.to_i64()
+                        put(mut r, a, INT, (match op {
+                            MOD => int_floor_mod(x, y),
+                            IDIV => int_floor_div(x, y),
+                            BAND => x & y,
+                            BOR => x | y,
+                            BXOR => x ^ y,
+                            SHL => shift_left(x, y),
+                            _ => if y == std.i64.MIN { 0 } else { shift_left(x, 0 - y) },
+                        }).to_u64())
+                    } else {
+                        vm.x.frames[fi].pc = pc.to_u32()
+                        let rb = r[b]; let rc = r[c]
+                        vm.arith(op, rb, rc, base + a, b.to_i64(), c.to_i64())?
+                        break
+                    }
+                }
+                OP_UNM => {
+                    let b = i_rb(i).to_u64()
+                    if r[b].tag == INT { put(mut r, a, INT, 0 - r[b].bits) }
+                    else if r[b].tag == FLT { put(mut r, a, FLT, r[b].bits ^ (1 << 63)) }
+                    else {
+                        vm.x.frames[fi].pc = pc.to_u32()
+                        let rb = r[b]
+                        vm.arith(UNM, rb, rb, base + a, b.to_i64(), b.to_i64())?
+                        break
+                    }
+                }
+                OP_BNOT => {
+                    let b = i_rb(i).to_u64()
+                    if r[b].tag == INT { put(mut r, a, INT, ~r[b].bits) }
+                    else {
+                        vm.x.frames[fi].pc = pc.to_u32()
+                        let rb = r[b]
+                        vm.arith(BNOT, rb, rb, base + a, b.to_i64(), b.to_i64())?
+                        break
+                    }
+                }
+                OP_NOT => { let t = r[i_rb(i).to_u64()].tag; put(mut r, a, if t <= FALSE { TRUE } else { FALSE }, 0) }
+                OP_LEN => {
+                    let b = i_rb(i).to_u64()
+                    if r[b].tag == TAB && vm.t.v[r[b].bits].meta == 0 { put(mut r, a, INT, vm.t.v[r[b].bits].len()) }
+                    else if r[b].tag == STR { put(mut r, a, INT, vm.s.len(r[b].bits)) }
+                    else {
+                        vm.x.frames[fi].pc = pc.to_u32()
+                        let rb = r[b]
+                        vm.length(rb, base + a, b.to_i64())?
+                        break
+                    }
+                }
+                OP_CONCAT => {
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    vm.concat(base + a, i_b(i))?
+                    if vm.x.frames.len() != fi + 1 { break }
+                    if vm.s.fresh > vm.s.limit { vm.collect_at(base + a + 1) }
+                    break
+                }
+                OP_CLOSE => {
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    vm.x.frames[fi].flags &= ~FL_REDO
+                    if vm.next_tbc(base + a) is .Some(slot) {
+                        vm.call_close(slot)?
+                        break
+                    }
+                    vm.close_ups(base + a)
+                    break
+                }
+                OP_TBC => {
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    vm.mark_tbc(base + a)?
+                    break
+                }
+                OP_JMP => { pc += i_sbx(i).to_u64() }
+                OP_EQ => {
+                    let b = i_rb(i).to_u64()
+                    let x = r[a]
+                    let y = r[b]
+                    if x.tag == y.tag && (x.tag == TAB || x.tag == UDATA) && x.bits != y.bits {
+                        vm.x.frames[fi].pc = pc.to_u32()
+                        vm.equal(x, y, i_k(i))?
+                        break
+                    }
+                    pc = after(code_at(code, pc, vm.code), pc, raw_eq(x, y) == i_k(i))
+                }
+                OP_LT => {
+                    let b = i_rb(i).to_u64()
+                    let res = false
+                    if r[a].tag == INT && r[b].tag == INT { res = r[a].bits.to_i64() < r[b].bits.to_i64() }
+                    else if r[a].tag == FLT && r[b].tag == FLT { res = std.f64.from_bits(r[a].bits) < std.f64.from_bits(r[b].bits) }
+                    else {
+                        vm.x.frames[fi].pc = pc.to_u32()
+                        let ra = r[a]; let rb = r[b]
+                        vm.order(M_LT, ra, rb, i_k(i))?
+                        break
+                    }
+                    pc = after(code_at(code, pc, vm.code), pc, res == i_k(i))
+                }
+                OP_LE => {
+                    let b = i_rb(i).to_u64()
+                    let res = false
+                    if r[a].tag == INT && r[b].tag == INT { res = r[a].bits.to_i64() <= r[b].bits.to_i64() }
+                    else if r[a].tag == FLT && r[b].tag == FLT { res = std.f64.from_bits(r[a].bits) <= std.f64.from_bits(r[b].bits) }
+                    else {
+                        vm.x.frames[fi].pc = pc.to_u32()
+                        let ra = r[a]; let rb = r[b]
+                        vm.order(M_LE, ra, rb, i_k(i))?
+                        break
+                    }
+                    pc = after(code_at(code, pc, vm.code), pc, res == i_k(i))
+                }
+                OP_EQK => pc = after(code_at(code, pc, vm.code), pc, raw_eq(r[a], ks[kb + i_b(i)]) == i_k(i)),
+                OP_EQI => {
+                    let res = if r[a].tag == INT { r[a].bits.to_i64() == i_sb(i) } else if r[a].tag == FLT { std.f64.from_bits(r[a].bits) == i_sb(i).to_f64() } else { false }
+                    pc = after(code_at(code, pc, vm.code), pc, res == i_k(i))
+                }
+                OP_LTI => {
+                    let x = r[a]
+                    if x.tag - INT <= 1 { pc = after(code_at(code, pc, vm.code), pc, num_cmp(x, i_sb(i), OP_LTI) == i_k(i)); continue }
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    let y = if i_c(i) != 0 { Value.float(i_sb(i).to_f64()) } else { Value.int(i_sb(i)) }
+                    vm.order(M_LT, x, y, i_k(i))?
+                    break
+                }
+                OP_LEI => {
+                    let x = r[a]
+                    if x.tag - INT <= 1 { pc = after(code_at(code, pc, vm.code), pc, num_cmp(x, i_sb(i), OP_LEI) == i_k(i)); continue }
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    let y = if i_c(i) != 0 { Value.float(i_sb(i).to_f64()) } else { Value.int(i_sb(i)) }
+                    vm.order(M_LE, x, y, i_k(i))?
+                    break
+                }
+                OP_GTI => {
+                    let x = r[a]
+                    if x.tag - INT <= 1 { pc = after(code_at(code, pc, vm.code), pc, num_cmp(x, i_sb(i), OP_GTI) == i_k(i)); continue }
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    let y = if i_c(i) != 0 { Value.float(i_sb(i).to_f64()) } else { Value.int(i_sb(i)) }
+                    vm.order(M_LT, y, x, i_k(i))?
+                    break
+                }
+                OP_GEI => {
+                    let x = r[a]
+                    if x.tag - INT <= 1 { pc = after(code_at(code, pc, vm.code), pc, num_cmp(x, i_sb(i), OP_GEI) == i_k(i)); continue }
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    let y = if i_c(i) != 0 { Value.float(i_sb(i).to_f64()) } else { Value.int(i_sb(i)) }
+                    vm.order(M_LE, y, x, i_k(i))?
+                    break
+                }
+                OP_TEST => pc = after(code_at(code, pc, vm.code), pc, (r[a].tag > FALSE) == i_k(i)),
+                OP_TESTSET => {
+                    let b = i_b(i) & 255
+                    let taken = (r[b].tag > FALSE) == i_k(i)
+                    if taken { cp(mut r, a, b) }
+                    pc = after(code_at(code, pc, vm.code), pc, taken)
+                }
+                OP_CALL => {
+                    let func = base + a
+                    let b = i_b(i)
+                    let n = if b != 0 { b - 1 } else { vm.x.top - func - 1 }
+                    let want = i_c(i).to_i32() - 1
+                    let f = r[a]
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    if !hk {
+                        if f.tag == FN && vm.clos[f.bits].proto < NATIVE && func + n + 256 + SLACK <= vm.x.stk.len() {
+                            let h = vm.hot[vm.clos[f.bits].proto]
+                            let nb = func + 1
+                            let k = n
+                            while k < h.params.to_u64() { vm.x.stk[nb + k].tag = NIL; vm.x.stk[nb + k].bits = 0; k += 1 }
+                            vm.x.frames.push(Frame { func: func.to_u32(), base: nb.to_u32(), pc: h.code, cl: f.bits.to_u32(), kb: h.k, nvar: n.to_u32(), want, cdst: 0, saved: 0, nret: 0, kind: K_LUA, cont: C_CALL, flags: 0, ext: 0 })
+                            fi += 1
+                            base = nb
+                            pc = h.code.to_u64()
+                            cl = f.bits
+                            kb = h.k.to_u64()
+                            r = vm.x.stk.items.slice_mut(base, base + 256)
+                            continue
+                        }
+                        if f.tag == NAT {
+                            if func + n + SLACK > vm.x.stk.len() { vm.ensure(func + n)? }
+                            vm.nat = func
+                            vm.x.top = func + 1 + n
+                            vm.pend = Frame { func: func.to_u32(), base: func.to_u32() + 1, pc: 0, cl: 0, kb: 0, nvar: 0, want, cdst: 0, saved: 0, nret: 0, kind: K_NAT, cont: C_CALL, flags: 0, ext: 0 }
+                            let nr = vm.native(f.bits.to_u32(), Args { base: func + 1, n })?
+                            if nr == SWITCH { break }
+                            vm.nat = 0
+                            if want < 0 { vm.x.top = func + nr } else {
+                                let k = nr
+                                while k < want.to_u64() { vm.x.stk[func + k].tag = NIL; vm.x.stk[func + k].bits = 0; k += 1 }
+                            }
+                            if vm.s.fresh > vm.s.limit || vm.t.fresh > vm.t.limit { vm.collect_at(if want < 0 { vm.x.top } else { func + want.to_u64() }) }
+                            if vm.x.hmask != 0 { vm.x.frames[fi].pc = pc.to_u32(); if vm.x.hmask & 2 != 0 { let p = vm.pend; vm.hook_native(b"return", p, nr)? }; break }
+                            keep = true
+                            break
+                        }
+                    }
+                    vm.precall(func, n, want, C_CALL, 0, 0)?
+                    if vm.t.fresh > vm.t.limit && vm.x.frames.len() == fi + 1 { vm.collect_at(if want < 0 { vm.x.top } else { func + want.to_u64() }) }
+                    break
+                }
+                OP_TAILCALL => {
+                    let func = base + a
+                    let b = i_b(i)
+                    let n = if b != 0 { b - 1 } else { vm.x.top - func - 1 }
+                    let f = r[a]
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    if f.tag == FN && vm.clos[f.bits].proto < NATIVE && func + n + 256 + SLACK <= vm.x.stk.len() {
+                        if i_k(i) { vm.close_ups(base) }
+                        let h = vm.hot[vm.clos[f.bits].proto]
+                        let to = vm.x.frames[fi].func.to_u64()
+                        let k: u64 = 0
+                        while k <= n { vm.x.stk[to + k] = vm.x.stk[func + k]; k += 1 }
+                        while k <= h.params.to_u64() { vm.x.stk[to + k] = VNIL; k += 1 }
+                        vm.ensure(to + n + 256)?
+                        base = to + 1
+                        pc = h.code.to_u64()
+                        cl = f.bits
+                        kb = h.k.to_u64()
+                        vm.x.frames[fi].base = base.to_u32()
+                        vm.x.frames[fi].pc = h.code
+                        vm.x.frames[fi].cl = cl.to_u32()
+                        vm.x.frames[fi].kb = h.k
+                        vm.x.frames[fi].nvar = n.to_u32()
+                        vm.x.frames[fi].flags = FL_TAIL
+                        vm.x.frames[fi].ext = 0
+                        if hk { vm.hook_enter(true)?; break }
+                        keep = true
+                        break
+                    }
+                    // Anything else is a plain call; the RETURN that follows passes its results on.
+                    vm.precall(func, n, -1, C_CALL, 0, 0)?
+                    break
+                }
+                OP_RETURN => {
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    let from = base + a
+                    let n = if i_b(i) != 0 { i_b(i) - 1 } else { vm.x.top - from }
+                    if i_k(i) {
+                        // A `__close` call runs this instruction again; `nret` holds the count then.
+                        if vm.x.frames[fi].nret != 0 { n = vm.x.frames[fi].nret.to_u64() - 1; vm.x.frames[fi].flags &= ~FL_REDO }
+                        if vm.next_tbc(base) is .Some(slot) {
+                            vm.x.frames[fi].nret = n.to_u32() + 1
+                            vm.x.top = std.num.max(from + n, base + vm.hot[vm.clos[cl].proto].stack.to_u64())
+                            vm.call_close(slot)?
+                            break
+                        }
+                        vm.close_ups(base)
+                    }
+                    if hk { vm.hook_leave(from, n)? }
+                    let fr = vm.x.frames[fi]
+                    let to = fr.func.to_u64()
+                    let k: u64 = 0
+                    while k < n { vm.x.stk[to + k] = vm.x.stk[from + k]; k += 1 }
+                    vm.x.frames.truncate(fi)
+                    vm.finish(fr, n)?
+                    break
+                }
+                OP_RETURN0 | OP_RETURN1 => {
+                    let n: u64 = if i_op(i) == OP_RETURN1 { 1 } else { 0 }
+                    let func = vm.x.frames[fi].func.to_u64()
+                    if vm.x.frames[fi].cont != C_CALL || hk {
+                        vm.x.frames[fi].pc = pc.to_u32()
+                        if hk { vm.hook_leave(base + a, n)? }
+                        let v = vm.at(base + a)
+                        if n == 1 { vm.put(func, v) }
+                        let fr = vm.x.frames[fi]
+                        vm.x.frames.truncate(fi)
+                        vm.finish(fr, n)?
+                        break
+                    }
+                    let tag = r[a].tag
+                    let bits = r[a].bits
+                    let want = vm.x.frames[fi].want
+                    if n == 1 { vm.x.stk[func].tag = tag; vm.x.stk[func].bits = bits }
+                    if want < 0 { vm.x.top = func + n } else {
+                        let k = n
+                        while k < want.to_u64() { vm.x.stk[func + k].tag = NIL; vm.x.stk[func + k].bits = 0; k += 1 }
+                    }
+                    vm.x.frames.truncate(fi)
+                    fi -= 1
+                    base = vm.x.frames[fi].base.to_u64()
+                    pc = vm.x.frames[fi].pc.to_u64()
+                    cl = vm.x.frames[fi].cl.to_u64()
+                    kb = vm.x.frames[fi].kb.to_u64()
+                    r = vm.x.stk.items.slice_mut(base, base + 256)
+                }
+                OP_FORLOOP => {
+                    if r[(a + 1) & 255].tag == INT {
+                        let count = r[a].bits
+                        if count != 0 {
+                            r[a].bits = count - 1
+                            let idx = r[(a + 2) & 255].bits + r[(a + 1) & 255].bits
+                            r[(a + 2) & 255].bits = idx
+                            pc += i_sbx(i).to_u64()
+                        }
+                    } else {
+                        let step = std.f64.from_bits(r[(a + 1) & 255].bits)
+                        let idx = std.f64.from_bits(r[(a + 2) & 255].bits) + step
+                        let lim = std.f64.from_bits(r[a].bits)
+                        if (if step > 0.0 { idx <= lim } else { lim <= idx }) {
+                            r[(a + 2) & 255].bits = idx.to_bits()
+                            pc += i_sbx(i).to_u64()
+                        }
+                    }
+                }
+                OP_FORPREP => {
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    if vm.for_prep(base + a)? { pc += i_sbx(i).to_u64() + 1 }
+                    keep = true
+                    break
+                }
+                OP_TFORPREP => {
+                    // The closing value goes under the control variable.
+                    let v = r[(a + 3) & 255]
+                    cp(mut r, (a + 3) & 255, (a + 2) & 255)
+                    put(mut r, (a + 2) & 255, v.tag, v.bits)
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    pc += i_sbx(i).to_u64()
+                    if v.tag > FALSE {
+                        vm.mark_tbc(base + a + 2)?
+                        keep = true
+                        break
+                    }
+                }
+                OP_TFORCALL => {
+                    let func = base + a + 3
+                    let f = r[a]
+                    if f.tag == NAT && f.bits == N_NEXT.to_u64() && r[(a + 1) & 255].tag == TAB && !hk {
+                        // `next` in place: the loop's most common iterator.
+                        let t = r[(a + 1) & 255].bits
+                        let k = r[(a + 3) & 255]
+                        if vm.t.v[t].pos_after(k) is .Some(at) {
+                            if vm.t.v[t].seek(at) is .Some(pos) {
+                                let key = vm.t.v[t].key_at(pos)
+                                let v = vm.t.v[t].val_at(pos)
+                                put(mut r, (a + 3) & 255, key.tag, key.bits)
+                                put(mut r, (a + 4) & 255, v.tag, v.bits)
+                                let c = i_c(i) + 3
+                                let at2: u64 = 5
+                                while at2 < c { put(mut r, (a + at2) & 255, NIL, 0); at2 += 1 }
+                            } else {
+                                put(mut r, (a + 3) & 255, NIL, 0)
+                            }
+                            continue
+                        }
+                    }
+                    cp(mut r, (a + 5) & 255, (a + 3) & 255)
+                    cp(mut r, (a + 4) & 255, (a + 1) & 255)
+                    cp(mut r, (a + 3) & 255, a)
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    vm.precall(func, 2, i_c(i).to_i32(), C_CALL, 0, 0)?
+                    if vm.s.fresh > vm.s.limit && vm.x.frames.len() == fi + 1 { vm.collect_at(func + i_c(i)) }
+                    break
+                }
+                OP_TFORLOOP => { if r[(a + 3) & 255].tag != NIL { pc += i_sbx(i).to_u64() } }
+                OP_SETLIST => {
+                    let n = i_b(i)
+                    if n == 0 { n = vm.x.top - (base + a) - 1 }
+                    vm.set_list(vm.x.stk[base + a].bits, base + a + 1, n, i_c32(i))
+                    keep = true
+                    break
+                }
+                OP_CLOSURE => {
+                    let p = vm.protos[vm.clos[cl].proto].kids[i_bx(i)]
+                    let c = vm.make_closure(p, cl, base)
+                    vm.x.stk[base + a].tag = FN
+                    vm.x.stk[base + a].bits = c.to_u64()
+                    if vm.t.fresh > vm.t.limit {
+                        vm.x.frames[fi].pc = pc.to_u32()
+                        vm.collect_at(base + a + 1)
+                    }
+                    keep = true
+                    break
+                }
+                OP_VARARG => {
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    vm.varargs(fi, base + a, i_c(i).to_i64() - 1, if i_k(i) { base + i_b(i) } else { 0 })?
+                    keep = true
+                    break
+                }
+                OP_GETVARG => {
+                    let k = r[i_rc(i).to_u64()]
+                    let v = vm.vararg_at(fi, k)
+                    vm.put(base + a, v)
+                    keep = true
+                    break
+                }
+                OP_ERRNNIL => {
+                    if r[a].tag != NIL {
+                        vm.x.frames[fi].pc = pc.to_u32()
+                        fail vm.defined_error(kb, i_bx(i))
+                    }
+                }
+                OP_VARARGPREP => {
+                    // Until this is done `debug` must not look for varargs, which it tells by `pc`.
+                    vm.vararg_prep(fi)?
+                    vm.x.frames[fi].pc = pc.to_u32()
+                    break
+                }
+                _ => return,
+            }
+        }
+    }
+}

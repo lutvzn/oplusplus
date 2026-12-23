@@ -1,0 +1,219 @@
+/// `opp`: the interpreter as a program, with the options of the reference's `lua`.
+namespace opp.cli
+
+priv const VERSION: str = "Lua 5.5.1  O++ 0.1, compatible with Lua.org, PUC-Rio"
+priv const USAGE: str = "Available options are:\n  -e stat   execute string 'stat'\n  -i        enter interactive mode after executing 'script'\n  -l mod    require library 'mod' into global 'mod'\n  -l g=mod  require library 'mod' into global 'g'\n  -v        show version information\n  -E        ignore environment variables\n  -W        turn warnings on\n  --        stop handling options\n  -         stop handling options and execute stdin"
+
+/// What the arguments ask for; `script` is the script's index, or 0.
+priv struct Options { script: u64, bad: bool, i: bool, v: bool, e: bool, no_env: bool, exec: bool }
+
+priv fn read_options(argv: Vec<str>) -> Options {
+    let o = Options { script: 0, bad: false, i: false, v: false, e: false, no_env: false, exec: false }
+    let i: u64 = 1
+    while i < argv.len() {
+        let a = std.bytes.of_str(argv[i])
+        o.script = i
+        if a.len() == 0 || a[0] != '-' || a.len() == 1 { return o }
+        let more = a.len() > 2
+        match a[1] {
+            '-' => {
+                if more { o.bad = true } else { o.script = if i + 1 < argv.len() { i + 1 } else { 0 } }
+                return o
+            }
+            'E' => { o.no_env = true; o.bad = more }
+            'W' => { o.bad = more }
+            'i' => { o.i = true; o.v = true; o.bad = more }
+            'v' => { o.v = true; o.bad = more }
+            'e' | 'l' => {
+                if a[1] == 'e' { o.exec = true }
+                if !more {
+                    i += 1
+                    if i >= argv.len() || std.text.starts_with(argv[i], "-") { o.bad = true }
+                }
+            }
+            _ => { o.bad = true }
+        }
+        if o.bad { return o }
+        i += 1
+    }
+    o.script = 0
+    o
+}
+
+/// Prints the error in `vm.err`; always false.
+priv fn report(mut vm: opp.Vm, prog: str) -> bool needs { opp.Sys } {
+    vm.flush_all()
+    let msg = std.bytes.Bytes.new()
+    if prog.len() > 0 { msg.push_str("$prog: ") }
+    if vm.err.tag == opp.STR { msg.push_bytes(vm.bytes(vm.err)) } else { msg.push_str("(error message not a string)") }
+    msg.push_byte('\n')
+    std.sys.Stdio.write_err_bytes(msg) ?? ()
+    false
+}
+
+priv fn run_text(mut vm: opp.Vm, prog: str, src: [u8], name: str) -> bool needs { opp.Sys } {
+    let ok = try { let _ = vm.eval(src, name)?; true } catch { opp.Throw { .. } => false }
+    if ok { true } else { report(mut vm, prog) }
+}
+
+/// Runs a file, or standard input, with the values of `arg` as arguments.
+priv fn run_file(mut vm: opp.Vm, prog: str, path: str, stdin: bool, args: bool) -> bool needs { opp.Sys } {
+    let ok = try {
+        let src = vm.read_chunk(path, stdin)?
+        let f = vm.load(src, if stdin { "=stdin" } else { "@$path" }, true, true)?
+        let list: Vec<opp.Value> = []
+        if args {
+            let t = vm.get_global("arg")
+            if t.tag != opp.TAB { fail vm.throw_str("'arg' is not a table") }
+            for i in 1..vm.t.v[t.bits].len() + 1 { list.push(vm.t.v[t.bits].get_int(i.to_i64())) }
+        }
+        let _ = vm.call(f, list)?
+        true
+    } catch { opp.Throw { .. } => false }
+    if ok { true } else { report(mut vm, prog) }
+}
+
+priv fn require(mut vm: opp.Vm, prog: str, what: str) -> bool needs { opp.Sys } {
+    let global = what.clone()
+    let module = what.clone()
+    if std.text.contains(what, "=") {
+        let parts = std.text.split(what, "=")
+        global = parts[0].clone()
+        module = parts[1].clone()
+    }
+    let ok = try {
+        let f = vm.get_global("require")
+        let name = vm.str(module)
+        let r = vm.call(f, [name])?
+        vm.set_global(global, r[0])
+        true
+    } catch { opp.Throw { .. } => false }
+    if ok { true } else { report(mut vm, prog) }
+}
+
+/// Reads a line from standard input after a prompt; none at its end.
+priv fn read_prompt(mut vm: opp.Vm, first: bool) -> Option<std.bytes.Bytes> needs { opp.Sys } {
+    let p = vm.get_global(if first { "_PROMPT" } else { "_PROMPT2" })
+    let shown = if p.is_nil() { if first { "> " } else { ">> " } } else {
+        let s = try { vm.show(p)? } catch { opp.Throw { .. } => p }
+        vm.to_text(s)
+    }
+    vm.lib.files[1].wbuf.push_str(shown)
+    let _ = vm.flush_file(1)
+    let err: i32 = 0
+    let l = vm.read_line(0, true, mut err)
+    if l.is_nil() { return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(vm.bytes(l))
+    .Some(move out)
+}
+
+priv fn repl(mut vm: opp.Vm) needs { opp.Sys } {
+    loop {
+        let .Some(first) = read_prompt(mut vm, true) else { break }
+        let src = first
+        // An expression first, then statements, over as many lines as it takes.
+        let as_expr = std.bytes.Bytes.new()
+        as_expr.push_str("return ")
+        as_expr.push_bytes(src)
+        as_expr.push_byte(';')
+        let f = try { vm.load(as_expr, "=stdin", true, false)? } catch { opp.Throw { .. } => opp.VNIL }
+        if f.is_nil() {
+            let line = vm.text(vm.s.intern(src)).trim_start()
+            if std.text.starts_with(line, "local ") || std.text.starts_with(line, "local\t") {
+                std.sys.Stdio.write_err_bytes("warning: locals do not survive across lines in interactive mode\n") ?? ()
+            }
+        }
+        while f.is_nil() {
+            f = try { vm.load(src, "=stdin", true, false)? } catch { opp.Throw { .. } => opp.VNIL }
+            if !f.is_nil() || !std.text.ends_with(vm.to_text(vm.err), "<eof>") { break }
+            let .Some(more) = read_prompt(mut vm, false) else { break }
+            src.push_byte('\n')
+            src.push_bytes(more)
+        }
+        let ok = !f.is_nil() && try {
+            let r = vm.call(f, [])?
+            if r.len() > 0 {
+                let p = vm.get_global("print")
+                let shown = try { let _ = vm.call(p, r)?; true } catch { opp.Throw { .. } => false }
+                if !shown {
+                    let e = vm.to_text(vm.err).split("\nstack traceback:")[0].clone()
+                    vm.err = vm.str("error calling 'print' ($e)")
+                    let _ = report(mut vm, "")
+                }
+            }
+            true
+        } catch { opp.Throw { .. } => false }
+        if !ok { let _ = report(mut vm, "") }
+        let _ = vm.flush_file(1)
+    }
+    vm.lib.files[1].wbuf.push_byte('\n')
+}
+
+priv fn version(mut vm: opp.Vm) { vm.lib.files[1].wbuf.push_str(VERSION); vm.lib.files[1].wbuf.push_byte('\n') }
+
+/// Everything between making the state and closing it.
+priv fn session(mut vm: opp.Vm, argv: Vec<str>, o: Options) -> bool needs { opp.Sys } {
+    let prog = argv[0]
+    if o.v { version(mut vm) }
+    if !o.no_env { vm.use_env() }
+    let arg = vm.new_table()
+    vm.set_global("arg", arg)
+    for i in 0..argv.len() {
+        let s = vm.str(argv[i])
+        vm.t.fresh += vm.t.v[arg.bits].set_int(i.to_i64() - o.script.to_i64(), s)
+    }
+    if !o.no_env {
+        let name = "LUA_INIT_5_5"
+        let init = std.sys.Env.var(name)
+        if init is .None { name = "LUA_INIT"; init = std.sys.Env.var(name) }
+        if init is .Some(s) {
+            let ok = if std.text.starts_with(s, "@") { run_file(mut vm, prog, s.replace("@", ""), false, false) } else { run_text(mut vm, prog, s, "=$name") }
+            if !ok { return false }
+        }
+    }
+    let end = if o.script > 0 { o.script } else { argv.len() }
+    let i: u64 = 1
+    while i < end {
+        let a = std.bytes.of_str(argv[i])
+        if a.len() > 1 && a[1] == 'W' { vm.lib.warn_on = true }
+        if a.len() > 1 && (a[1] == 'e' || a[1] == 'l') {
+            let what = std.bytes.Bytes.new()
+            if a.len() > 2 { what.push_bytes(a[2..a.len()]) } else { i += 1; what.push_str(argv[i]) }
+            let ok = if a[1] == 'e' { run_text(mut vm, prog, what, "=(command line)") } else { require(mut vm, prog, std.text.from_utf8_lossy(what)) }
+            if !ok { return false }
+        }
+        i += 1
+    }
+    if o.script > 0 {
+        let stdin = argv[o.script] == "-" && argv[o.script - 1] != "--"
+        if !run_file(mut vm, prog, argv[o.script], stdin, true) { return false }
+    }
+    if o.i { repl(mut vm); return true }
+    if o.script == 0 && !o.exec && !o.v {
+        if std.sys.Stdio.is_tty(0) { version(mut vm); repl(mut vm) } else { return run_file(mut vm, prog, "stdin", true, false) }
+    }
+    true
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { opp.Host.None } {
+        let name = std.os.argv0_bytes() ?? std.bytes.Bytes.new()
+        let argv: Vec<str> = [(move name).into_str_lossy()]
+        for a in std.os.args() { argv.push(a.clone()) }
+        let o = read_options(argv)
+        let prog = argv[0]
+        if o.bad {
+            let a = argv[o.script]
+            let need = std.text.starts_with(a, "-e") || std.text.starts_with(a, "-l")
+            std.sys.Stdio.eprintln(if need { "$prog: '$a' needs argument" } else { "$prog: unrecognized option '$a'" })
+            std.sys.Stdio.eprintln("usage: $prog [options] [script [args]]\n$USAGE")
+            return 1
+        }
+        let vm = opp.Vm.new()
+        if std.sys.Stdio.is_tty(1) { vm.lib.files[1].how = 2 }
+        let ok = session(mut vm, argv, o)
+        vm.close()
+        if ok { 0 } else { 1 }
+    }
+}

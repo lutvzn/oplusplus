@@ -1,0 +1,105 @@
+/// Lua values: a type tag and 64 payload bits.
+namespace opp
+
+pub const NIL: u32 = 0
+pub const FALSE: u32 = 1
+pub const TRUE: u32 = 2
+pub const INT: u32 = 3
+pub const FLT: u32 = 4
+pub const STR: u32 = 5
+pub const TAB: u32 = 6
+/// A Lua closure, or a native function that carries upvalues.
+pub const FN: u32 = 7
+/// A native function without upvalues; `bits` is its number.
+pub const NAT: u32 = 8
+pub const UDATA: u32 = 9
+pub const THR: u32 = 10
+pub const LIGHT: u32 = 11
+
+/// One Lua value. Object payloads are indices into the state's slabs, so a stale one can name the
+/// wrong object but never reach memory the state does not own.
+@derive(Copy, Eq, Hash)
+pub struct Value { pub bits: u64, pub tag: u32 }
+
+pub const VNIL: Value = Value { bits: 0, tag: NIL }
+
+@inline(always) pub fn Value.nil() -> Value { Value { bits: 0, tag: NIL } }
+@inline(always) pub fn Value.int(i: i64) -> Value { Value { bits: i.to_u64(), tag: INT } }
+@inline(always) pub fn Value.float(x: f64) -> Value { Value { bits: x.to_bits(), tag: FLT } }
+@inline(always) pub fn Value.bool(b: bool) -> Value { Value { bits: 0, tag: if b { TRUE } else { FALSE } } }
+@inline(always) pub fn Value.obj(tag: u32, id: u32) -> Value { Value { bits: id.to_u64(), tag } }
+@inline(always) pub fn Value.string(id: u32) -> Value { Value { bits: id.to_u64(), tag: STR } }
+@inline(always) pub fn Value.is_nil(v: Value) -> bool { v.tag == NIL }
+@inline(always) pub fn Value.falsy(v: Value) -> bool { v.tag <= FALSE }
+@inline(always) pub fn Value.is_num(v: Value) -> bool { v.tag == INT || v.tag == FLT }
+@inline(always) pub fn Value.is_func(v: Value) -> bool { v.tag == FN || v.tag == NAT }
+@inline(always) pub fn Value.as_int(v: Value) -> i64 { v.bits.to_i64() }
+@inline(always) pub fn Value.as_float(v: Value) -> f64 { std.f64.from_bits(v.bits) }
+@inline(always) pub fn Value.id(v: Value) -> u64 { v.bits }
+
+/// Primitive equality: no metamethods.
+@inline(always)
+pub fn raw_eq(a: Value, b: Value) -> bool {
+    if a.tag == b.tag {
+        if a.tag == FLT { a.as_float() == b.as_float() } else { a.bits == b.bits }
+    } else {
+        num_eq(a, b)
+    }
+}
+
+pub fn num_eq(a: Value, b: Value) -> bool {
+    if a.tag == INT && b.tag == FLT { return float_to_int(b.as_float()) is .Some(i) && i == a.as_int() }
+    if a.tag == FLT && b.tag == INT { return float_to_int(a.as_float()) is .Some(i) && i == b.as_int() }
+    false
+}
+
+pub fn type_name(tag: u32) -> str {
+    match tag {
+        0 => "nil",
+        1 | 2 => "boolean",
+        3 | 4 => "number",
+        5 => "string",
+        6 => "table",
+        7 | 8 => "function",
+        9 | 11 => "userdata",
+        10 => "thread",
+        _ => "no value",
+    }
+}
+
+/// The integer equal to `x`, if there is one.
+@inline
+pub fn float_to_int(x: f64) -> Option<i64> {
+    if x >= -9223372036854775808.0 && x < 9223372036854775808.0 {
+        let i = x.to_i64()
+        if i.to_f64() == x { return .Some(i) }
+    }
+    .None
+}
+
+@overflow(wrap)
+pub fn int_floor_div(m: i64, n: i64) -> i64 {
+    if n == -1 { return 0 - m }
+    let q = m / n
+    if (m ^ n) < 0 && q * n != m { q - 1 } else { q }
+}
+
+@overflow(wrap)
+pub fn int_floor_mod(m: i64, n: i64) -> i64 {
+    if n == -1 { return 0 }
+    let r = m % n
+    if r != 0 && (r ^ n) < 0 { r + n } else { r }
+}
+
+/// C `fmod`, which is exact. `%` on floats is what the compiler lowers to it.
+pub fn float_mod(m: f64, n: f64) -> f64 {
+    let r = m % n
+    if (if r > 0.0 { n < 0.0 } else { r < 0.0 && n > 0.0 }) { r + n } else { r }
+}
+
+@overflow(wrap)
+pub fn shift_left(x: i64, n: i64) -> i64 {
+    if n <= -64 || n >= 64 { 0 }
+    else if n >= 0 { (x.to_u64() << n.to_u64()).to_i64() }
+    else { (x.to_u64() >> (0 - n).to_u64()).to_i64() }
+}

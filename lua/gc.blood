@@ -1,0 +1,435 @@
+/// The collector: a full mark and sweep, run only where the loop knows which slots are live.
+/// shortcut: every collection is complete, so pauses grow with the live heap; make marking
+/// incremental if a program needs short ones.
+namespace opp
+
+pub struct Gc {
+    /// The mark of the current cycle; it alternates between 1 and 2.
+    pub mark: u8
+    pub gray: Vec<Value>
+    pub weak: Vec<u32>
+    pub ephemerons: Vec<u32>
+    /// Objects with a finalizer, oldest first, and the ones whose turn it is.
+    pub fin: Vec<Value>
+    pub ready: Vec<Value>
+    pub stopped: bool
+    /// `Vm.close` has begun.
+    pub closing: bool
+    pub busy: bool
+    pub generational: bool
+    /// `collectgarbage("param")` values, which change nothing but read back.
+    pub params: [i64; 6]
+    /// Live bytes after the last cycle.
+    pub live: u64
+    pub pins: Vec<Value>
+}
+
+pub fn Gc.new() -> Gc {
+    Gc { mark: 1, gray: [], weak: [], ephemerons: [], fin: [], ready: [], stopped: false, closing: false, busy: false, generational: false, params: [20, 50, 68, 200, 200, 9600], live: 0, pins: [] }
+}
+
+pub fn Vm.memory(vm: Vm) -> u64 { vm.gc.live + vm.s.fresh + vm.t.fresh }
+
+/// A collection from the loop: slots of the current thread from `top` on are dead.
+@inline(never)
+pub fn Vm.collect_at(mut vm: Vm, top: u64) needs { Sys } {
+    if vm.gc.stopped || vm.gc.busy {
+        vm.s.limit = vm.s.fresh * 2 + 1000000
+        vm.t.limit = vm.t.fresh * 2 + 1000000
+        return
+    }
+    let old = vm.x.top
+    vm.collect(top)
+    vm.x.top = top
+    vm.finalize()
+    vm.x.top = old
+}
+
+@inline(always)
+fn Vm.mark(mut vm: Vm, v: Value) {
+    let m = vm.gc.mark
+    match v.tag {
+        STR => { vm.s.ents[v.bits].mark = m }
+        TAB => { if vm.t.v[v.bits].mark != m { vm.t.v[v.bits].mark = m; vm.gc.gray.push(v) } }
+        FN => { if vm.clos[v.bits].mark != m { vm.clos[v.bits].mark = m; vm.gc.gray.push(v) } }
+        UDATA => { if vm.uds[v.bits].mark != m { vm.uds[v.bits].mark = m; vm.gc.gray.push(v) } }
+        THR => { if vm.thrs[v.bits].mark != m { vm.thrs[v.bits].mark = m; vm.gc.gray.push(v) } }
+        _ => (),
+    }
+}
+
+fn Vm.is_dead(vm: Vm, tag: u32, bits: u64) -> bool {
+    let m = vm.gc.mark
+    match tag {
+        TAB => vm.t.v[bits].mark != m,
+        FN => vm.clos[bits].mark != m,
+        UDATA => vm.uds[bits].mark != m,
+        THR => vm.thrs[bits].mark != m,
+        _ => false,
+    }
+}
+
+fn Vm.mark_proto(mut vm: Vm, p: u32) {
+    let m = vm.gc.mark
+    if vm.protos[p].mark == m { return }
+    vm.protos[p].mark = m
+    if vm.protos[p].source != 0 { vm.s.ents[vm.protos[p].source].mark = m }
+    let h = vm.hot[p]
+    for i in h.k..h.k + h.nk { if vm.k[i].tag == STR { vm.s.ents[vm.k[i].bits].mark = m } }
+    for i in 0..vm.protos[p].ups.len() { vm.s.ents[vm.protos[p].ups[i].name].mark = m }
+    for i in 0..vm.protos[p].locs.len() { vm.s.ents[vm.protos[p].locs[i].name].mark = m }
+    for i in 0..vm.protos[p].kids.len() { let kid = vm.protos[p].kids[i]; vm.mark_proto(kid) }
+}
+
+/// Marks a thread's stack up to what its frames use and clears the rest.
+fn Vm.mark_exec(mut vm: Vm, id: u32, top0: u64) {
+    let here = id == vm.cur
+    let top = top0
+    if !here {
+        top = vm.thrs[id].x.top
+        let n = vm.thrs[id].x.frames.len()
+        if n > 0 {
+            let f = vm.thrs[id].x.frames[n - 1]
+            if f.kind == K_LUA { top = std.num.max(top, f.base.to_u64() + vm.hot[vm.clos[f.cl].proto].stack.to_u64()) }
+        }
+    }
+    let size = if here { vm.x.stk.len() } else { vm.thrs[id].x.stk.len() }
+    if top > size { top = size }
+    for i in 0..top {
+        let v = if here { vm.x.stk[i] } else { vm.thrs[id].x.stk[i] }
+        vm.mark(v)
+    }
+    if here {
+        for i in top..size { vm.x.stk[i] = VNIL }
+        // A deep recursion's stack does not stay forever.
+        if size > SLACK * 8 && top + SLACK * 2 < size / 4 { vm.x.stk.truncate(size / 2) }
+        vm.mark(vm.x.hook)
+    } else {
+        for i in top..size { vm.thrs[id].x.stk[i] = VNIL }
+        vm.mark(vm.thrs[id].x.hook)
+        vm.mark(vm.thrs[id].err)
+        if id != 0 {
+            let from = vm.thrs[id].from
+            if vm.thrs[id].status == T_RUNNING || vm.thrs[id].status == T_NORMAL { vm.mark(Value.obj(THR, from)) }
+        }
+    }
+}
+
+fn Vm.trace_gray(mut vm: Vm) {
+    let m = vm.gc.mark
+    loop {
+        let n = vm.gc.gray.len()
+        if n == 0 { return }
+        let v = vm.gc.gray[n - 1]
+        vm.gc.gray.truncate(n - 1)
+        match v.tag {
+            TAB => vm.mark_table(v.bits),
+            FN => {
+                let p = vm.clos[v.bits].proto
+                if p < NATIVE { vm.mark_proto(p) }
+                for i in 0..vm.clos[v.bits].up.len() {
+                    let u = vm.clos[v.bits].up[i]
+                    if vm.ups[u].mark != m {
+                        vm.ups[u].mark = m
+                        // An open one's value is on its thread's stack.
+                        if vm.ups[u].thr == NONE { vm.mark(vm.ups[u].v) }
+                        else {
+                            let w = vm.get_up(u)
+                            vm.mark(w)
+                        }
+                    }
+                }
+            }
+            UDATA => {
+                if vm.uds[v.bits].meta != 0 { vm.mark(Value.obj(TAB, vm.uds[v.bits].meta)) }
+                for i in 0..vm.uds[v.bits].user.len() { vm.mark(vm.uds[v.bits].user[i]) }
+            }
+            _ => { if v.bits.to_u32() != vm.cur { vm.mark_exec(v.bits.to_u32(), 0) } }
+        }
+    }
+}
+
+fn Vm.mark_table(mut vm: Vm, id: u64) {
+    let meta = vm.t.v[id].meta
+    let weak: u8 = 0
+    if meta != 0 {
+        vm.mark(Value.obj(TAB, meta))
+        let mode = vm.in_meta(meta, M_MODE)
+        if mode.tag == STR {
+            let b = vm.s.view(mode.bits)
+            for i in 0..b.len() { if b[i] == 'k' { weak |= 1 } else if b[i] == 'v' { weak |= 2 } }
+        }
+    }
+    vm.t.v[id].weak = weak
+    if weak == 3 { vm.gc.weak.push(id.to_u32()); return }
+    if weak == 1 {
+        vm.gc.ephemerons.push(id.to_u32())
+        return
+    }
+    if weak == 2 {
+        vm.gc.weak.push(id.to_u32())
+        for i in 0..vm.t.v[id].nodes.len() {
+            let nd = vm.t.v[id].nodes[i]
+            if nd.vt != NIL { vm.mark(Value { bits: nd.kb, tag: nd.kt }) }
+        }
+        return
+    }
+    let na = vm.t.v[id].n.to_u64()
+    for i in 0..na {
+        let v = vm.t.v[id].arr[i]
+        if v.tag >= STR { vm.mark(v) }
+    }
+    for i in 0..vm.t.v[id].nodes.len() {
+        let nd = vm.t.v[id].nodes[i]
+        if nd.vt != NIL {
+            if nd.kt >= STR { vm.mark(Value { bits: nd.kb, tag: nd.kt }) }
+            if nd.vt >= STR { vm.mark(Value { bits: nd.vb, tag: nd.vt }) }
+        } else {
+            vm.bury(id, i)
+        }
+    }
+}
+
+/// The key of an empty node may be gone after this cycle, and a new object could take its id. Only
+/// `next` still finds the node.
+fn Vm.bury(mut vm: Vm, id: u64, i: u64) { if vm.t.v[id].nodes[i].kt >= STR { vm.t.v[id].nodes[i].kt |= DEAD } }
+
+/// Marks the values of weak-key tables whose keys are alive, until nothing changes.
+fn Vm.converge(mut vm: Vm) {
+    let changed = true
+    while changed {
+        changed = false
+        let k: u64 = 0
+        while k < vm.gc.ephemerons.len() {
+            let id = vm.gc.ephemerons[k].to_u64()
+            k += 1
+            for i in 0..vm.t.v[id].arr.len() {
+                let v = vm.t.v[id].arr[i]
+                if vm.is_dead(v.tag, v.bits) { changed = true }
+                vm.mark(v)
+            }
+            for i in 0..vm.t.v[id].nodes.len() {
+                let nd = vm.t.v[id].nodes[i]
+                if nd.vt != NIL && !vm.is_dead(nd.kt, nd.kb) {
+                    if vm.is_dead(nd.vt, nd.vb) { changed = true }
+                    vm.mark(Value { bits: nd.kb, tag: nd.kt })
+                    vm.mark(Value { bits: nd.vb, tag: nd.vt })
+                }
+            }
+        }
+        vm.trace_gray()
+    }
+}
+
+/// Clears the entries of weak tables whose key or value died. Strings count as values, not objects.
+fn Vm.clear_weak(mut vm: Vm, keys: bool) {
+    if keys {
+        for k in 0..vm.gc.ephemerons.len() { let id = vm.gc.ephemerons[k]; vm.clear_table(id.to_u64(), true, false) }
+    }
+    for k in 0..vm.gc.weak.len() {
+        let id = vm.gc.weak[k].to_u64()
+        vm.clear_table(id, keys, true)
+    }
+}
+
+fn Vm.clear_table(mut vm: Vm, id: u64, keys: bool, values: bool) {
+    if values {
+        for i in 0..vm.t.v[id].arr.len() {
+            let v = vm.t.v[id].arr[i]
+            if vm.is_dead(v.tag, v.bits) { vm.t.v[id].arr[i] = VNIL } else if v.tag == STR { vm.mark(v) }
+        }
+        while vm.t.v[id].n > 0 && vm.t.v[id].arr[vm.t.v[id].n - 1].tag == NIL { vm.t.v[id].n -= 1 }
+    }
+    for i in 0..vm.t.v[id].nodes.len() {
+        let nd = vm.t.v[id].nodes[i]
+        if nd.vt != NIL && ((keys && vm.is_dead(nd.kt, nd.kb)) || (values && vm.is_dead(nd.vt, nd.vb))) {
+            vm.t.v[id].nodes[i].vt = NIL
+            vm.t.v[id].nodes[i].vb = 0
+            nd.vt = NIL
+        }
+        if nd.vt == NIL { if keys { vm.bury(id, i) } }
+        else {
+            if nd.kt == STR { vm.s.ents[nd.kb].mark = vm.gc.mark }
+            if nd.vt == STR { vm.s.ents[nd.vb].mark = vm.gc.mark }
+        }
+    }
+}
+
+/// One full cycle. Slots of the current thread from `top` on are dead. Finalizers do not run yet.
+pub fn Vm.collect(mut vm: Vm, top: u64) {
+    vm.gc.mark = 3 - vm.gc.mark
+    vm.gc.gray.clear()
+    vm.gc.weak.clear()
+    vm.gc.ephemerons.clear()
+    let m = vm.gc.mark
+    for i in 0..32 { if vm.mm[i] != 0 { vm.s.ents[vm.mm[i]].mark = m } }
+    for i in 0..12 { if vm.basemeta[i] != 0 { vm.mark(Value.obj(TAB, vm.basemeta[i])) } }
+    vm.mark(Value.obj(TAB, vm.globals))
+    vm.mark(Value.obj(TAB, vm.registry))
+    if vm.lib.file_meta != 0 { vm.mark(Value.obj(TAB, vm.lib.file_meta)) }
+    vm.mark(vm.lib.input)
+    vm.mark(vm.lib.output)
+    vm.mark(vm.err)
+    vm.thrs[vm.cur].mark = m
+    vm.mark(Value.obj(THR, 0))
+    if vm.cur != 0 { vm.mark(Value.obj(THR, vm.thrs[vm.cur].from)) }
+    vm.mark_exec(vm.cur, top)
+    for i in 0..vm.gc.pins.len() { vm.mark(vm.gc.pins[i]) }
+    for i in 0..vm.gc.ready.len() { vm.mark(vm.gc.ready[i]) }
+    vm.trace_gray()
+    vm.converge()
+    vm.clear_weak(false)
+    // Finalizers run newest first; what they can reach comes back to life.
+    let keep: u64 = 0
+    let first = vm.gc.ready.len()
+    for i in 0..vm.gc.fin.len() {
+        let v = vm.gc.fin[i]
+        if vm.is_dead(v.tag, v.bits) { vm.gc.ready.push(v) } else { vm.gc.fin[keep] = v; keep += 1 }
+    }
+    vm.gc.fin.truncate(keep)
+    for i in first..vm.gc.ready.len() { vm.mark(vm.gc.ready[i]) }
+    vm.trace_gray()
+    vm.converge()
+    vm.clear_weak(true)
+    vm.sweep()
+}
+
+fn Vm.sweep(mut vm: Vm) {
+    let m = vm.gc.mark
+    let live: u64 = 0
+    for i in 1..vm.t.v.len() {
+        if vm.t.v[i].live {
+            if vm.t.v[i].mark == m { live += vm.t.v[i].cost() } else {
+                vm.t.v[i].reset()
+                vm.t.free.push(i.to_u32())
+            }
+        }
+    }
+    for i in 0..vm.clos.len() {
+        if vm.clos[i].live {
+            if vm.clos[i].mark == m { live += 64 } else {
+                vm.clos[i].live = false
+                vm.clos[i].up.clear()
+                vm.free_clos.push(i.to_u32())
+            }
+        }
+    }
+    for i in 1..vm.thrs.len() {
+        if vm.thrs[i].live {
+            if vm.thrs[i].mark != m {
+                // Closures that outlive the thread keep their variables.
+                for j in 0..vm.thrs[i].x.open.len() {
+                    let u = vm.thrs[i].x.open[j]
+                    vm.ups[u].v = vm.thrs[i].x.stk[vm.ups[u].idx]
+                    vm.ups[u].thr = NONE
+                }
+            }
+            if vm.thrs[i].mark == m { live += 1000 + (if i.to_u32() == vm.cur { vm.x.stk.len() } else { vm.thrs[i].x.stk.len() }) * VAL_COST } else {
+                vm.thrs[i] = Thread { x: Exec.new(0), status: T_DEAD, from: 0, err: VNIL, mark: 0, live: false }
+                vm.free_thrs.push(i.to_u32())
+            }
+        }
+    }
+    for i in 0..vm.ups.len() {
+        if vm.ups[i].live {
+            // An open one belongs to its thread's list until it closes.
+            let open = vm.ups[i].thr != NONE
+            if vm.ups[i].mark == m || open { live += 40 } else {
+                vm.ups[i].live = false
+                vm.free_ups.push(i.to_u32())
+            }
+        }
+    }
+    for i in 0..vm.uds.len() {
+        if vm.uds[i].live {
+            if vm.uds[i].mark == m { live += 64 } else {
+                vm.uds[i].live = false
+                vm.uds[i].user.clear()
+                vm.free_uds.push(i.to_u32())
+            }
+        }
+    }
+    for i in 0..vm.protos.len() {
+        if vm.protos[i].live {
+            let h = vm.hot[i]
+            if vm.protos[i].mark == m { live += (h.ncode * 12 + h.nk * 16 + 200).to_u64() } else {
+                if h.ncode > 0 { vm.free_code.push((h.code, h.ncode)) }
+                if h.nk > 0 { vm.free_k.push((h.k, h.nk)) }
+                vm.protos[i] = Proto.new(0, 0)
+                vm.protos[i].live = false
+                vm.hot[i] = Hot { code: 0, ncode: 0, k: 0, nk: 0, params: 0, stack: 0, flags: 0 }
+                vm.free_protos.push(i.to_u32())
+            }
+        }
+    }
+    live += vm.s.sweep(m)
+    vm.t.fresh = 0
+    vm.gc.live = live
+    vm.s.limit = std.num.max(live, 1 << 20)
+    vm.t.limit = vm.s.limit
+}
+
+/// Runs the finalizers that are due, above `x.top`.
+pub fn Vm.finalize(mut vm: Vm) needs { Sys } {
+    if vm.gc.busy { return }
+    vm.gc.busy = true
+    let hooks = vm.x.hmask
+    vm.x.hmask = 0
+    while vm.gc.ready.len() > 0 {
+        let v = vm.gc.ready.pop() ?? VNIL
+        if v.tag == TAB { vm.t.v[v.bits].fin = false } else { vm.uds[v.bits].fin = false }
+        let f = vm.metamethod(v, M_GC)
+        if !f.is_func() { continue }
+        let p = vm.x.top
+        let nat = vm.nat
+        let err = vm.err
+        let handled = vm.handled
+        vm.nat = 0
+        let n = vm.x.frames.len()
+        // A finalizer's error only warns, so no handler above may see it.
+        let g = vm.pend
+        g.kind = K_PCALL
+        g.func = p.to_u32()
+        g.base = p.to_u32() + 1
+        g.cont = C_CALL
+        g.flags = FL_GC
+        vm.x.frames.push(g)
+        vm.put(p, VNIL)
+        vm.put(p + 1, f)
+        vm.put(p + 2, v)
+        let ok = try { vm.ensure(p)?; let _ = vm.call_at(p + 1, 1, 0)?; true } catch { Throw { .. } => false }
+        vm.x.frames.truncate(n)
+        if !ok {
+            let e = vm.err
+            vm.warn_error("__gc", e)
+        }
+        vm.x.top = p
+        vm.nat = nat
+        vm.err = err
+        vm.handled = handled
+    }
+    vm.x.hmask = hooks
+    vm.gc.busy = false
+}
+
+/// Notes an object whose new metatable has `__gc`.
+pub fn Vm.watch_gc(mut vm: Vm, v: Value, m: u32) {
+    if m == 0 || vm.in_meta(m, M_GC).is_nil() { return }
+    if vm.gc.closing { return }
+    if v.tag == TAB {
+        if vm.t.v[v.bits].fin { return }
+        vm.t.v[v.bits].fin = true
+    } else {
+        if vm.uds[v.bits].fin { return }
+        vm.uds[v.bits].fin = true
+    }
+    vm.gc.fin.push(v)
+}
+
+/// Keeps `v` alive for the host and returns its handle.
+pub fn Vm.pin(mut vm: Vm, v: Value) -> u64 {
+    for i in 0..vm.gc.pins.len() { if vm.gc.pins[i].is_nil() { vm.gc.pins[i] = v; return i } }
+    vm.gc.pins.push(v)
+    vm.gc.pins.len() - 1
+}
+pub fn Vm.unpin(mut vm: Vm, h: u64) { vm.gc.pins[h] = VNIL }

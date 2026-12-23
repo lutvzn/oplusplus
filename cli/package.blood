@@ -1,0 +1,6 @@
+/// The standalone `opp` command.
+Package {
+    name: "opp.cli"
+    entry: "opp.cli.main"
+    deps: [Dep { name: "opp", source: .Path { path: "../lua" } }]
+}

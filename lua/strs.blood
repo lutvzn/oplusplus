@@ -1,0 +1,164 @@
+/// The string pool. Every string is interned, so equal strings share one id and table keys
+/// compare by id. All bytes live in one buffer, which makes a new string an append.
+namespace opp
+
+@derive(Copy)
+pub struct StrEnt {
+    pub off: u64
+    pub len: u32
+    pub hash: u32
+    /// The next entry in the same bucket, or the next free slot.
+    pub next: u32
+    pub mark: u8
+    pub live: bool
+    /// 1 + the reserved word's number, for the lexer.
+    pub word: u8
+}
+
+pub struct Strs {
+    pub ents: Vec<StrEnt>
+    pub blob: std.bytes.Bytes
+    pub buckets: Vec<u32>
+    pub free: u32
+    pub count: u64
+    /// Bytes allocated since the last collection, and the amount that starts the next one.
+    pub fresh: u64
+    pub limit: u64
+    /// Bytes in `blob` that belong to dead strings.
+    pub dead: u64
+}
+
+/// What one string costs besides its bytes.
+pub const STR_COST: u64 = 32
+
+pub fn Strs.new() -> Strs {
+    let s = Strs { ents: [], blob: std.bytes.Bytes.new(), buckets: Vec.filled<u32>(1024, 0), free: 0, count: 0, fresh: 0, limit: 1 << 20, dead: 0 }
+    // Id 0 ends a bucket chain, so it never names a string.
+    s.ents.push(StrEnt { off: 0, len: 0, hash: 0, next: 0, mark: 0, live: false, word: 0 })
+    s
+}
+
+/// A pool that holds nothing, for the moment the compiler borrows the real one.
+pub fn Strs.empty() -> Strs { Strs { ents: [], blob: std.bytes.Bytes.new(), buckets: [], free: 0, count: 0, fresh: 0, limit: 0, dead: 0 } }
+
+priv const HASH_MUL: u64 = 0x9E3779B97F4A7C15
+
+@overflow(wrap) @inline
+priv fn hash_bytes(d: [u8]) -> u32 {
+    let n = d.len()
+    let h: u64 = n * HASH_MUL
+    if n >= 8 {
+        let i: u64 = 0
+        while i + 8 <= n {
+            h = (h ^ std.bytes.load_u64_le(d, i)) * HASH_MUL
+            h = h ^ (h >> 32)
+            i += 8
+        }
+        h = (h ^ std.bytes.load_u64_le(d, n - 8)) * HASH_MUL
+    } else if n >= 4 {
+        h = (h ^ (std.bytes.load_u32_le(d, 0).to_u64() | (std.bytes.load_u32_le(d, n - 4).to_u64() << 32))) * HASH_MUL
+    } else if n > 0 {
+        h = (h ^ (d[0].to_u64() | (d[n / 2].to_u64() << 8) | (d[n - 1].to_u64() << 16))) * HASH_MUL
+    }
+    (h >> 32).to_u32()
+}
+
+@inline(always)
+pub fn Strs.view(s: Strs, id: u64) -> [u8] {
+    let e = s.ents[id]
+    s.blob.view_range(e.off, e.off + e.len.to_u64())
+}
+
+@inline(always)
+pub fn Strs.len(s: Strs, id: u64) -> u64 { s.ents[id].len.to_u64() }
+
+/// The id of the string with these bytes.
+pub fn Strs.intern(mut s: Strs, d: [u8]) -> u32 {
+    let h = hash_bytes(d)
+    let slot = (h.to_u64()) & (s.buckets.len() - 1)
+    let id = s.buckets[slot]
+    while id != 0 {
+        let e = s.ents[id]
+        if e.hash == h && e.len.to_u64() == d.len() && std.bytes.eq(s.blob.view_range(e.off, e.off + d.len()), d) { return id }
+        id = e.next
+    }
+    s.add(d, h)
+}
+
+priv fn Strs.add(mut s: Strs, d: [u8], h: u32) -> u32 {
+    let off = s.blob.len()
+    s.blob.push_bytes(d)
+    s.fresh += d.len() + STR_COST
+    s.count += 1
+    if s.count > s.buckets.len() { s.grow() }
+    let slot = (h.to_u64()) & (s.buckets.len() - 1)
+    let e = StrEnt { off, len: d.len().to_u32(), hash: h, next: s.buckets[slot], mark: 0, live: true, word: 0 }
+    let id = s.free
+    if id != 0 {
+        s.free = s.ents[id].next
+        s.ents[id] = e
+    } else {
+        id = s.ents.len().to_u32()
+        s.ents.push(e)
+    }
+    s.buckets[slot] = id
+    id
+}
+
+priv fn Strs.grow(mut s: Strs) {
+    let n = s.buckets.len() * 2
+    s.rebuild(n)
+}
+
+/// Rechains every live string into `n` buckets.
+priv fn Strs.rebuild(mut s: Strs, n: u64) {
+    s.buckets = Vec.filled<u32>(n, 0)
+    for id in 1..s.ents.len() {
+        if s.ents[id].live {
+            let slot = (s.ents[id].hash.to_u64()) & (n - 1)
+            s.ents[id].next = s.buckets[slot]
+            s.buckets[slot] = id.to_u32()
+        }
+    }
+}
+
+/// Frees every string without the mark `m` and returns the bytes that stay.
+pub fn Strs.sweep(mut s: Strs, m: u8) -> u64 {
+    let live: u64 = 0
+    let bytes: u64 = 0
+    s.free = 0
+    let died = false
+    for id in 1..s.ents.len() {
+        let e = s.ents[id]
+        if e.live && (e.mark == m || e.word != 0) {
+            live += 1
+            bytes += e.len.to_u64()
+        } else {
+            if e.live { s.dead += e.len.to_u64(); died = true }
+            s.ents[id].live = false
+            s.ents[id].len = 0
+            s.ents[id].next = s.free
+            s.free = id.to_u32()
+        }
+    }
+    s.count = live
+    if died {
+        let n = s.buckets.len()
+        while n > 1024 && live * 4 < n { n /= 2 }
+        s.rebuild(n)
+    }
+    if s.dead > 65536 && s.dead > bytes {
+        let blob = std.bytes.Bytes.with_capacity(bytes + bytes / 2)
+        for id in 1..s.ents.len() {
+            let e = s.ents[id]
+            if e.live {
+                s.ents[id].off = blob.len()
+                blob.push_bytes(s.blob.view_range(e.off, e.off + e.len.to_u64()))
+            }
+        }
+        s.blob = move blob
+        s.dead = 0
+    }
+    s.fresh = 0
+    bytes + live * STR_COST
+}

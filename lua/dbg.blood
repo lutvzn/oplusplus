@@ -1,0 +1,394 @@
+/// What `debug` and error messages know: stack levels, variable names, hooks and tracebacks.
+/// Names come from reading the bytecode backwards, as in the reference's `ldebug.c`.
+namespace opp
+
+/// A frame's index for stack level `n` of thread `thr`. The running native, which has no frame,
+/// is level 0 with an index one past the frames.
+pub fn Vm.level_index(vm: Vm, thr: u32, n: u64) -> Option<u64> {
+    let total = if thr == vm.cur { vm.x.frames.len() + (if vm.nat != 0 { 1 } else { 0 }) } else { vm.thrs[thr].x.frames.len() }
+    if n < total { .Some(total - 1 - n) } else { .None }
+}
+
+pub fn Vm.frame(vm: Vm, thr: u32, i: u64) -> Frame {
+    if thr != vm.cur { return vm.thrs[thr].x.frames[i] }
+    if i < vm.x.frames.len() { return vm.x.frames[i] }
+    let f = vm.pend
+    f.kind = K_NAT
+    f.func = vm.nat.to_u32()
+    f.base = vm.nat.to_u32() + 1
+    f
+}
+
+pub fn Vm.level(vm: Vm, n: u64) -> Option<Frame> { if vm.level_index(vm.cur, n) is .Some(i) { .Some(vm.frame(vm.cur, i)) } else { .None } }
+
+/// A kind (`local`, `global`, ...) and a name's string id.
+pub struct Named { pub kind: str, pub name: u32 }
+
+fn Vm.proto_of(vm: Vm, f: Frame) -> u32 { vm.clos[f.cl].proto }
+/// The instruction a frame is at, counted from its function's start.
+fn Vm.rel_pc(vm: Vm, f: Frame) -> u64 { let c = vm.hot[vm.proto_of(f)].code; if f.pc > c { (f.pc - c - (if f.flags & FL_REDO != 0 { 0 } else { 1 })).to_u64() } else { 0 } }
+
+/// The name of local `reg` (0-based, counting live ones) at `pc`; 0 if it has none.
+pub fn Vm.local_at(vm: Vm, p: u32, reg0: u64, pc: u64) -> u32 {
+    let reg = reg0
+    for i in 0..vm.protos[p].locs.len() {
+        let l = vm.protos[p].locs[i]
+        if l.from.to_u64() > pc { return 0 }
+        if pc < l.to.to_u64() {
+            if reg == 0 { return l.name }
+            reg -= 1
+        }
+    }
+    0
+}
+
+pub fn Vm.local_name(vm: Vm, f: Frame, reg: u64) -> str {
+    let id = vm.local_at(vm.proto_of(f), reg, vm.rel_pc(f))
+    if id == 0 { "?" } else { vm.text(id) }
+}
+
+pub fn Vm.text(vm: Vm, id: u32) -> str { std.text.from_utf8_lossy(vm.s.view(id.to_u64())) }
+
+/// The instruction that last set register `reg` before `last`, or -1 when a jump makes it unclear.
+fn Vm.find_set(vm: Vm, p: u32, last: u64, reg: u64) -> i64 {
+    let code = vm.hot[p].code.to_u64()
+    let found: i64 = -1
+    let target: u64 = 0
+    for pc in 0..last {
+        let i = vm.code[code + pc]
+        let a = i_a(i).to_u64()
+        let op = i_op(i)
+        let change = match op {
+            OP_LOADNIL => a <= reg && reg <= a + i_b(i),
+            OP_TFORCALL => reg >= a + 2,
+            OP_CALL | OP_TAILCALL => reg >= a,
+            OP_JMP => {
+                let dest = pc.to_i64() + 1 + i_sbx(i)
+                if dest <= last.to_i64() && dest > target.to_i64() { target = dest.to_u64() }
+                false
+            }
+            _ => sets_a(op) && reg == a,
+        }
+        if change { found = if pc < target { -1 } else { pc.to_i64() } }
+    }
+    found
+}
+
+fn Vm.up_name(vm: Vm, p: u32, i: u64) -> u32 { if i < vm.protos[p].ups.len() { vm.protos[p].ups[i].name } else { 0 } }
+fn Vm.const_name(vm: Vm, p: u32, i: u64) -> u32 { let v = vm.k[vm.hot[p].k.to_u64() + i]; if v.tag == STR { v.bits.to_u32() } else { 0 } }
+
+/// The variable or constant in register `reg` at `pc`, and the instruction that set it.
+fn Vm.basic_name(vm: Vm, p: u32, pc: u64, reg: u64) -> (Option<Named>, i64) {
+    let l = vm.local_at(p, reg, pc)
+    if l != 0 { return (.Some(Named { kind: "local", name: l }), pc.to_i64()) }
+    let at = vm.find_set(p, pc, reg)
+    if at < 0 { return (.None, -1) }
+    let i = vm.code[vm.hot[p].code.to_u64() + at.to_u64()]
+    match i_op(i) {
+        OP_MOVE => { if i_b(i) < i_a(i).to_u64() { return vm.basic_name(p, at.to_u64(), i_b(i)) } }
+        OP_GETUPVAL => return (.Some(Named { kind: "upvalue", name: vm.up_name(p, i_b(i)) }), at),
+        OP_LOADK => { let n = vm.const_name(p, i_bx(i)); if n != 0 { return (.Some(Named { kind: "constant", name: n }), at) } }
+        _ => (),
+    }
+    (.None, at)
+}
+
+fn Vm.env_kind(vm: Vm, name: u32) -> str { if name != 0 && std.bytes.eq(vm.s.view(name.to_u64()), b"_ENV") { "global" } else { "field" } }
+
+/// Where the value in register `reg` came from.
+pub fn Vm.obj_name(mut vm: Vm, p: u32, pc: u64, reg: u64) -> Option<Named> {
+    let (named, at) = vm.basic_name(p, pc, reg)
+    if named is .Some(n) { return .Some(n) }
+    if at < 0 { return .None }
+    let i = vm.code[vm.hot[p].code.to_u64() + at.to_u64()]
+    match i_op(i) {
+        OP_GETTABUP => .Some(Named { kind: vm.env_kind(vm.up_name(p, i_b(i))), name: vm.or_unknown(vm.const_name(p, i_c(i))) }),
+        OP_GETTABLE | OP_GETVARG => {
+            let (key, _) = vm.basic_name(p, at.to_u64(), i_c(i))
+            let name: u32 = if key is .Some(k) && k.kind == "constant" { k.name } else { 0 }
+            .Some(Named { kind: vm.table_kind(p, at.to_u64(), i_b(i)), name: vm.or_unknown(name) })
+        }
+        OP_GETI => .Some(Named { kind: "field", name: vm.s.intern(b"integer index") }),
+        OP_GETFIELD => .Some(Named { kind: vm.table_kind(p, at.to_u64(), i_b(i)), name: vm.or_unknown(vm.const_name(p, i_c(i))) }),
+        OP_SELF => .Some(Named { kind: "method", name: vm.or_unknown(vm.const_name(p, i_c(i))) }),
+        _ => .None,
+    }
+}
+
+fn Vm.or_unknown(mut vm: Vm, name: u32) -> u32 { if name != 0 { name } else { vm.s.intern(b"?") } }
+
+/// Whether the table in register `t` is `_ENV`, which makes its fields globals.
+fn Vm.table_kind(vm: Vm, p: u32, pc: u64, t: u64) -> str {
+    let (named, _) = vm.basic_name(p, pc, t)
+    if named is .Some(n) && (n.kind == "local" || n.kind == "upvalue") { vm.env_kind(n.name) } else { "field" }
+}
+
+/// How the function that frame `i` calls was named there.
+pub fn Vm.callee_name(mut vm: Vm, f: Frame) -> Option<Named> {
+    if f.flags & FL_HOOKED != 0 { return .Some(Named { kind: "hook", name: vm.s.intern(b"?") }) }
+    if f.flags & FL_GC != 0 { return .Some(Named { kind: "metamethod", name: vm.s.intern(b"__gc") }) }
+    if f.kind != K_LUA { return .None }
+    let p = vm.proto_of(f)
+    let pc = vm.rel_pc(f)
+    let i = vm.code[vm.hot[p].code.to_u64() + pc]
+    let op = i_op(i)
+    let mm: u64 = match op {
+        OP_CALL | OP_TAILCALL => return vm.obj_name(p, pc, i_a(i).to_u64()),
+        OP_TFORCALL => { let n = vm.s.intern(b"for iterator"); return .Some(Named { kind: "for iterator", name: n }) }
+        OP_SELF | OP_GETTABUP | OP_GETTABLE | OP_GETI | OP_GETFIELD => M_INDEX,
+        OP_SETTABUP | OP_SETTABLE | OP_SETI | OP_SETFIELD => M_NEWINDEX,
+        OP_UNM => M_ARITH + UNM.to_u64(),
+        OP_BNOT => M_ARITH + BNOT.to_u64(),
+        OP_LEN => M_LEN,
+        OP_CONCAT => M_CONCAT,
+        OP_EQ => M_EQ,
+        OP_LT | OP_LTI | OP_GTI => M_LT,
+        OP_LE | OP_LEI | OP_GEI => M_LE,
+        OP_CLOSE | OP_RETURN => M_CLOSE,
+        _ => {
+            if op >= OP_ADDI && op <= OP_SHRI { M_ARITH + (i_x(i) & 0x7f).to_u64() }
+            else if op >= OP_ADD && op <= OP_SHR { M_ARITH + (op - OP_ADD).to_u64() }
+            else { return .None }
+        }
+    }
+    let id = vm.mm[mm]
+    let name = std.bytes.Bytes.new()
+    name.push_bytes(vm.s.view(id.to_u64()))
+    .Some(Named { kind: "metamethod", name: vm.s.intern(name.view_range(2, name.len())) })
+}
+
+/// The name of the function in frame `i` of thread `thr`, from its caller's code.
+pub fn Vm.frame_name(mut vm: Vm, thr: u32, i: u64) -> Option<Named> {
+    let f = vm.frame(thr, i)
+    if i == 0 || f.flags & FL_TAIL != 0 { return .None }
+    vm.callee_name(vm.frame(thr, i - 1))
+}
+
+/// ` (kind 'name')` for an operand: a register, -2 - n for upvalue n, or -1 for neither.
+pub fn Vm.var_info(mut vm: Vm, from: i64) -> str {
+    let n = vm.x.frames.len()
+    if from == -1 || vm.nat != 0 || n == 0 || vm.x.frames[n - 1].kind != K_LUA { return "" }
+    let f = vm.x.frames[n - 1]
+    let p = vm.proto_of(f)
+    let named: Option<Named> = if from < -1 { .Some(Named { kind: "upvalue", name: vm.up_name(p, (-2 - from).to_u64()) }) } else { vm.obj_name(p, vm.rel_pc(f), from.to_u64()) }
+    if named is .Some(x) { " (${x.kind} '${vm.text(x.name)}')" } else { "" }
+}
+
+/// A value's type for messages: its metatable's `__name`, if that is a string.
+pub fn Vm.type_of(mut vm: Vm, v: Value) -> str {
+    if v.tag == TAB || v.tag == UDATA {
+        let n = vm.metamethod(v, M_NAME)
+        if n.tag == STR { return vm.text(n.bits.to_u32()) }
+    }
+    type_name(v.tag)
+}
+
+pub fn Vm.type_error(mut vm: Vm, v: Value, what: str, from: i64) -> Throw {
+    let info = vm.var_info(from)
+    let t = vm.type_of(v)
+    vm.rt_error("attempt to $what a $t value$info")
+}
+
+pub fn Vm.call_error(mut vm: Vm, v: Value, func: u64) -> Throw {
+    let n = vm.x.frames.len()
+    let info = ""
+    if vm.nat == 0 && n > 0 {
+        let f = vm.x.frames[n - 1]
+        if vm.callee_name(f) is .Some(x) { info = " (${x.kind} '${vm.text(x.name)}')" }
+        else if f.kind == K_LUA && func >= f.base.to_u64() { info = vm.var_info((func - f.base.to_u64()).to_i64()) }
+    }
+    let t = vm.type_of(v)
+    vm.rt_error("attempt to call a $t value$info")
+}
+
+pub fn Vm.for_error(mut vm: Vm, v: Value, what: str) -> Throw {
+    let t = vm.type_of(v)
+    vm.rt_error("bad 'for' $what (number expected, got $t)")
+}
+
+pub fn Vm.order_error(mut vm: Vm, a: Value, b: Value) -> Throw {
+    let x = vm.type_of(a)
+    let y = vm.type_of(b)
+    vm.rt_error(if x == y { "attempt to compare two $x values" } else { "attempt to compare $x with $y" })
+}
+
+pub fn Vm.defined_error(mut vm: Vm, kb: u64, k: u64) -> Throw {
+    let name = if k > 0 && vm.k[kb + k - 1].tag == STR { vm.text(vm.k[kb + k - 1].bits.to_u32()) } else { "?" }
+    vm.rt_error("global '$name' already defined")
+}
+
+// Hooks.
+
+/// Before each instruction while a hook is set: count and line events.
+@inline(never)
+pub fn Vm.trace(mut vm: Vm, fi: u64) needs { Sys } fails { Throw } {
+    if vm.x.in_hook { return }
+    let pc = vm.x.frames[fi].pc
+    if i_op(vm.code[pc]) == OP_VARARGPREP { return }
+    vm.x.frames[fi].pc = pc + 1
+    if vm.x.hmask & 8 != 0 {
+        vm.x.hleft -= 1
+        if vm.x.hleft == 0 {
+            vm.x.hleft = vm.x.hcount
+            vm.call_hook(b"count", -1, vm.x.top)?
+        }
+    }
+    if vm.x.hmask & 4 != 0 {
+        let p = vm.proto_of(vm.x.frames[fi])
+        let h = vm.hot[p]
+        let old = if vm.x.hpc >= h.code && vm.x.hpc < h.code + h.ncode { vm.x.hpc } else { h.code }
+        let line = vm.line_of(vm.x.frames[fi])
+        let changed = pc <= old || pc == h.code
+        if !changed && vm.protos[p].lines.len() > 0 { changed = vm.protos[p].lines[old - h.code].to_i64() != line }
+        vm.x.hpc = pc
+        if changed { vm.call_hook(b"line", line, vm.x.top)? }
+    }
+}
+
+/// Calls the hook function with `event` and a line, or nil for -1. Slots below `top` are live.
+fn Vm.call_hook(mut vm: Vm, event: [u8], line: i64, top: u64) needs { Sys } fails { Throw } {
+    if vm.x.in_hook || vm.x.hook.is_nil() { return }
+    let fi = vm.x.frames.len() - 1
+    let old = vm.x.top
+    let hpc = vm.x.hpc
+    let p = std.num.max(vm.scratch(), top)
+    vm.ensure(p)?
+    vm.put(p, vm.x.hook)
+    let e = vm.str(event)
+    vm.put(p + 1, e)
+    vm.put(p + 2, if line < 0 { VNIL } else { Value.int(line) })
+    vm.x.in_hook = true
+    vm.x.frames[fi].flags |= FL_HOOKED
+    let ok = try { let _ = vm.call_at(p, 2, 0)?; true } catch { Throw { .. } => false }
+    vm.x.in_hook = false
+    vm.x.frames[fi].flags &= ~FL_HOOKED
+    vm.x.top = old
+    vm.x.hpc = hpc
+    if !ok { fail Throw {} }
+}
+
+/// A Lua function starts. A vararg one reports itself later, once its arguments are in place.
+pub fn Vm.hook_enter(mut vm: Vm, tail: bool) needs { Sys } fails { Throw } {
+    let f = vm.x.frames[vm.x.frames.len() - 1]
+    if vm.hot[vm.proto_of(f)].flags & F_VARARG == 0 { vm.hook_call(tail)? }
+}
+
+pub fn Vm.hook_call(mut vm: Vm, tail: bool) needs { Sys } fails { Throw } {
+    let fi = vm.x.frames.len() - 1
+    let f = vm.x.frames[fi]
+    let h = vm.hot[vm.proto_of(f)]
+    vm.x.hpc = h.code + (if h.flags & F_VARARG != 0 { 1 } else { 0 })
+    if vm.x.hmask & 1 == 0 || vm.x.in_hook { return }
+    vm.lib.moved = (1, h.params.to_i64())
+    vm.x.frames[fi].pc = h.code + 1
+    let ok = try { vm.call_hook(if tail { "tail call" } else { "call" }, -1, 0)?; true } catch { Throw { .. } => false }
+    vm.x.frames[fi].pc = f.pc
+    vm.x.hpc = h.code + (if h.flags & F_VARARG != 0 { 1 } else { 0 })
+    if !ok { fail Throw {} }
+}
+
+/// A Lua function is about to return `n` values from slot `from`.
+pub fn Vm.hook_leave(mut vm: Vm, from: u64, n: u64) needs { Sys } fails { Throw } {
+    let fi = vm.x.frames.len() - 1
+    if vm.x.hmask & 2 != 0 && !vm.x.in_hook {
+        let f = vm.x.frames[fi]
+        vm.lib.moved = (from.to_i64() - f.base.to_i64() + 1, n.to_i64())
+        vm.call_hook(b"return", -1, from + n)?
+    }
+    if fi > 0 && vm.x.frames[fi - 1].kind == K_LUA && vm.x.frames[fi - 1].pc > 0 { vm.x.hpc = vm.x.frames[fi - 1].pc - 1 }
+}
+
+/// The call or return event of the native that `fr` describes, with `n` values after or from its slot.
+@inline(never)
+pub fn Vm.hook_native(mut vm: Vm, event: [u8], fr: Frame, n: u64) needs { Sys } fails { Throw } {
+    if vm.x.in_hook { return }
+    vm.lib.moved = (1, n.to_i64())
+    vm.x.frames.push(fr)
+    vm.nat = 0
+    // Results sit one slot lower than arguments; for the hook they are locals, so they move up.
+    let at = fr.func.to_u64()
+    let back = event[0] == 'r'
+    vm.ensure(at + n)?
+    if back { let i = n; while i > 0 { vm.put(at + i, vm.at(at + i - 1)); i -= 1 } }
+    vm.call_hook(event, -1, at + 1 + n)?
+    if back { for i in 0..n { vm.put(at + i, vm.at(at + 1 + i)) } }
+    vm.x.frames.truncate(vm.x.frames.len() - 1)
+}
+
+// Tracebacks.
+
+/// `a.b` for a function found in a loaded module, `b` for a global one; 0 if there is none.
+pub fn Vm.global_name(mut vm: Vm, f: Value) -> u32 {
+    let mods = vm.loaded.to_u64()
+    let pos: u64 = 0
+    while vm.t.v[mods].seek(pos) is .Some(at) {
+        pos = at + 1
+        let k = vm.t.v[mods].key_at(at)
+        let v = vm.t.v[mods].val_at(at)
+        if k.tag != STR { continue }
+        if raw_eq(v, f) { return k.bits.to_u32() }
+        if v.tag != TAB { continue }
+        let inner: u64 = 0
+        while vm.t.v[v.bits].seek(inner) is .Some(j) {
+            inner = j + 1
+            let name = vm.t.v[v.bits].key_at(j)
+            if name.tag == STR && raw_eq(vm.t.v[v.bits].val_at(j), f) {
+                if v.bits == vm.globals.to_u64() { return name.bits.to_u32() }
+                let s = "${vm.text(k.bits.to_u32())}.${vm.text(name.bits.to_u32())}"
+                return vm.s.intern(s)
+            }
+        }
+    }
+    0
+}
+
+/// The function a frame runs.
+pub fn Vm.frame_func(vm: Vm, thr: u32, f: Frame) -> Value { if thr == vm.cur { vm.x.stk[f.func] } else { vm.thrs[thr].x.stk[f.func] } }
+
+pub fn Vm.traceback(mut vm: Vm, thr: u32, msg: Option<Value>, level0: u64) -> Value {
+    let out = std.bytes.Bytes.new()
+    if msg is .Some(m) { out.push_bytes(vm.bytes(m)); out.push_byte('\n') }
+    out.push_str("stack traceback:")
+    let total: u64 = 0
+    while vm.level_index(thr, total) is .Some(_) { total += 1 }
+    let level = level0
+    // The first 10 levels and the last 11.
+    let skip_at = if total > level0 + 21 + 1 { level0 + 10 } else { total }
+    while vm.level_index(thr, level) is .Some(i) {
+        if level == skip_at {
+            let n = total - 11 - level
+            out.push_str("\n\t...\t(skipping $n levels)")
+            level += n
+            continue
+        }
+        level += 1
+        let f = vm.frame(thr, i)
+        out.push_str("\n\t")
+        let main = false
+        if f.kind == K_LUA {
+            let p = vm.proto_of(f)
+            if vm.protos[p].source == 0 { out.push_byte('?') } else { push_chunk_id(mut out, vm.s.view(vm.protos[p].source.to_u64())) }
+            let line = vm.line_of(f)
+            if line > 0 { out.push_byte(':'); out.push_i64(line) }
+            main = vm.protos[p].line == 0
+        } else {
+            out.push_str("[C]")
+        }
+        out.push_str(": in ")
+        let name = vm.frame_name(thr, i)
+        let g = if name.is_some() || main { 0 } else { vm.global_name(vm.frame_func(thr, f)) }
+        if name is .Some(n) { out.push_str("${n.kind} '"); out.push_bytes(vm.s.view(n.name.to_u64())); out.push_byte('\'') }
+        else if main { out.push_str("main chunk") }
+        else if g != 0 { out.push_str("function '"); out.push_bytes(vm.s.view(g.to_u64())); out.push_byte('\'') }
+        else if f.kind == K_LUA {
+            let p = vm.proto_of(f)
+            out.push_str("function <")
+            if vm.protos[p].source == 0 { out.push_byte('?') } else { push_chunk_id(mut out, vm.s.view(vm.protos[p].source.to_u64())) }
+            out.push_byte(':')
+            out.push_i64(vm.protos[p].line.to_i64())
+            out.push_byte('>')
+        } else { out.push_byte('?') }
+        if f.flags & FL_TAIL != 0 { out.push_str("\n\t(...tail calls...)") }
+    }
+    vm.str(out)
+}

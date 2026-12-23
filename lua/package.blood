@@ -1,0 +1,4 @@
+/// The interpreter as a library. It holds no `ffi`, so any Blood program can depend on it.
+Package {
+    name: "opp"
+}

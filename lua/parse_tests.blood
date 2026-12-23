@@ -1,0 +1,26 @@
+namespace opp
+
+priv fn refusal(src: str) -> str {
+    let s = Strs.new()
+    intern_words(mut s)
+    let name = s.intern(b"=t")
+    let msg = std.bytes.Bytes.new()
+    try { let _ = compile(mut s, src, name, 0, mut msg)?; "" } catch { Refused { .. } => msg.to_str() ?? "?" }
+}
+
+test "accepts Lua" {
+    assert refusal("local a <const> = 5; local function f(x, ...) return x + a, ... end\nfor i = 1, 10 do goto next; ::next:: end return f(1)") == ""
+    assert refusal("global x, y = 1, 2; global function z(...t) return t.n end x = {1, 2, a = 3, [4] = 5; f()}") == "t:1: variable 'f' not declared"
+    assert refusal("local t = {} t.a, t.b = 1 while true do if t.a and not t.b then break elseif t.c then return end end") == ""
+}
+
+test "refusals name the token and line" {
+    assert refusal("x = = 1") == "t:1: unexpected symbol near '='"
+    assert refusal("for i = 1, 2 do\n\nfoo") == "t:3: syntax error near <eof>"
+    assert refusal("if x then\n\n") == "t:3: 'end' expected (to close 'if' at line 1) near <eof>"
+    assert refusal("x = 'abc") == "t:1: unfinished string near <eof>"
+    assert refusal("local x <const> = 1; x = 2") == "t:1: attempt to assign to const variable 'x'"
+    assert refusal("goto l") == "t:1: no visible label 'l' for <goto> at line 1"
+    assert refusal("break") == "t:1: break outside loop near 'break'"
+    assert refusal("x = 3x") == "t:1: malformed number near '3x'"
+}

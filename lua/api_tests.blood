@@ -1,0 +1,31 @@
+/// Embedding: a Blood program runs Lua, and Lua calls back into Blood.
+namespace opp
+
+/// Host function 0 is `add`.
+priv layer TestHost: Host {
+    fn call(mut vm: Vm, id: u32, a: Args) -> i64 {
+        if id != 0 || a.n != 2 { let _ = vm.error("add takes two numbers"); return -1 }
+        let .Some(x) = vm.to_int(vm.arg(a, 1)) else { return -1 }
+        let .Some(y) = vm.to_int(vm.arg(a, 2)) else { return -1 }
+        vm.ret(a, Value.int(x + y)).to_i64()
+    }
+}
+
+test "Blood runs Lua, reads results and errors, and serves functions to it" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess, TestHost } {
+        let vm = Vm.new()
+        let r = vm.eval("return 6 * 7, 'x' .. 1", "=t")?
+        assert r.len() == 2 && r[0].as_int() == 42 && vm.to_text(r[1]) == "x1"
+
+        let _ = vm.add_host("add")
+        let _ = vm.eval("function sum(...) local s = 0 for _, v in ipairs{...} do s = add(s, v) end return s end", "=t")?
+        let sum = vm.get_global("sum")
+        let s = vm.call(sum, [Value.int(1), Value.int(2), Value.int(39)])?
+        assert s.len() == 1 && s[0].as_int() == 42
+
+        let failed = try { let _ = vm.eval("return add(1)", "=t")?; false } catch { Throw { .. } => true }
+        assert failed && std.text.starts_with(vm.to_text(vm.err), "t:1: add takes two numbers")
+        // The state still works after an error.
+        assert vm.eval("return add(1, 2)", "=t")?[0].as_int() == 3
+    }
+}

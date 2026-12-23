@@ -1,0 +1,367 @@
+/// What natives share: reading arguments, returning results, and the table of built-in functions.
+namespace opp
+
+/// The tag of an argument that was not given.
+pub const ABSENT: u32 = 13
+
+pub struct Lib {
+    /// The hook's `ftransfer` and `ntransfer`.
+    pub moved: (i64, i64)
+    pub warn_on: bool
+    pub warn_more: bool
+    pub rng: [u64; 4]
+    pub files: Vec<File>
+    pub free_files: Vec<u32>
+    pub file_meta: u32
+    pub input: Value
+    pub output: Value
+    /// `os.exit` was called with this status; the host ends the program.
+    pub started: u64
+}
+
+pub fn Lib.new() -> Lib {
+    Lib { moved: (0, 0), warn_on: false, warn_more: false, rng: [1, 2, 3, 4], files: [], free_files: [], file_meta: 0, input: VNIL, output: VNIL, started: 0 }
+}
+
+@inline(always)
+pub fn Vm.arg(vm: Vm, a: Args, i: u64) -> Value { if i <= a.n { vm.x.stk[a.base + i - 1] } else { Value { bits: 0, tag: ABSENT } } }
+pub fn Value.none_or_nil(v: Value) -> bool { v.tag == NIL || v.tag == ABSENT }
+
+/// Returns one value from a native.
+@inline(always)
+pub fn Vm.ret(mut vm: Vm, a: Args, v: Value) -> u64 {
+    vm.x.stk[a.base - 1].tag = v.tag
+    vm.x.stk[a.base - 1].bits = v.bits
+    1
+}
+pub fn Vm.ret2(mut vm: Vm, a: Args, v: Value, w: Value) -> u64 { vm.put(a.base - 1, v); vm.put(a.base, w); 2 }
+pub fn Vm.ret3(mut vm: Vm, a: Args, v: Value, w: Value, x: Value) -> u64 { vm.put(a.base - 1, v); vm.put(a.base, w); vm.put(a.base + 1, x); 3 }
+pub fn Vm.ret_str(mut vm: Vm, a: Args, s: [u8]) -> u64 { let v = vm.str(s); vm.ret(a, v) }
+/// Returns what `vm.buf` holds.
+pub fn Vm.ret_buf(mut vm: Vm, a: Args) -> u64 { let id = vm.s.intern(vm.buf); vm.ret(a, Value.string(id)) }
+
+pub fn Vm.arg_error(mut vm: Vm, i0: u64, msg: str) -> Throw {
+    let i = i0
+    let name = ""
+    let word = "argument"
+    let named: Option<Named> = if vm.level_index(vm.cur, 0) is .Some(k) { vm.frame_name(vm.cur, k) } else { .None }
+    let ext = vm.pend.ext.to_u64()
+    if i <= ext { word = "extra argument" } else {
+        i -= ext
+        if named is .Some(n) && n.kind == "method" {
+            i -= 1
+            if i == 0 { return vm.error("calling '${vm.text(n.name)}' on bad self ($msg)") }
+        }
+    }
+    if named is .Some(n) { name = vm.text(n.name) } else {
+        let g = vm.global_name(vm.at(vm.nat))
+        name = if g != 0 { vm.text(g) } else { "?" }
+    }
+    vm.error("bad $word #$i to '$name' ($msg)")
+}
+
+pub fn Vm.arg_type_error(mut vm: Vm, a: Args, i: u64, want: str) -> Throw {
+    let v = vm.arg(a, i)
+    let got = if v.tag == ABSENT { "no value" } else if v.tag == LIGHT { "light userdata" } else { vm.type_of(v) }
+    vm.arg_error(i, "$want expected, got $got")
+}
+
+@inline
+pub fn Vm.need_table(mut vm: Vm, a: Args, i: u64) -> u64 fails { Throw } {
+    let v = vm.arg(a, i)
+    if v.tag != TAB { fail vm.arg_type_error(a, i, "table") }
+    v.bits
+}
+pub fn Vm.need_any(mut vm: Vm, a: Args, i: u64) -> Value fails { Throw } {
+    let v = vm.arg(a, i)
+    if v.tag == ABSENT { fail vm.arg_error(i, "value expected") }
+    v
+}
+pub fn Vm.need_func(mut vm: Vm, a: Args, i: u64) -> Value fails { Throw } {
+    let v = vm.arg(a, i)
+    if !v.is_func() { fail vm.arg_type_error(a, i, "function") }
+    v
+}
+@inline
+pub fn Vm.need_int(mut vm: Vm, a: Args, i: u64) -> i64 fails { Throw } {
+    let v = vm.arg(a, i)
+    if v.tag == INT { return v.as_int() }
+    if vm.to_int(v) is .Some(n) { return n }
+    if vm.to_num(v).is_nil() { fail vm.arg_type_error(a, i, "number") }
+    fail vm.arg_error(i, "number has no integer representation")
+}
+pub fn Vm.opt_int(mut vm: Vm, a: Args, i: u64, d: i64) -> i64 fails { Throw } { if vm.arg(a, i).none_or_nil() { d } else { vm.need_int(a, i)? } }
+@inline
+pub fn Vm.need_num(mut vm: Vm, a: Args, i: u64) -> f64 fails { Throw } {
+    let v = vm.arg(a, i)
+    if v.tag == FLT { return v.as_float() }
+    let n = vm.to_num(v)
+    if n.is_nil() { fail vm.arg_type_error(a, i, "number") }
+    to_float(n)
+}
+/// A string argument; a number becomes one, in its slot too, so the new string stays alive.
+@inline
+pub fn Vm.need_str(mut vm: Vm, a: Args, i: u64) -> Value fails { Throw } {
+    let v = vm.arg(a, i)
+    if v.tag == STR { return v }
+    let s = vm.to_str(v)
+    if s.is_nil() { fail vm.arg_type_error(a, i, "string") }
+    vm.put(a.base + i - 1, s)
+    s
+}
+pub fn Vm.opt_str(mut vm: Vm, a: Args, i: u64, d: [u8]) -> Value fails { Throw } { if vm.arg(a, i).none_or_nil() { vm.str(d) } else { vm.need_str(a, i)? } }
+
+/// The index of an option string; 0 for a missing one.
+pub fn Vm.option(mut vm: Vm, a: Args, i: u64, names: str) -> u64 fails { Throw } {
+    let v = vm.arg(a, i)
+    if v.none_or_nil() { return 0 }
+    let s = vm.need_str(a, i)?
+    let want = vm.text(s.bits.to_u32())
+    let k: u64 = 0
+    for name in std.text.split(names, " ") {
+        if name == want { return k }
+        k += 1
+    }
+    fail vm.arg_error(i, "invalid option '$want'")
+}
+
+/// `tostring(v)`, with `__tostring` and `__name`.
+pub fn Vm.show(mut vm: Vm, v: Value) -> Value needs { Sys } fails { Throw } {
+    match v.tag {
+        STR => v,
+        INT | FLT => vm.to_str(v),
+        _ => {
+            let m = vm.metamethod(v, M_TOSTRING)
+            if !m.is_nil() {
+                let r = vm.call1(m, v, VNIL)?
+                if r.tag == STR { return r }
+                if r.is_num() { return vm.to_str(r) }
+                fail vm.error("'__tostring' must return a string")
+            }
+            match v.tag {
+                NIL => vm.str(b"nil"),
+                FALSE => vm.str(b"false"),
+                TRUE => vm.str(b"true"),
+                _ => {
+                    let name = vm.type_of(v)
+                    vm.buf.clear()
+                    vm.buf.push_str(name)
+                    vm.buf.push_str(": ")
+                    push_address(mut vm.buf, v)
+                    Value.string(vm.s.intern(vm.buf))
+                }
+            }
+        }
+    }
+}
+
+/// Objects have no address, only an index; this shows one the way C shows a pointer.
+@overflow(wrap)
+pub fn push_address(mut out: std.bytes.Bytes, v: Value) {
+    out.push_str("0x")
+    out.push_hex(0x550000000000 + (v.tag.to_u64() << 36) + v.bits * 32, 14, .Lower)
+}
+
+pub fn Vm.set_field(mut vm: Vm, t: u64, name: str, v: Value) {
+    let k = vm.str(name)
+    vm.t.fresh += vm.t.v[t].set(k, v)
+}
+pub fn Vm.field(mut vm: Vm, t: u64, name: str) -> Value { let k = vm.str(name); vm.t.v[t].get(k) }
+
+/// Writes to the warning stream, minding the `@on` and `@off` controls.
+pub fn Vm.warn(mut vm: Vm, msg: [u8], more: bool) needs { Sys } {
+    if !more && !vm.lib.warn_more && msg.len() > 0 && msg[0] == '@' {
+        if std.bytes.eq(msg, b"@on") { vm.lib.warn_on = true } else if std.bytes.eq(msg, b"@off") { vm.lib.warn_on = false }
+        return
+    }
+    if vm.lib.warn_on {
+        if !vm.lib.warn_more { std.sys.Stdio.write_err_bytes(b"Lua warning: ") ?? () }
+        std.sys.Stdio.write_err_bytes(msg) ?? ()
+        if !more { std.sys.Stdio.write_err_bytes(b"\n") ?? () }
+    }
+    vm.lib.warn_more = more
+}
+
+pub fn Vm.warn_error(mut vm: Vm, where: str, e: Value) needs { Sys } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("error in $where (")
+    if e.tag == STR { out.push_bytes(vm.bytes(e)) } else { out.push_str("error object is not a string") }
+    out.push_byte(')')
+    vm.warn(out, false)
+}
+
+// The built-in functions. A function's number is its place in these lists.
+
+priv const BASE: str = "assert collectgarbage dofile error getmetatable ipairs loadfile load next pairs pcall print warn rawequal rawlen rawget rawset select setmetatable tonumber tostring type xpcall require"
+priv const STRING: str = "byte char dump find format gmatch gsub len lower match rep reverse sub upper pack packsize unpack"
+priv const TABLE: str = "concat create insert move pack remove sort unpack"
+priv const MATH: str = "abs ceil floor max min fmod modf log exp sqrt sin cos tan asin acos atan tointeger type ult random randomseed deg rad frexp ldexp"
+priv const UTF8: str = "offset codepoint char len codes"
+priv const OS: str = "clock date difftime execute exit getenv remove rename setlocale time tmpname"
+priv const IO: str = "close flush input lines open output popen read tmpfile type write"
+priv const FILE: str = "close flush lines read seek setvbuf write __gc __tostring"
+priv const CO: str = "create resume running status wrap yield isyieldable close"
+priv const DEBUG: str = "debug getuservalue gethook getinfo getlocal getregistry getmetatable getupvalue upvaluejoin upvalueid setuservalue sethook setlocal setmetatable setupvalue traceback"
+priv const PACKAGE: str = "loadlib searchpath"
+priv const ARITH: str = "__add __sub __mul __mod __pow __div __idiv __unm"
+
+pub const N_NEXT: u32 = 8
+pub const N_IPAIRS: u32 = 136
+pub const N_GMATCH: u32 = 137
+pub const N_WRAP: u32 = 138
+pub const N_LINES: u32 = 139
+pub const N_PRELOAD: u32 = 140
+pub const N_LUA_FILE: u32 = 141
+pub const N_CODES: u32 = 142
+pub const N_CODES_LAX: u32 = 143
+priv const N_ARITH: u32 = 144
+pub const N_XPCALL: u32 = 22
+pub const N_TRACE: u32 = 152
+pub const N_C_FILE: u32 = 153
+pub const N_C_ROOT: u32 = 154
+
+pub fn Vm.native(mut vm: Vm, id: u32, a: Args) -> u64 needs { Sys } fails { Throw } {
+    match id {
+        0 => vm.b_assert(a)?,
+        1 => vm.b_collectgarbage(a)?,
+        2 => vm.b_dofile(a)?,
+        3 => vm.b_error(a)?,
+        4 => vm.b_getmetatable(a)?,
+        5 => { let v = vm.need_any(a, 1)?; vm.ret3(a, Value.obj(NAT, N_IPAIRS), v, Value.int(0)) }
+        6 => vm.b_loadfile(a)?,
+        7 => vm.b_load(a)?,
+        8 => vm.b_next(a)?,
+        9 => vm.b_pairs(a)?,
+        10 => vm.b_pcall(a)?,
+        11 => vm.b_print(a)?,
+        12 => vm.b_warn(a)?,
+        13 => { let v = vm.need_any(a, 1)?; let w = vm.need_any(a, 2)?; vm.ret(a, Value.bool(raw_eq(v, w))) }
+        14 => vm.b_rawlen(a)?,
+        15 => { let t = vm.need_table(a, 1)?; let k = vm.need_any(a, 2)?; vm.ret(a, vm.t.v[t].get(k)) }
+        16 => vm.b_rawset(a)?,
+        17 => vm.b_select(a)?,
+        18 => vm.b_setmetatable(a)?,
+        19 => vm.b_tonumber(a)?,
+        20 => { let v = vm.need_any(a, 1)?; let s = vm.show(v)?; vm.ret(a, s) }
+        21 => { let v = vm.need_any(a, 1)?; vm.ret_str(a, type_name(v.tag)) }
+        22 => vm.b_xpcall(a)?,
+        23 => vm.p_require(a)?,
+        24 => vm.s_byte(a)?,
+        25 => vm.s_char(a)?,
+        26 => vm.s_dump(a)?,
+        27 => vm.s_find(a, true)?,
+        28 => vm.s_format(a)?,
+        29 => vm.s_gmatch(a)?,
+        30 => vm.s_gsub(a)?,
+        31 => { let s = vm.need_str(a, 1)?; vm.ret(a, Value.int(vm.s.len(s.bits).to_i64())) }
+        32 => vm.s_case(a, false)?,
+        33 => vm.s_find(a, false)?,
+        34 => vm.s_rep(a)?,
+        35 => vm.s_reverse(a)?,
+        36 => vm.s_sub(a)?,
+        37 => vm.s_case(a, true)?,
+        38 => vm.s_pack(a)?,
+        39 => vm.s_packsize(a)?,
+        40 => vm.s_unpack(a)?,
+        41 => vm.t_concat(a)?,
+        42 => vm.t_create(a)?,
+        43 => vm.t_insert(a)?,
+        44 => vm.t_move(a)?,
+        45 => vm.t_pack(a)?,
+        46 => vm.t_remove(a)?,
+        47 => vm.t_sort(a)?,
+        48 => vm.t_unpack(a)?,
+        74 => vm.u_offset(a)?,
+        75 => vm.u_codepoint(a)?,
+        76 => vm.u_char(a)?,
+        77 => vm.u_len(a)?,
+        78 => vm.u_codes(a)?,
+        134 => vm.ret3(a, VNIL, vm.str(b"dynamic libraries not enabled; check your Lua installation"), vm.str(b"absent")),
+        135 => vm.p_searchpath(a)?,
+        N_IPAIRS => {
+            let i = vm.need_int(a, 2)?.wrapping_add(1)
+            let v = vm.get(vm.arg(a, 1), Value.int(i))?
+            if v.is_nil() { vm.ret(a, VNIL) } else { vm.ret2(a, Value.int(i), v) }
+        }
+        N_GMATCH => vm.s_gmatch_next(a)?,
+        N_WRAP => vm.co_wrapped(a)?,
+        N_LINES => vm.io_next_line(a)?,
+        N_PRELOAD => vm.p_preload(a)?,
+        N_LUA_FILE => vm.p_lua_file(a)?,
+        N_CODES => vm.u_next(a, true)?,
+        N_CODES_LAX => vm.u_next(a, false)?,
+        N_C_FILE => vm.p_c_file(a, false)?,
+        N_C_ROOT => vm.p_c_file(a, true)?,
+        N_TRACE => vm.trace_error(a)?,
+        _ => {
+            if id >= 49 && id <= 73 { return vm.math(id - 49, a)? }
+            if id >= 79 && id <= 89 { return vm.os(id - 79, a)? }
+            if id >= 90 && id <= 100 { return vm.io(id - 90, a)? }
+            if id >= 101 && id <= 109 { return vm.file_method(id - 101, a)? }
+            if id >= 110 && id <= 117 { return vm.co(id - 110, a)? }
+            if id >= 118 && id <= 133 { return vm.debug(id - 118, a)? }
+            if id >= 144 && id <= 151 { return vm.s_arith(a, id - N_ARITH)? }
+            if id < HOST { fail vm.error("unknown native") }
+            let r = Host.call(mut vm, id - HOST, a)
+            if r < 0 { fail Throw {} }
+            r.to_u64()
+        }
+    }
+}
+
+fn Vm.make_lib(mut vm: Vm, names: str, first: u32) -> u64 {
+    let t = vm.t.alloc().to_u64()
+    vm.fill_lib(t, names, first)
+    t
+}
+fn Vm.fill_lib(mut vm: Vm, t: u64, names: str, first: u32) {
+    let id = first
+    for name in std.text.split(names, " ") { vm.set_field(t, name, Value.obj(NAT, id)); id += 1 }
+}
+fn Vm.add_lib(mut vm: Vm, name: str, t: u64) {
+    let v = Value.obj(TAB, t.to_u32())
+    vm.set_field(vm.globals.to_u64(), name, v)
+    vm.set_field(vm.loaded.to_u64(), name, v)
+}
+
+pub fn Vm.open_libs(mut vm: Vm) {
+    let g = vm.globals.to_u64()
+    vm.loaded = vm.t.alloc()
+    vm.set_field(vm.registry.to_u64(), "_LOADED", Value.obj(TAB, vm.loaded))
+    vm.fill_lib(g, BASE, 0)
+    vm.add_lib("_G", g)
+    let version = vm.str(b"Lua 5.5")
+    vm.set_field(g, "_VERSION", version)
+    let s = vm.make_lib(STRING, 24)
+    vm.add_lib("string", s)
+    let sm = vm.make_lib(ARITH, N_ARITH)
+    vm.set_field(sm, "__index", Value.obj(TAB, s.to_u32()))
+    vm.basemeta[STR] = sm.to_u32()
+    let t = vm.make_lib(TABLE, 41)
+    vm.add_lib("table", t)
+    let m = vm.make_lib(MATH, 49)
+    vm.add_lib("math", m)
+    vm.set_field(m, "pi", Value.float(std.f64.PI))
+    vm.set_field(m, "huge", Value.float(std.f64.INFINITY))
+    vm.set_field(m, "maxinteger", Value.int(std.i64.MAX))
+    vm.set_field(m, "mininteger", Value.int(std.i64.MIN))
+    let u = vm.make_lib(UTF8, 74)
+    vm.add_lib("utf8", u)
+    let pat = vm.str([0x5b, 0, 0x2d, 0x7f, 0xc2, 0x2d, 0xfd, 0x5d, 0x5b, 0x80, 0x2d, 0xbf, 0x5d, 0x2a])
+    vm.set_field(u, "charpattern", pat)
+    let o = vm.make_lib(OS, 79)
+    vm.add_lib("os", o)
+    let c = vm.make_lib(CO, 110)
+    vm.add_lib("coroutine", c)
+    let d = vm.make_lib(DEBUG, 118)
+    vm.add_lib("debug", d)
+    let i = vm.make_lib(IO, 90)
+    vm.add_lib("io", i)
+    let fm = vm.make_lib(FILE, 101)
+    vm.open_io(i, fm)
+    let p = vm.make_lib(PACKAGE, 134)
+    vm.add_lib("package", p)
+    vm.open_package(p)
+    vm.lib.started = std.perf.now_ns()
+    vm.seed(vm.lib.started, 0)
+}

@@ -1,0 +1,653 @@
+/// The `io` library: buffered files over the host's file system.
+namespace opp
+
+priv const DISK: u8 = 0
+priv const STDIN: u8 = 1
+priv const STDOUT: u8 = 2
+priv const STDERR: u8 = 3
+/// `popen`: "r" holds the command's whole output, "w" collects its input and runs it at close.
+/// shortcut: a command never runs beside the script, use a live pipe if one must be interactive.
+priv const PIPE: u8 = 4
+
+pub struct File {
+    kind: u8
+    fd: i32
+    reads: bool
+    writes: bool
+    append: bool
+    /// It has a position; pipes and devices do not.
+    seeks: bool
+    /// Where the next transfer happens: the end of `rbuf`, or where `wbuf` goes.
+    pos: u64
+    rbuf: std.bytes.Bytes
+    rpos: u64
+    pub wbuf: std.bytes.Bytes
+    /// 0: none, 1: full, 2: by line.
+    how: u8
+    open: bool
+    cmd: str
+    status: i32
+    signal: bool
+}
+
+priv fn File.new(kind: u8) -> File {
+    File { kind, fd: -1, reads: false, writes: false, append: false, seeks: false, pos: 0, rbuf: std.bytes.Bytes.new(), rpos: 0, wbuf: std.bytes.Bytes.new(), how: 1, open: true, cmd: "", status: 0, signal: false }
+}
+
+pub fn errno_of(k: std.sys.IoKind) -> i32 {
+    match k {
+        .NotFound => 2, .Denied => 13, .Exists => 17, .NotDir => 20, .IsDir => 21, .Invalid => 22, .Other { code } => code,
+        .NotEmpty => 39, .TimedOut => 110, .BrokenPipe => 32, .UnexpectedEof => 5, .WouldBlock => 11,
+    }
+}
+
+/// `strerror`.
+pub fn errno_text(e: i32) -> str {
+    match e {
+        1 => "Operation not permitted", 2 => "No such file or directory", 5 => "Input/output error", 9 => "Bad file descriptor", 11 => "Resource temporarily unavailable", 12 => "Cannot allocate memory",
+        13 => "Permission denied", 16 => "Device or resource busy", 17 => "File exists", 18 => "Invalid cross-device link", 20 => "Not a directory", 21 => "Is a directory", 22 => "Invalid argument",
+        24 => "Too many open files", 26 => "Text file busy", 27 => "File too large", 28 => "No space left on device", 29 => "Illegal seek", 30 => "Read-only file system", 32 => "Broken pipe",
+        36 => "File name too long", 39 => "Directory not empty", 40 => "Too many levels of symbolic links", 110 => "Connection timed out",
+        _ => "Unknown error $e",
+    }
+}
+
+/// nil, a message and the error number; or true.
+pub fn Vm.io_result(mut vm: Vm, a: Args, e: i32, path: str) -> u64 {
+    if e == 0 { return vm.ret(a, Value.bool(true)) }
+    let m = vm.str(if path.len() > 0 { "$path: ${errno_text(e)}" } else { errno_text(e) })
+    vm.ret3(a, VNIL, m, Value.int(e.to_i64()))
+}
+
+// Transfers. Each returns an error number, or 0.
+
+pub fn Vm.flush_file(mut vm: Vm, i: u64) -> i32 needs { Sys } {
+    if vm.lib.files[i].wbuf.len() == 0 { return 0 }
+    match vm.lib.files[i].kind {
+        STDOUT => {
+            let e = try { std.sys.Stdio.write_out(vm.lib.files[i].wbuf)?; 0 } catch { std.sys.IoError { kind, .. } => errno_of(kind) }
+            vm.lib.files[i].wbuf.clear()
+            e
+        }
+        STDERR => {
+            let e = try { std.sys.Stdio.write_err_bytes(vm.lib.files[i].wbuf)?; 0 } catch { std.sys.IoError { kind, .. } => errno_of(kind) }
+            vm.lib.files[i].wbuf.clear()
+            e
+        }
+        PIPE => 0,
+        _ => {
+            let fd = std.os.from_raw(vm.lib.files[i].fd)
+            let n = vm.lib.files[i].wbuf.len()
+            let pos = vm.lib.files[i].pos
+            let e = try {
+                if vm.lib.files[i].append && !vm.lib.files[i].reads {
+                    // The descriptor itself appends, and the host refuses positioned writes on it.
+                    std.sys.Fs.write_all(fd, vm.lib.files[i].wbuf)?
+                    pos = std.sys.Fs.size(fd) ?? 0
+                } else if vm.lib.files[i].seeks {
+                    if vm.lib.files[i].append { pos = std.sys.Fs.size(fd)? }
+                    let done: u64 = 0
+                    while done < n { done += std.sys.Fs.write_at(fd, pos + done, vm.lib.files[i].wbuf.view_range(done, n))? }
+                    pos += n
+                } else {
+                    std.sys.Fs.write_all(fd, vm.lib.files[i].wbuf)?
+                }
+                0
+            } catch { std.sys.IoError { kind, .. } => errno_of(kind) }
+            let _ = std.os.into_raw(move fd)
+            vm.lib.files[i].pos = pos
+            vm.lib.files[i].wbuf.clear()
+            e
+        }
+    }
+}
+
+/// Reads more into the buffer; at the end of the file the buffer stays as it was.
+fn Vm.fill(mut vm: Vm, i: u64) -> i32 needs { Sys } {
+    if !vm.lib.files[i].reads { return 9 }
+    if vm.lib.files[i].wbuf.len() > 0 { let e = vm.flush_file(i); if e != 0 { return e } }
+    let used = vm.lib.files[i].rpos
+    if used > 0 { vm.lib.files[i].rbuf.consume(used); vm.lib.files[i].rpos = 0 }
+    match vm.lib.files[i].kind {
+        STDIN => {
+            if vm.lib.files[1].how == 2 { let _ = vm.flush_file(1) }
+            try { let _ = std.sys.Stdio.read_in(mut vm.lib.files[i].rbuf)?; 0 } catch { std.sys.IoError { kind, .. } => errno_of(kind) }
+        }
+        PIPE => 0,
+        _ => {
+            let fd = std.os.from_raw(vm.lib.files[i].fd)
+            let pos = vm.lib.files[i].pos
+            let e = try {
+                if vm.lib.files[i].seeks { pos += std.sys.Fs.read_at(fd, pos, 65536, mut vm.lib.files[i].rbuf)? }
+                else { let _ = std.sys.Fs.read_some(fd, mut vm.lib.files[i].rbuf)? }
+                0
+            } catch { std.sys.IoError { kind, .. } => errno_of(kind) }
+            let _ = std.os.into_raw(move fd)
+            vm.lib.files[i].pos = pos
+            e
+        }
+    }
+}
+
+/// Drops what was read ahead, before a write or a seek.
+fn Vm.unread(mut vm: Vm, i: u64) {
+    let ahead = vm.lib.files[i].rbuf.len() - vm.lib.files[i].rpos
+    if vm.lib.files[i].seeks { vm.lib.files[i].pos -= ahead }
+    vm.lib.files[i].rbuf.clear()
+    vm.lib.files[i].rpos = 0
+}
+
+/// Writes out what the buffering mode does not let wait.
+pub fn Vm.after_write(mut vm: Vm, i: u64) -> i32 needs { Sys } {
+    let n = vm.lib.files[i].wbuf.len()
+    let now = match vm.lib.files[i].how {
+        0 => true,
+        1 => n >= 65536,
+        _ => n >= 65536 || std.bytes.find_byte_opt(vm.lib.files[i].wbuf, '\n') is .Some(_),
+    }
+    if now && vm.lib.files[i].kind != PIPE { vm.flush_file(i) } else { 0 }
+}
+
+pub fn Vm.flush_all(mut vm: Vm) needs { Sys } { for i in 0..vm.lib.files.len() { if vm.lib.files[i].open { let _ = vm.flush_file(i) } } }
+
+// File handles.
+
+fn Vm.file_value(mut vm: Vm, move f: File) -> Value {
+    let i: u32 = 0
+    let n = vm.lib.free_files.len()
+    if n > 0 {
+        i = vm.lib.free_files[n - 1]
+        vm.lib.free_files.truncate(n - 1)
+        vm.lib.files[i] = move f
+    } else {
+        i = vm.lib.files.len().to_u32()
+        vm.lib.files.push(move f)
+    }
+    let v = vm.new_udata(1, i.to_u64(), vm.lib.file_meta)
+    v
+}
+
+/// A userdata of the host's `kind` with its `data` and metatable.
+pub fn Vm.new_udata(mut vm: Vm, kind: u32, data: u64, meta: u32) -> Value {
+    vm.t.fresh += 100
+    let u = Udata { kind, data, meta, user: [], mark: 0, live: true, fin: false }
+    let id: u32 = 0
+    let n = vm.free_uds.len()
+    if n > 0 {
+        id = vm.free_uds[n - 1]
+        vm.free_uds.truncate(n - 1)
+        vm.uds[id] = move u
+    } else {
+        id = vm.uds.len().to_u32()
+        vm.uds.push(move u)
+    }
+    let v = Value.obj(UDATA, id)
+    vm.watch_gc(v, meta)
+    v
+}
+
+pub fn Vm.open_io(mut vm: Vm, io: u64, methods: u64) {
+    let meta = vm.t.alloc()
+    let m = meta.to_u64()
+    vm.lib.file_meta = meta
+    vm.set_field(vm.registry.to_u64(), "FILE*", Value.obj(TAB, meta))
+    let gc = vm.field(methods, "__gc")
+    let show = vm.field(methods, "__tostring")
+    let name = vm.str(b"FILE*")
+    vm.set_field(methods, "__gc", VNIL)
+    vm.set_field(methods, "__tostring", VNIL)
+    vm.set_field(m, "__gc", gc)
+    vm.set_field(m, "__close", gc)
+    vm.set_field(m, "__tostring", show)
+    vm.set_field(m, "__name", name)
+    vm.set_field(m, "__index", Value.obj(TAB, methods.to_u32()))
+    let f = File.new(STDIN)
+    f.reads = true
+    vm.lib.input = vm.file_value(move f)
+    vm.set_field(io, "stdin", vm.lib.input)
+    f = File.new(STDOUT)
+    f.writes = true
+    vm.lib.output = vm.file_value(move f)
+    vm.set_field(io, "stdout", vm.lib.output)
+    f = File.new(STDERR)
+    f.writes = true
+    f.how = 0
+    let e = vm.file_value(move f)
+    vm.set_field(io, "stderr", e)
+}
+
+/// The file index of argument `i`, which may be closed.
+fn Vm.any_file(mut vm: Vm, a: Args, i: u64) -> u64 fails { Throw } {
+    let v = vm.arg(a, i)
+    if v.tag != UDATA || vm.uds[v.bits].kind != 1 { fail vm.arg_type_error(a, i, "FILE*") }
+    vm.uds[v.bits].data
+}
+/// A closed file has data -1, so that its index can serve again.
+priv const CLOSED: u64 = 0xffffffffffffffff
+
+fn Vm.a_file(mut vm: Vm, a: Args, i: u64) -> u64 fails { Throw } {
+    let f = vm.any_file(a, i)?
+    if f == CLOSED { fail vm.error("attempt to use a closed file") }
+    f
+}
+fn Vm.default_file(mut vm: Vm, out: bool) -> u64 fails { Throw } {
+    let v = if out { vm.lib.output } else { vm.lib.input }
+    let f = vm.uds[v.bits].data
+    if f == CLOSED { fail vm.error(if out { "default output file is closed" } else { "default input file is closed" }) }
+    f
+}
+
+priv fn mode_ok(m: [u8]) -> bool {
+    let i: u64 = 1
+    if m.len() == 0 || !(m[0] == 'r' || m[0] == 'w' || m[0] == 'a') { return false }
+    if i < m.len() && m[i] == '+' { i += 1 }
+    if i < m.len() && m[i] == 'b' { i += 1 }
+    i == m.len()
+}
+
+/// Opens `path`; an error number when it cannot.
+fn Vm.open_file(mut vm: Vm, path: str, mode: [u8]) -> Result<Value, i32> needs { Sys } {
+    let plus = std.bytes.find_byte_opt(mode, '+') is .Some(_)
+    let f = File.new(DISK)
+    f.reads = mode[0] == 'r' || plus
+    f.writes = mode[0] != 'r' || plus
+    f.append = mode[0] == 'a'
+    let how: std.sys.OpenHow = match mode[0] {
+        'r' => if plus { .ReadWrite } else { .Read },
+        'w' => if plus { .ReadWriteCreateTrunc } else { .Truncate },
+        _ => if plus { .ReadWriteCreate } else { .Append },
+    }
+    let e = try {
+        let fd = std.sys.Fs.open(path, how)?
+        let st = try { Option.Some(std.sys.Fs.stat_fd(fd)?) } catch { std.sys.IoError { .. } => .None }
+        if st is .Some(s) && s.kind == .File {
+            f.seeks = true
+            if f.append && !plus { f.pos = s.len }
+        }
+        f.fd = std.os.into_raw(move fd)
+        0
+    } catch { std.sys.IoError { kind, .. } => errno_of(kind) }
+    if e != 0 { return .Err(e) }
+    .Ok(vm.file_value(move f))
+}
+
+fn Vm.open_or_fail(mut vm: Vm, name: Value, mode: [u8]) -> Value needs { Sys } fails { Throw } {
+    let path = vm.text(name.bits.to_u32())
+    match vm.open_file(path, mode) {
+        .Ok(v) => v,
+        .Err(e) => fail vm.error("cannot open file '$path' (${errno_text(e)})"),
+    }
+}
+
+/// Closes file `i`; its error number. For a pipe, `status` and `signal` tell how the command ended.
+fn Vm.close_file(mut vm: Vm, i: u64) -> i32 needs { Sys } {
+    let e = vm.flush_file(i)
+    match vm.lib.files[i].kind {
+        DISK => {
+            let c = try { std.sys.Fs.close(std.os.from_raw(vm.lib.files[i].fd))?; 0 } catch { std.sys.IoError { kind, .. } => errno_of(kind) }
+            if e == 0 { e = c }
+        }
+        PIPE => {
+            if vm.lib.files[i].writes {
+                let tmp = vm.temp_name()
+                let data = (std.mem.replace(mut vm.lib.files[i].wbuf, std.bytes.Bytes.new())).into_vec()
+                try { std.sys.Fs.write(tmp, data)? } catch { std.sys.IoError { kind, .. } => { e = errno_of(kind) } }
+                if e == 0 { e = vm.run_command("{ ${vm.lib.files[i].cmd}\n} < $tmp", i) }
+                std.sys.Fs.remove(tmp) ?? ()
+            }
+        }
+        _ => (),
+    }
+    vm.lib.files[i].open = false
+    e
+}
+
+/// Runs a shell command with the program's own streams; how it ended goes to file `i`.
+fn Vm.run_command(mut vm: Vm, cmd: str, i: u64) -> i32 needs { Sys } {
+    let _ = vm.flush_file(1)
+    let c = std.sys.shell_command(cmd)
+    c.stdout = .Inherit
+    c.stderr = .Inherit
+    try {
+        let r = std.sys.Process.run_status(c)?
+        vm.set_status(i, r.status)
+        0
+    } catch { std.sys.IoError { kind, .. } => errno_of(kind) }
+}
+
+fn Vm.set_status(mut vm: Vm, i: u64, x: std.sys.Exit) {
+    match x {
+        .Code { code } => { vm.lib.files[i].status = code.to_i32(); vm.lib.files[i].signal = false }
+        .Signal { number } => { vm.lib.files[i].status = number.to_i32(); vm.lib.files[i].signal = true }
+        .Unknown => { vm.lib.files[i].status = 1; vm.lib.files[i].signal = false }
+    }
+}
+
+/// true or nil, "exit" or "signal", and the code.
+fn Vm.exit_result(mut vm: Vm, a: Args, i: u64) -> u64 {
+    let st = vm.lib.files[i].status
+    let sig = vm.lib.files[i].signal
+    let what = vm.str(if sig { "signal" } else { "exit" })
+    vm.ret3(a, if st == 0 && !sig { Value.bool(true) } else { VNIL }, what, Value.int(st.to_i64()))
+}
+
+/// A name in the temporary directory that nothing uses.
+pub fn Vm.temp_name(mut vm: Vm) -> str needs { Sys } {
+    loop {
+        let r = vm.next_random()
+        let name = "/tmp/lua_${r % 2821109907456}"
+        if !(std.sys.Fs.exists(name) ?? false) { return name }
+    }
+}
+
+fn Vm.close_value(mut vm: Vm, a: Args, v: Value) -> u64 needs { Sys } {
+    let i = vm.uds[v.bits].data
+    if i < 3 {
+        let m = vm.str(b"cannot close standard file")
+        return vm.ret2(a, VNIL, m)
+    }
+    vm.uds[v.bits].data = CLOSED
+    let e = vm.close_file(i)
+    vm.lib.free_files.push(i.to_u32())
+    if vm.lib.files[i].kind == PIPE && e == 0 { return vm.exit_result(a, i) }
+    vm.io_result(a, e, "")
+}
+
+/// The `io` functions, by place in the list `IO`.
+pub fn Vm.io(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails { Throw } {
+    match op {
+        0 => {
+            if vm.arg(a, 1).tag == ABSENT { let _ = vm.default_file(true)?; return vm.close_value(a, vm.lib.output) }
+            let _ = vm.a_file(a, 1)?
+            vm.close_value(a, vm.arg(a, 1))
+        }
+        1 => { let i = vm.default_file(true)?; let e = vm.flush_file(i); vm.io_result(a, e, "") }
+        2 | 5 => {
+            let v = vm.arg(a, 1)
+            if !v.none_or_nil() {
+                if v.tag == STR || v.is_num() { let s = vm.need_str(a, 1)?; v = vm.open_or_fail(s, if op == 2 { "r" } else { "w" })? } else { let _ = vm.a_file(a, 1)? }
+                if op == 2 { vm.lib.input = v } else { vm.lib.output = v }
+            }
+            vm.ret(a, if op == 2 { vm.lib.input } else { vm.lib.output })
+        }
+        3 => {
+            let own = !vm.arg(a, 1).none_or_nil()
+            let v = if own { let s = vm.need_str(a, 1)?; vm.open_or_fail(s, b"r")? } else { let _ = vm.default_file(false)?; vm.lib.input }
+            if a.n < 2 { vm.x.top = a.base + 1 }
+            vm.put(a.base, v)
+            let f = vm.lines_iter(a, v, own)?
+            if own { let n = vm.ret3(a, f, VNIL, VNIL); vm.put(a.base + 2, v); n + 1 } else { vm.ret(a, f) }
+        }
+        4 => {
+            let s = vm.need_str(a, 1)?
+            let m = vm.opt_str(a, 2, b"r")?
+            if !mode_ok(vm.bytes(m)) { fail vm.arg_error(2, "invalid mode") }
+            let mode = std.bytes.Bytes.new()
+            mode.push_bytes(vm.bytes(m))
+            let path = vm.text(s.bits.to_u32())
+            match vm.open_file(path, mode) { .Ok(v) => vm.ret(a, v), .Err(e) => vm.io_result(a, e, path) }
+        }
+        6 => {
+            let s = vm.need_str(a, 1)?
+            let m = vm.opt_str(a, 2, b"r")?
+            let r = std.bytes.eq(vm.bytes(m), b"r")
+            if !r && !std.bytes.eq(vm.bytes(m), b"w") { fail vm.arg_error(2, "invalid mode") }
+            let f = File.new(PIPE)
+            f.reads = r
+            f.writes = !r
+            f.cmd = vm.text(s.bits.to_u32())
+            if r {
+                let _ = vm.flush_file(1)
+                let c = std.sys.shell_command(f.cmd)
+                c.stderr = .Inherit
+                let e = try {
+                    let o = std.sys.run_bytes(c, 1 << 31)?
+                    f.rbuf.push_bytes(o.stdout)
+                    match o.status { .Code { code } => { f.status = code.to_i32() }, .Signal { number } => { f.status = number.to_i32(); f.signal = true }, .Unknown => { f.status = 1 } }
+                    0
+                } catch { std.sys.IoError { kind, .. } => errno_of(kind) }
+                if e != 0 { return vm.io_result(a, e, vm.text(s.bits.to_u32())) }
+            }
+            let v = vm.file_value(move f)
+            vm.ret(a, v)
+        }
+        7 => { let i = vm.default_file(false)?; vm.read_items(a, i, 1)? }
+        8 => {
+            let name = vm.temp_name()
+            let r = vm.open_file(name, b"w+")
+            std.sys.Fs.remove(name) ?? ()
+            match r { .Ok(v) => vm.ret(a, v), .Err(e) => vm.io_result(a, e, name) }
+        }
+        9 => {
+            let v = vm.need_any(a, 1)?
+            if v.tag != UDATA || vm.uds[v.bits].kind != 1 { return vm.ret(a, VNIL) }
+            vm.ret_str(a, if vm.uds[v.bits].data == CLOSED { "closed file" } else { "file" })
+        }
+        _ => { let i = vm.default_file(true)?; vm.write_items(a, i, 1, vm.lib.output)? }
+    }
+}
+
+/// The file methods, by place in the list `FILE`.
+pub fn Vm.file_method(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails { Throw } {
+    if op == 7 {
+        let i = vm.any_file(a, 1)?
+        if i != CLOSED { if i < 3 { let _ = vm.flush_file(i) } else { let _ = vm.close_value(a, vm.arg(a, 1)) } }
+        return 0
+    }
+    if op == 8 {
+        let i = vm.any_file(a, 1)?
+        if i == CLOSED { return vm.ret_str(a, b"file (closed)") }
+        vm.buf.clear()
+        vm.buf.push_str("file (")
+        push_address(mut vm.buf, vm.arg(a, 1))
+        vm.buf.push_byte(')')
+        return vm.ret_buf(a)
+    }
+    let i = vm.a_file(a, 1)?
+    match op {
+        0 => vm.close_value(a, vm.arg(a, 1)),
+        1 => { let e = vm.flush_file(i); vm.io_result(a, e, "") }
+        2 => { let f = vm.lines_iter(a, vm.arg(a, 1), false)?; vm.ret(a, f) }
+        3 => vm.read_items(a, i, 2)?,
+        4 => {
+            let how = if vm.arg(a, 2).none_or_nil() { 1 } else { vm.option(a, 2, "set cur end")? }
+            let off = vm.opt_int(a, 3, 0)?
+            let e = vm.flush_file(i)
+            if e != 0 { return vm.io_result(a, e, "") }
+            if !vm.lib.files[i].seeks { return vm.io_result(a, 29, "") }
+            vm.unread(i)
+            let from: i64 = 0
+            if how == 1 { from = vm.lib.files[i].pos.to_i64() }
+            if how == 2 {
+                let fd = std.os.from_raw(vm.lib.files[i].fd)
+                from = (std.sys.Fs.size(fd) ?? 0).to_i64()
+                let _ = std.os.into_raw(move fd)
+            }
+            if off > std.i64.MAX - from || from + off < 0 { return vm.io_result(a, 22, "") }
+            vm.lib.files[i].pos = (from + off).to_u64()
+            vm.ret(a, Value.int(from + off))
+        }
+        5 => {
+            if vm.arg(a, 2).none_or_nil() { fail vm.arg_type_error(a, 2, "string") }
+            let how = vm.option(a, 2, "no full line")?
+            let _ = vm.opt_int(a, 3, 0)?
+            let e = vm.flush_file(i)
+            vm.lib.files[i].how = how.to_u8()
+            vm.io_result(a, e, "")
+        }
+        _ => vm.write_items(a, i, 2, vm.arg(a, 1))?,
+    }
+}
+
+fn Vm.write_items(mut vm: Vm, a: Args, i: u64, first: u64, me: Value) -> u64 needs { Sys } fails { Throw } {
+    let total: i64 = 0
+    for k in first..a.n + 1 {
+        let v = vm.arg(a, k)
+        let s = if v.is_num() { v } else { vm.need_str(a, k)? }
+        let e: i32 = if vm.lib.files[i].writes { 0 } else { 9 }
+        if e == 0 {
+            if vm.lib.files[i].rbuf.len() > 0 { vm.unread(i) }
+            let before = vm.lib.files[i].wbuf.len()
+            if s.tag == STR { vm.lib.files[i].wbuf.push_bytes(vm.s.view(s.bits)) } else { push_num(mut vm.lib.files[i].wbuf, s) }
+            total += (vm.lib.files[i].wbuf.len() - before).to_i64()
+            e = vm.after_write(i)
+        }
+        if e != 0 {
+            let _ = vm.io_result(a, e, "")
+            vm.put(a.base + 2, Value.int(0))
+            return 4
+        }
+    }
+    vm.ret(a, me)
+}
+
+/// Reads what the formats from argument `first` on ask for.
+fn Vm.read_items(mut vm: Vm, a: Args, i: u64, first: u64) -> u64 needs { Sys } fails { Throw } {
+    // Results collect above the arguments, then move down.
+    let at = vm.x.top
+    let err: i32 = 0
+    if a.n < first {
+        let v = vm.read_line(i, true, mut err)
+        if err != 0 { return vm.io_result(a, err, "") }
+        return vm.ret(a, v)
+    }
+    for k in first..a.n + 1 {
+        let f = vm.arg(a, k)
+        let v = VNIL
+        if f.is_num() {
+            let n = vm.need_int(a, k)?.to_u64()
+            v = vm.read_count(i, n, mut err)
+        } else {
+            let s = vm.need_str(a, k)?
+            let o = vm.bytes(s)
+            let j: u64 = if o.len() > 0 && o[0] == '*' { 1 } else { 0 }
+            let c: u8 = if j < o.len() { o[j] } else { 0 }
+            match c {
+                'n' => { v = vm.read_number(i, mut err) }
+                'l' => { v = vm.read_line(i, true, mut err) }
+                'L' => { v = vm.read_line(i, false, mut err) }
+                'a' => {
+                    v = vm.read_count(i, 0xffffffffffffffff, mut err)
+                    if v.is_nil() { v = vm.str(b"") }
+                }
+                _ => fail vm.arg_error(k, "invalid format"),
+            }
+        }
+        if err != 0 { return vm.io_result(a, err, "") }
+        vm.ensure(vm.x.top)?
+        let _ = vm.push(v)
+        if v.is_nil() { break }
+    }
+    let n = vm.x.top - at
+    for k in 0..n { vm.put(a.base - 1 + k, vm.at(at + k)) }
+    n
+}
+
+/// Whether there is a byte to read.
+fn Vm.more(mut vm: Vm, i: u64, mut err: i32) -> bool needs { Sys } {
+    if vm.lib.files[i].rpos < vm.lib.files[i].rbuf.len() { return true }
+    err = vm.fill(i)
+    vm.lib.files[i].rpos < vm.lib.files[i].rbuf.len()
+}
+
+/// Takes the bytes up to `to` out of the read buffer.
+fn Vm.take(mut vm: Vm, i: u64, to: u64, skip: u64) -> Value {
+    let from = vm.lib.files[i].rpos
+    let id = vm.s.intern(vm.lib.files[i].rbuf.view_range(from, to))
+    vm.lib.files[i].rpos = to + skip
+    // Reading the same text again makes no new string, but such a loop must still reach the collector.
+    vm.t.fresh += to - from + 32
+    Value.string(id)
+}
+
+fn Vm.read_line(mut vm: Vm, i: u64, chop: bool, mut err: i32) -> Value needs { Sys } {
+    if !vm.more(i, mut err) { return VNIL }
+    let seen: u64 = 0
+    loop {
+        let n = vm.lib.files[i].rbuf.len()
+        let from = vm.lib.files[i].rpos
+        let e = std.bytes.find_byte(vm.lib.files[i].rbuf, from + seen, n, '\n')
+        if e < n { return if chop { vm.take(i, e, 1) } else { vm.take(i, e + 1, 0) } }
+        seen = n - from
+        err = vm.fill(i)
+        if vm.lib.files[i].rbuf.len() == vm.lib.files[i].rpos + seen { return vm.take(i, vm.lib.files[i].rbuf.len(), 0) }
+    }
+}
+
+fn Vm.read_count(mut vm: Vm, i: u64, want: u64, mut err: i32) -> Value needs { Sys } {
+    if !vm.more(i, mut err) { return VNIL }
+    if want == 0 { return vm.str(b"") }
+    loop {
+        let have = vm.lib.files[i].rbuf.len() - vm.lib.files[i].rpos
+        if have >= want { let to = vm.lib.files[i].rpos + want; return vm.take(i, to, 0) }
+        err = vm.fill(i)
+        if vm.lib.files[i].rbuf.len() - vm.lib.files[i].rpos == have { return vm.take(i, vm.lib.files[i].rbuf.len(), 0) }
+    }
+}
+
+fn Vm.peek(mut vm: Vm, i: u64, mut err: i32) -> u8 needs { Sys } { if vm.more(i, mut err) { vm.lib.files[i].rbuf.byte(vm.lib.files[i].rpos) } else { 0 } }
+
+/// Moves one byte from the file to `out`, up to 200 of them.
+fn Vm.accept(mut vm: Vm, i: u64, mut out: std.bytes.Bytes) -> bool {
+    if out.len() >= 200 { out.clear(); out.push_byte('?'); return false }
+    out.push_byte(vm.lib.files[i].rbuf.byte(vm.lib.files[i].rpos))
+    vm.lib.files[i].rpos += 1
+    true
+}
+
+fn Vm.read_number(mut vm: Vm, i: u64, mut err: i32) -> Value needs { Sys } {
+    while vm.more(i, mut err) && is_space(vm.peek(i, mut err)) { vm.lib.files[i].rpos += 1 }
+    let out = std.bytes.Bytes.new()
+    let hex = false
+    let count: u64 = 0
+    let c = vm.peek(i, mut err)
+    if c == '+' || c == '-' { let _ = vm.accept(i, mut out) }
+    if vm.peek(i, mut err) == '0' {
+        let _ = vm.accept(i, mut out)
+        if vm.peek(i, mut err) | 0x20 == 'x' { let _ = vm.accept(i, mut out); hex = true } else { count = 1 }
+    }
+    count += vm.read_digits(i, hex, mut out, mut err)
+    if vm.peek(i, mut err) == '.' { let _ = vm.accept(i, mut out); count += vm.read_digits(i, hex, mut out, mut err) }
+    if count > 0 && vm.peek(i, mut err) | 0x20 == (if hex { 'p' } else { 'e' }) {
+        let _ = vm.accept(i, mut out)
+        c = vm.peek(i, mut err)
+        if c == '+' || c == '-' { let _ = vm.accept(i, mut out) }
+        let _ = vm.read_digits(i, false, mut out, mut err)
+    }
+    str_to_num(out)
+}
+
+fn Vm.read_digits(mut vm: Vm, i: u64, hex: bool, mut out: std.bytes.Bytes, mut err: i32) -> u64 needs { Sys } {
+    let n: u64 = 0
+    loop {
+        let c = vm.peek(i, mut err)
+        if !(is_digit(c) || (hex && hex_val(c) != 99)) || !vm.accept(i, mut out) { return n }
+        n += 1
+    }
+}
+
+/// The iterator of `lines`: its own values are the file, whether to close it, and the formats.
+fn Vm.lines_iter(mut vm: Vm, a: Args, file: Value, own: bool) -> Value fails { Throw } {
+    if a.n > 251 { fail vm.arg_error(252, "too many arguments") }
+    let vals: Vec<Value> = [file, Value.bool(own)]
+    for k in 2..a.n + 1 { vals.push(vm.arg(a, k)) }
+    vm.native_closure(N_LINES, vals)
+}
+
+fn Vm.io_next_line(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let file = vm.own(0)
+    let i = vm.uds[file.bits].data
+    if i == CLOSED { fail vm.error("attempt to use a closed file") }
+    let me = vm.at(vm.nat)
+    let n = vm.clos[me.bits].up.len() - 1
+    vm.ensure(a.base + n)?
+    vm.put(a.base, file)
+    for k in 1..n { vm.put(a.base + k, vm.own(k + 1)) }
+    vm.x.top = a.base + n
+    let own = !vm.own(1).falsy()
+    let r = vm.read_items(Args { base: a.base, n }, i, 2)?
+    if !vm.at(a.base - 1).falsy() { return r }
+    if r > 1 { fail vm.error(vm.text(vm.at(a.base).bits.to_u32())) }
+    if own { let _ = vm.close_value(a, file) }
+    vm.ret(a, VNIL)
+}

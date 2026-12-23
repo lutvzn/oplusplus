@@ -1,0 +1,151 @@
+/// Binary chunks: `string.dump` and loading them back. The header is the reference's, so tools
+/// recognise it, but the version byte's format and all that follows are O++'s own.
+/// As in the reference, only the shape is checked: a chunk made by hand can still stop the program.
+namespace opp
+
+priv const HEAD: [u8; 40] = [
+    27, 0x4c, 0x75, 0x61, 0x55, 0, 0x19, 0x93, 13, 10, 26, 10,
+    4, 0x88, 0xa9, 0xff, 0xff, 4, 0x78, 0x56, 0x34, 0x12,
+    8, 0x88, 0xa9, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    8, 0, 0, 0, 0, 0, 0x28, 0x77, 0xc0,
+]
+
+priv struct Dumper { ids: std.Map<u32, u32>, strs: Vec<u32>, protos: Vec<u32> }
+
+fn Vm.gather(vm: Vm, mut d: Dumper, p: u32) {
+    for i in 0..vm.protos[p].kids.len() { vm.gather(mut d, vm.protos[p].kids[i]) }
+    d.protos.push(p)
+}
+
+/// A string's place in the chunk's list, from 1; 0 for none. Each string is written once.
+priv fn Dumper.str(mut d: Dumper, id: u32) -> u32 {
+    if id == 0 { return 0 }
+    let at = d.ids.get(id) ?? 0
+    if at != 0 { return at }
+    d.strs.push(id)
+    let i = d.strs.len().to_u32()
+    d.ids.insert(id, i)
+    i
+}
+
+pub fn Vm.dump(vm: Vm, main: u32, strip: bool, mut out: std.bytes.Bytes) {
+    let d = Dumper { ids: std.Map.new(), strs: [], protos: [] }
+    vm.gather(mut d, main)
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(d.protos.len().to_u32())
+    let place: std.Map<u32, u32> = std.Map.new()
+    for n in 0..d.protos.len() {
+        let id = d.protos[n]
+        let h = vm.hot[id]
+        place.insert(id, n.to_u32())
+        b.push_byte(h.params)
+        b.push_byte(h.stack)
+        b.push_byte(h.flags)
+        b.push_u32_le(vm.protos[id].line)
+        b.push_u32_le(vm.protos[id].last_line)
+        b.push_u32_le(if strip { 0 } else { d.str(vm.protos[id].source) })
+        b.push_u32_le(h.ncode)
+        for i in 0..h.ncode { b.push_u64_le(vm.code[h.code + i]) }
+        b.push_u32_le(h.nk)
+        for i in 0..h.nk {
+            let v = vm.k[h.k + i]
+            b.push_byte(v.tag.to_u8())
+            if v.tag == STR { b.push_u32_le(d.str(v.bits.to_u32())) } else if v.is_num() { b.push_u64_le(v.bits) }
+        }
+        b.push_u32_le(vm.protos[id].kids.len().to_u32())
+        for i in 0..vm.protos[id].kids.len() { b.push_u32_le(place.get(vm.protos[id].kids[i]) ?? 0) }
+        b.push_u32_le(vm.protos[id].ups.len().to_u32())
+        for i in 0..vm.protos[id].ups.len() {
+            let u = vm.protos[id].ups[i]
+            b.push_u32_le(if strip { 0 } else { d.str(u.name) })
+            b.push_byte(if u.in_stack { 1 } else { 0 })
+            b.push_byte(u.idx)
+            b.push_byte(u.kind)
+        }
+        if strip { b.push_u32_le(0); b.push_u32_le(0); continue }
+        b.push_u32_le(vm.protos[id].lines.len().to_u32())
+        for i in 0..vm.protos[id].lines.len() { b.push_u32_le(vm.protos[id].lines[i]) }
+        b.push_u32_le(vm.protos[id].locs.len().to_u32())
+        for i in 0..vm.protos[id].locs.len() {
+            let l = vm.protos[id].locs[i]
+            b.push_u32_le(d.str(l.name))
+            b.push_u32_le(l.from)
+            b.push_u32_le(l.to)
+        }
+    }
+    out.push_bytes(HEAD)
+    out.push_u32_le(d.strs.len().to_u32())
+    for i in 0..d.strs.len() {
+        let s = vm.s.view(d.strs[i].to_u64())
+        out.push_u32_le(s.len().to_u32())
+        out.push_bytes(s)
+    }
+    out.push_bytes(b)
+}
+
+@derive(Copy)
+priv struct Cut { at: u64 }
+
+priv fn Cut.byte(mut c: Cut, s: [u8]) -> u8 fails { std.Malformed } {
+    if c.at >= s.len() { fail std.Malformed { at: c.at } }
+    c.at += 1
+    s[c.at - 1]
+}
+priv fn Cut.word(mut c: Cut, s: [u8], n: u64) -> u64 fails { std.Malformed } {
+    if s.len() - c.at < n { fail std.Malformed { at: c.at } }
+    let v: u64 = 0
+    for i in 0..n { v |= s[c.at + i].to_u64() << (i * 8) }
+    c.at += n
+    v
+}
+/// A count of items of at least `size` bytes each.
+priv fn Cut.count(mut c: Cut, s: [u8], size: u64) -> u64 fails { std.Malformed } {
+    let n = c.word(s, 4)?
+    if n > (s.len() - c.at) / size { fail std.Malformed { at: c.at } }
+    n
+}
+priv fn Cut.str(mut c: Cut, s: [u8], names: Vec<u32>) -> u32 fails { std.Malformed } {
+    let i = c.word(s, 4)?
+    if i > names.len() { fail std.Malformed { at: c.at } }
+    if i == 0 { 0 } else { names[i - 1] }
+}
+
+pub fn undump(mut strs: Strs, s: [u8], _source: u32) -> Vec<Proto> fails { std.Malformed } {
+    if s.len() < HEAD.len() || !std.bytes.eq(s[0..HEAD.len()], HEAD) { fail std.Malformed { at: 0 } }
+    let c = Cut { at: HEAD.len() }
+    let names: Vec<u32> = []
+    for _i in 0..c.count(s, 4)? {
+        let n = c.count(s, 1)?
+        names.push(strs.intern(s[c.at..c.at + n]))
+        c.at += n
+    }
+    let list: Vec<Proto> = []
+    let total = c.count(s, 30)?
+    if total == 0 { fail std.Malformed { at: c.at } }
+    for n in 0..total {
+        let p = Proto.new(0, 0)
+        p.params = c.byte(s)?
+        p.stack = c.byte(s)?
+        p.flags = c.byte(s)?
+        p.line = c.word(s, 4)?.to_u32()
+        p.last_line = c.word(s, 4)?.to_u32()
+        p.source = c.str(s, names)?
+        for _i in 0..c.count(s, 8)? { p.code.push(c.word(s, 8)?) }
+        for _i in 0..c.count(s, 1)? {
+            let tag = c.byte(s)?.to_u32()
+            if tag > STR { fail std.Malformed { at: c.at } }
+            let bits: u64 = if tag == STR { c.str(s, names)?.to_u64() } else if tag == INT || tag == FLT { c.word(s, 8)? } else { 0 }
+            p.k.push(Value { bits, tag })
+        }
+        for _i in 0..c.count(s, 4)? {
+            let k = c.word(s, 4)?
+            if k >= n { fail std.Malformed { at: c.at } }
+            p.kids.push(k.to_u32())
+        }
+        for _i in 0..c.count(s, 7)? { p.ups.push(UpDesc { name: c.str(s, names)?, in_stack: c.byte(s)? != 0, idx: c.byte(s)?, kind: c.byte(s)? }) }
+        for _i in 0..c.count(s, 4)? { p.lines.push(c.word(s, 4)?.to_u32()) }
+        for _i in 0..c.count(s, 12)? { p.locs.push(LocVar { name: c.str(s, names)?, from: c.word(s, 4)?.to_u32(), to: c.word(s, 4)?.to_u32() }) }
+        list.push(move p)
+    }
+    list
+}

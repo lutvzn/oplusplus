@@ -1,0 +1,314 @@
+/// The `opp_*` functions.
+///
+/// `opp_open` returns a handle; 0 is never one. Each state has a stack of values that C pushes to and
+/// reads from. Index 1 is the first value and -1 the last; a callback sees only its arguments and
+/// what it pushes itself. Strings are bytes with a length, copied both ways, so C never holds
+/// memory of the interpreter.
+///
+/// Functions return -1 for a handle that is closed or in use by another thread, and for a wrong
+/// index. Table access is raw; use `opp_eval` where metamethods matter. A state may move between
+/// threads but serves one at a time.
+namespace opp.cabi
+
+priv struct State {
+    vm: opp.Vm
+    /// Where the running callback's values start in `vm.gc.pins`, which is the value stack.
+    base: u64
+    /// A callback is running.
+    calling: bool
+    /// The box with this state's `Fns`.
+    fns: u64
+}
+
+/// The addresses of a state's C functions. Lua closures hold places in this list, because a script
+/// can change a closure's values through `debug` and must not get to choose an address.
+priv struct Fns { list: Vec<u64> }
+
+/// Calls the C function at address `f`.
+priv extern service Callback { @indirect priv fn call(f: u64, handle: u64, ctx: u64) -> i32; }
+
+/// Below `opp.SLACK`, the room every native has on the stack.
+priv const MAX_RESULTS: u64 = 500
+
+priv layer Calls: opp.Host needs { Callback } {
+    /// The one host function: its upvalues are the state's handle, its `Fns`, the place in there, and `ctx`.
+    fn call(mut vm: opp.Vm, id: u32, a: opp.Args) -> i64 {
+        let handle = vm.own(0).bits
+        let fns = vm.own(1).bits
+        let at = vm.own(2).bits
+        let ctx = vm.own(3).bits
+        let f = std.hot.with_box<Fns, u64>(fns, |t: Fns| -> u64 { t.list[at] })
+        let base = vm.gc.pins.len()
+        for i in 0..a.n { let v = vm.at(a.base + i); vm.gc.pins.push(v) }
+        // The state goes back under its handle meanwhile, so that the function can use all of `opp_*`.
+        let own = std.mem.replace(mut vm, opp.Vm.blank(0))
+        let _ = std.hot.try_box_put<State>(handle, State { vm: move own, base, calling: true, fns })
+        let n = Callback.call(f, handle, ctx)
+        // Traps if another thread has the state now, which the rules above forbid.
+        let State { vm: back, .. } = std.hot.box_take<State>(handle)
+        vm = move back
+        let len = vm.gc.pins.len()
+        if n < 0 {
+            vm.err = if len > base { vm.gc.pins[len - 1] } else { vm.str("error in a C function") }
+            vm.gc.pins.truncate(base)
+            return -1
+        }
+        let count = std.num.min(n.to_u64(), len - base)
+        vm.gc.pins.truncate(base + (if count > MAX_RESULTS { 0 } else { len - base }))
+        if count > MAX_RESULTS { let _ = vm.error("too many results from a C function"); return -1 }
+        for i in 0..count { let v = vm.gc.pins[len - count + i]; vm.put(a.base - 1 + i, v) }
+        vm.gc.pins.truncate(base)
+        count.to_i64()
+    }
+}
+
+/// The place of index `i` in the value stack.
+priv fn State.slot(s: State, i: i32) -> Option<u64> {
+    let n = (s.vm.gc.pins.len() - s.base).to_i64()
+    let at = if i < 0 { n + i.to_i64() } else { i.to_i64() - 1 }
+    if at < 0 || at >= n { .None } else { .Some(s.base + at.to_u64()) }
+}
+priv fn State.get(s: State, i: i32) -> opp.Value { if s.slot(i) is .Some(at) { s.vm.gc.pins[at] } else { opp.VNIL } }
+priv fn State.push(mut s: State, v: opp.Value) { s.vm.gc.pins.push(v) }
+priv fn State.pop(mut s: State) -> Option<opp.Value> {
+    if s.vm.gc.pins.len() <= s.base { return .None }
+    let v = s.vm.gc.pins[s.vm.gc.pins.len() - 1]
+    s.vm.gc.pins.truncate(s.vm.gc.pins.len() - 1)
+    .Some(v)
+}
+priv fn State.table(s: State, i: i32) -> Option<u64> { let v = s.get(i); if v.tag == opp.TAB { .Some(v.bits) } else { .None } }
+
+/// Runs `f` on the state behind `h`; -1 if there is none.
+priv fn on(h: u64, f: |mut State| -> i32) -> i32 { std.hot.try_with_box_mut<State, i32>(h, f) ?? -1 }
+
+/// Calls the function that lies below `nargs` values, or with -1 compiles and runs `source`. Pushes
+/// the results, or on failure the error. Returns the number of results, or -1.
+priv fn run(h: u64, nargs: i64, source: [u8], name: [u8]) -> i32 needs { opp.Sys } {
+    let .Some(st) = std.hot.try_box_take<State>(h) else { return -1 }
+    let n: i32 = -1
+    let done = try { Option.Some(if nargs < 0 { st.vm.eval(source, std.text.from_utf8_lossy(name))? } else { st.call(nargs.to_u64())? }) } catch { opp.Throw { .. } => .None }
+    if done is .Some(vals) {
+        for v in vals { st.push(v) }
+        n = vals.len().to_i32()
+    } else {
+        let e = st.vm.err
+        st.push(e)
+    }
+    st.vm.flush_all()
+    let _ = std.hot.try_box_put<State>(h, move st)
+    n
+}
+priv fn State.call(mut s: State, nargs: u64) -> Vec<opp.Value> needs { opp.Sys } fails { opp.Throw } {
+    let at = s.vm.gc.pins.len() - nargs - 1
+    let f = s.vm.gc.pins[at]
+    let args: Vec<opp.Value> = []
+    for i in at + 1..s.vm.gc.pins.len() { args.push(s.vm.gc.pins[i]) }
+    s.vm.gc.pins.truncate(at)
+    s.vm.call(f, args)?
+}
+
+/// Makes a state with the standard libraries.
+@export("opp_open")
+pub fn opp_open() -> u64 {
+    let fns = std.hot.box_new<Fns>(Fns { list: [] })
+    std.hot.box_new<State>(State { vm: opp.Vm.new(), base: 0, calling: false, fns })
+}
+
+/// Runs pending finalizers and frees the state. Returns -1 while a callback of it is running.
+@export("opp_close")
+pub fn opp_close(h: u64) -> i32 {
+    let .Some(st) = std.hot.try_box_take<State>(h) else { return -1 }
+    if st.calling { let _ = std.hot.try_box_put<State>(h, move st); return -1 }
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess, opp.Host.None } { st.vm.close() }
+    let _ = std.hot.try_box_drop<Fns>(st.fns)
+    // An empty state goes back only to be dropped, which frees the handle.
+    let _ = std.hot.try_box_put<State>(h, State { vm: opp.Vm.blank(0), base: 0, calling: false, fns: 0 })
+    let _ = std.hot.try_box_drop<State>(h)
+    0
+}
+
+/// Compiles and runs Lua source. `name` is for error messages: `=label` or `@file`. Pushes the
+/// results and returns how many, or pushes the error message with its traceback and returns -1.
+@export("opp_eval")
+pub fn opp_eval(h: u64, source: [u8], name: [u8]) -> i32 {
+    provide { std.Unsafe } { provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess, Callback } { provide { Calls } { run(h, -1, source, name) } } }
+}
+
+/// Calls a function: push it, then `nargs` arguments. They are popped; the rest is as for `opp_eval`.
+@export("opp_call")
+pub fn opp_call(h: u64, nargs: u32) -> i32 {
+    let ready = on(h, |mut s: State| -> i32 { if s.vm.gc.pins.len() - s.base > nargs.to_u64() { 0 } else { -1 } })
+    if ready < 0 { return -1 }
+    provide { std.Unsafe } { provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess, Callback } { provide { Calls } { run(h, nargs.to_i64(), "", "") } } }
+}
+
+priv fn word(x: u64) -> opp.Value { opp.Value { bits: x, tag: opp.INT } }
+
+/// Pushes a Lua function that calls `f(handle, ctx)`. It finds its arguments at 1 to `opp_top` and
+/// returns how many of the last pushed values are its results, or -1 to raise the last one as an error.
+@export("opp_push_function")
+pub fn opp_push_function(h: u64, f: std.ffi.CFn<fn(u64, u64) -> i32>, ctx: u64) -> i32 {
+    if f.is_null() { return -1 }
+    let fns = std.hot.try_with_box_mut<State, u64>(h, |mut s: State| -> u64 { s.fns }) ?? 0
+    if fns == 0 { return -1 }
+    let at = std.hot.with_box_mut<Fns, u64>(fns, |mut t: Fns| -> u64 {
+        for i in 0..t.list.len() { if t.list[i] == f.raw() { return i } }
+        t.list.push(f.raw())
+        t.list.len() - 1
+    })
+    on(h, |mut s: State| -> i32 {
+        let v = s.vm.native_closure(opp.HOST, [word(h), word(fns), word(at), word(ctx)])
+        s.push(v)
+        0
+    })
+}
+
+/// The number of values on the stack.
+@export("opp_top")
+pub fn opp_top(h: u64) -> i32 { on(h, |mut s: State| -> i32 { (s.vm.gc.pins.len() - s.base).to_i32() }) }
+
+/// Pops `n` values.
+@export("opp_pop")
+pub fn opp_pop(h: u64, n: u32) -> i32 {
+    on(h, |mut s: State| -> i32 {
+        let len = s.vm.gc.pins.len()
+        if len - s.base < n.to_u64() { return -1 }
+        s.vm.gc.pins.truncate(len - n.to_u64())
+        0
+    })
+}
+
+/// The type at index `i`, with the numbers of Lua's own C API: 0 nil, 1 boolean, 3 number, 4 string,
+/// 5 table, 6 function, 7 userdata, 8 thread; also 2 for an integer. -1 if there is no value.
+@export("opp_type")
+pub fn opp_type(h: u64, i: i32) -> i32 {
+    on(h, |mut s: State| -> i32 {
+        if s.slot(i) is .None { return -1 }
+        match s.get(i).tag {
+            opp.NIL => 0,
+            opp.FALSE | opp.TRUE => 1,
+            opp.INT => 2,
+            opp.FLT => 3,
+            opp.STR => 4,
+            opp.TAB => 5,
+            opp.THR => 8,
+            opp.UDATA | opp.LIGHT => 7,
+            _ => 6,
+        }
+    })
+}
+
+/// 1 unless the value is nil or false; 0 too if there is none.
+@export("opp_to_boolean")
+pub fn opp_to_boolean(h: u64, i: i32) -> i32 { on(h, |mut s: State| -> i32 { if s.get(i).falsy() { 0 } else { 1 } }) }
+
+/// The number as an integer. 0 if it has no integer value; `opp_type` tells beforehand.
+@export("opp_to_integer")
+pub fn opp_to_integer(h: u64, i: i32) -> i64 {
+    std.hot.try_with_box_mut<State, i64>(h, |mut s: State| -> i64 { s.vm.to_int(s.get(i)) ?? 0 }) ?? 0
+}
+
+/// The number as a double, 0 for anything else.
+@export("opp_to_number")
+pub fn opp_to_number(h: u64, i: i32) -> f64 {
+    std.hot.try_with_box_mut<State, f64>(h, |mut s: State| -> f64 { let v = s.vm.to_num(s.get(i)); if v.is_nil() { 0.0 } else { opp.to_float(v) } }) ?? 0.0
+}
+
+/// Copies a string, or a number as text, into `out` as far as it fits, without a final zero.
+/// Returns its full length, or -1 for any other value.
+@export("opp_to_string")
+pub fn opp_to_string(h: u64, i: i32, mut out: [u8]) -> i64 {
+    let bytes = std.hot.try_with_box_mut<State, Option<std.bytes.Bytes>>(h, |mut s: State| -> Option<std.bytes.Bytes> {
+        let v = s.vm.to_str(s.get(i))
+        if v.is_nil() { return .None }
+        let b = std.bytes.Bytes.new()
+        b.push_bytes(s.vm.bytes(v))
+        .Some(move b)
+    }) ?? .None
+    let .Some(b) = bytes else { return -1 }
+    for k in 0..std.num.min(b.len(), out.len()) { out[k] = b.byte(k) }
+    b.len().to_i64()
+}
+
+@export("opp_push_nil")
+pub fn opp_push_nil(h: u64) -> i32 { on(h, |mut s: State| -> i32 { s.push(opp.VNIL); 0 }) }
+@export("opp_push_boolean")
+pub fn opp_push_boolean(h: u64, v: i32) -> i32 { on(h, |mut s: State| -> i32 { s.push(opp.Value.bool(v != 0)); 0 }) }
+@export("opp_push_integer")
+pub fn opp_push_integer(h: u64, v: i64) -> i32 { on(h, |mut s: State| -> i32 { s.push(opp.Value.int(v)); 0 }) }
+@export("opp_push_number")
+pub fn opp_push_number(h: u64, v: f64) -> i32 { on(h, |mut s: State| -> i32 { s.push(opp.Value.float(v)); 0 }) }
+@export("opp_push_string")
+pub fn opp_push_string(h: u64, v: [u8]) -> i32 { on(h, |mut s: State| -> i32 { let x = s.vm.str(v); s.push(x); 0 }) }
+/// Pushes a copy of the value at index `i`.
+@export("opp_push_value")
+pub fn opp_push_value(h: u64, i: i32) -> i32 { on(h, |mut s: State| -> i32 { if s.slot(i) is .None { return -1 }; let v = s.get(i); s.push(v); 0 }) }
+/// Pushes a new, empty table.
+@export("opp_push_table")
+pub fn opp_push_table(h: u64) -> i32 { on(h, |mut s: State| -> i32 { let t = s.vm.new_table(); s.push(t); 0 }) }
+
+/// Pushes the global `name`, nil if there is none.
+@export("opp_get_global")
+pub fn opp_get_global(h: u64, name: [u8]) -> i32 {
+    on(h, |mut s: State| -> i32 { let k = s.vm.str(name); let v = s.vm.t.v[s.vm.globals].get(k); s.push(v); 0 })
+}
+/// Pops a value and makes it the global `name`.
+@export("opp_set_global")
+pub fn opp_set_global(h: u64, name: [u8]) -> i32 {
+    on(h, |mut s: State| -> i32 {
+        let .Some(v) = s.pop() else { return -1 }
+        let k = s.vm.str(name)
+        let g = s.vm.globals.to_u64()
+        store(mut s, g, k, v)
+    })
+}
+priv fn store(mut s: State, t: u64, k: opp.Value, v: opp.Value) -> i32 {
+    try { s.vm.raw_set(t, k, v)?; 0 } catch { opp.Throw { .. } => -1 }
+}
+
+/// Pops a key and pushes that key's value in the table at index `i`, counted before the pop.
+@export("opp_get")
+pub fn opp_get(h: u64, i: i32) -> i32 {
+    on(h, |mut s: State| -> i32 {
+        let .Some(t) = s.table(i) else { return -1 }
+        let .Some(k) = s.pop() else { return -1 }
+        let v = s.vm.t.v[t].get(k)
+        s.push(v)
+        0
+    })
+}
+/// Pops a value, then a key, and stores them in the table at index `i`, counted before the pops.
+@export("opp_set")
+pub fn opp_set(h: u64, i: i32) -> i32 {
+    on(h, |mut s: State| -> i32 {
+        let .Some(t) = s.table(i) else { return -1 }
+        if s.vm.gc.pins.len() - s.base < 3 { return -1 }
+        let v = s.pop() ?? opp.VNIL
+        let k = s.pop() ?? opp.VNIL
+        store(mut s, t, k, v)
+    })
+}
+/// The length of the table or string at index `i`.
+@export("opp_len")
+pub fn opp_len(h: u64, i: i32) -> i64 {
+    std.hot.try_with_box_mut<State, i64>(h, |mut s: State| -> i64 {
+        let v = s.get(i)
+        if v.tag == opp.TAB { s.vm.t.v[v.bits].len().to_i64() } else if v.tag == opp.STR { s.vm.s.len(v.bits).to_i64() } else { -1 }
+    }) ?? -1
+}
+/// Goes through the table at index `i`, counted before the pop: pops a key (nil to begin), then
+/// pushes the next key and its value and returns 1. At the end it pushes nothing and returns 0.
+@export("opp_next")
+pub fn opp_next(h: u64, i: i32) -> i32 {
+    on(h, |mut s: State| -> i32 {
+        let .Some(t) = s.table(i) else { return -1 }
+        let .Some(k) = s.pop() else { return -1 }
+        let .Some(pos) = s.vm.t.v[t].pos_after(k) else { return -1 }
+        let .Some(at) = s.vm.t.v[t].seek(pos) else { return 0 }
+        let key = s.vm.t.v[t].key_at(at)
+        let v = s.vm.t.v[t].val_at(at)
+        s.push(key)
+        s.push(v)
+        1
+    })
+}

@@ -1,0 +1,1054 @@
+/// The parser half of the compiler. It generates code as it reads, after the reference's
+/// `lparser.c`, so errors name the same token and line.
+namespace opp
+
+priv const MAX_DEPTH: u32 = 200
+
+priv fn Func.new(source: u32, line: u32, first_var: i64, first_label: u64, serial: u32) -> Func {
+    Func { p: Proto.new(source, line), blocks: [], nact: 0, first_var, first_label, last_target: 0, free: 0, needs_close: false, serial }
+}
+
+/// Compiles `src`. The result's last function is the main one; `kids` index into the list.
+pub fn compile(mut s: Strs, src: [u8], source: u32, depth: u32, mut msg: std.bytes.Bytes) -> Vec<Proto> fails { Refused } {
+    let env = s.intern(b"_ENV")
+    let brk = s.intern(b"break")
+    let glb = s.intern(b"global")
+    let text = std.bytes.Bytes.with_capacity(src.len())
+    text.push_bytes(src)
+    let c = Comp {
+        s: std.mem.replace(mut s, Strs.empty())
+        src: move text
+        pos: 0
+        buf: std.bytes.Bytes.new()
+        msg: std.bytes.Bytes.new()
+        line: 1
+        last_line: 1
+        t: Token { t: 0, v: VNIL }
+        ahead: Token { t: TK_EOS, v: VNIL }
+        source
+        f: Func.new(source, 0, 0, 0, 0)
+        outer: []
+        vars: []
+        gotos: []
+        labels: []
+        ks: Map.new()
+        out: []
+        depth
+        serial: 0
+        env, brk, glb
+    }
+    let r = try c.main_func()
+    let Comp { s: pool, msg: text2, out, .. } = move c
+    s = move pool
+    match r {
+        .Ok(_) => move out,
+        .Err(e) => { msg = move text2; fail e }
+    }
+}
+
+priv fn Comp.main_func(mut c: Comp) fails { Refused } {
+    c.enter_block(0)
+    c.set_vararg()
+    c.f.p.ups.push(UpDesc { name: c.env, in_stack: true, idx: 0, kind: VAR_REG })
+    c.next()?
+    c.stat_list()?
+    c.check(TK_EOS)?
+    let _ = c.close_func()?
+}
+
+priv fn Comp.enter(mut c: Comp) fails { Refused } {
+    c.depth += 1
+    if c.depth > MAX_DEPTH { fail c.lex_error("C stack overflow", 0) }
+}
+
+priv fn Comp.accept(mut c: Comp, t: i64) -> bool fails { Refused } {
+    if c.t.t != t { return false }
+    c.next()?
+    true
+}
+
+priv fn Comp.check(mut c: Comp, t: i64) fails { Refused } { if c.t.t != t { fail c.expected(t) } }
+
+priv fn Comp.need(mut c: Comp, t: i64) fails { Refused } { c.check(t)?; c.next()? }
+
+priv fn Comp.need_match(mut c: Comp, what: i64, who: i64, line: i64) fails { Refused } {
+    if c.accept(what)? { return }
+    if line == c.line { fail c.expected(what) }
+    let a = c.token_str(what)
+    let b = c.token_str(who)
+    fail c.syntax("$a expected (to close $b at line $line)")
+}
+
+priv fn Comp.name(mut c: Comp) -> u32 fails { Refused } {
+    c.check(TK_NAME)?
+    let id = c.t.v.bits.to_u32()
+    c.next()?
+    id
+}
+
+priv fn Comp.show(c: Comp, id: u32) -> str { std.text.from_utf8_lossy(c.s.view(id.to_u64())) }
+
+// Variables and scopes.
+
+priv fn Comp.new_var(mut c: Comp, name: u32, kind: u8) -> i64 {
+    c.vars.push(Var { name, kind, reg: 0, info: 0, v: VNIL })
+    c.vars.len().to_i64() - 1 - c.f.first_var
+}
+
+priv fn Comp.new_internal(mut c: Comp, name: str) { let id = c.s.intern(name); let _ = c.new_var(id, VAR_REG) }
+
+/// The first register free of the function's first `nact` variables.
+priv fn reg_level(vars: Vec<Var>, first: i64, nact: i64) -> i64 {
+    let i = first + nact
+    while i > first {
+        i -= 1
+        let v = vars[i.to_u64()]
+        if v.kind <= VAR_CLOSE { return v.reg + 1 }
+    }
+    0
+}
+
+pub fn Comp.vars_top(c: Comp) -> i64 { reg_level(c.vars, c.f.first_var, c.f.nact) }
+
+/// Starts the scope of the last `n` new variables.
+priv fn Comp.activate(mut c: Comp, n: i64) fails { Refused } {
+    let reg = c.vars_top()
+    for _i in 0..n.to_u64() {
+        let at = (c.f.first_var + c.f.nact).to_u64()
+        c.f.nact += 1
+        c.vars[at].reg = reg
+        reg += 1
+        c.vars[at].info = c.f.p.locs.len().to_i64()
+        c.f.p.locs.push(LocVar { name: c.vars[at].name, from: c.pc().to_u32(), to: 0 })
+        c.limit(reg, 200, "local variables")?
+    }
+}
+
+priv fn Comp.remove_vars(mut c: Comp, level: i64) {
+    while c.f.nact > level {
+        c.f.nact -= 1
+        let at = (c.f.first_var + c.f.nact).to_u64()
+        let v = c.vars[at]
+        if v.kind <= VAR_CLOSE { c.f.p.locs[v.info.to_u64()].to = c.pc().to_u32() }
+        c.vars.truncate(at)
+    }
+}
+
+/// Looks for `n` among the variables of the function `level` levels in. Until something is
+/// found, `var.info` says which global declaration rules: -1 none yet, -2 only named ones, else
+/// the innermost `global *`.
+priv fn Comp.search_var(c: Comp, level: u64, n: u32, mut var: Exp) -> bool {
+    let is_top = level == c.outer.len()
+    let first = if is_top { c.f.first_var } else { c.outer[level].first_var }
+    let i = first + (if is_top { c.f.nact } else { c.outer[level].nact })
+    while i > first {
+        i -= 1
+        let v = c.vars[i.to_u64()]
+        if v.kind >= VAR_GLOBAL {
+            if v.name == 0 {
+                if var.info < 0 { var.info = i }
+            } else if v.name == n {
+                var = Exp.new(V_GLOBAL, i)
+                return true
+            } else if var.info == -1 {
+                var.info = -2
+            }
+        } else if v.name == n {
+            if v.kind == VAR_CTC {
+                var = Exp.new(V_CONST, i)
+            } else {
+                var = Exp.new(if v.kind == VAR_VARARG { V_VARARG_VAR } else { V_LOCAL }, i - first)
+                var.tab = v.reg
+            }
+            return true
+        }
+    }
+    false
+}
+
+/// Notes that the block that declares variable `vidx` must close it.
+priv fn mark_upval(mut f: Func, vidx: i64) {
+    let i = f.blocks.len() - 1
+    while f.blocks[i].nact > vidx { i -= 1 }
+    f.blocks[i].upval = true
+    f.needs_close = true
+}
+
+priv fn Comp.mark_tbc(mut c: Comp) {
+    let i = c.f.blocks.len() - 1
+    c.f.blocks[i].upval = true
+    c.f.blocks[i].in_tbc = true
+    c.f.needs_close = true
+}
+
+priv fn find_up(ups: Vec<UpDesc>, n: u32) -> i64 {
+    for i in 0..ups.len() { if ups[i].name == n { return i.to_i64() } }
+    -1
+}
+
+priv fn Comp.find_name(mut c: Comp, level: u64, n: u32, mut var: Exp, base: bool) fails { Refused } {
+    let is_top = level == c.outer.len()
+    if c.search_var(level, n, mut var) {
+        if !base {
+            // Only an enclosing function gets here.
+            if var.k == V_VARARG_VAR { c.outer[level].p.flags |= F_VATAB; var.k = V_LOCAL }
+            if var.k == V_LOCAL { mark_upval(mut c.outer[level], var.info) }
+        }
+        return
+    }
+    let idx = if is_top { find_up(c.f.p.ups, n) } else { find_up(c.outer[level].p.ups, n) }
+    if idx < 0 {
+        if level > 0 { c.find_name(level - 1, n, mut var, false)? }
+        if var.k != V_LOCAL && var.k != V_UPVAL { return }
+        let d = if var.k == V_LOCAL {
+            let at = (c.outer[level - 1].first_var + var.info).to_u64()
+            UpDesc { name: n, in_stack: true, idx: var.tab.to_u8(), kind: c.vars[at].kind }
+        } else {
+            UpDesc { name: n, in_stack: false, idx: var.info.to_u8(), kind: c.outer[level - 1].p.ups[var.info.to_u64()].kind }
+        }
+        if is_top {
+            c.limit(c.f.p.ups.len().to_i64() + 1, 255, "upvalues")?
+            c.f.p.ups.push(d)
+            idx = c.f.p.ups.len().to_i64() - 1
+        } else {
+            c.outer[level].p.ups.push(d)
+            idx = c.outer[level].p.ups.len().to_i64() - 1
+            if idx >= 255 { fail c.syntax("too many upvalues (limit is 255) in function at line ${c.outer[level].p.line}") }
+        }
+    }
+    var = Exp.new(V_UPVAL, idx)
+}
+
+priv fn Comp.global_var(mut c: Comp, name: u32) -> Exp fails { Refused } {
+    let var = Exp.new(V_GLOBAL, -1)
+    c.find_name(c.outer.len(), c.env, mut var, true)?
+    if var.k == V_GLOBAL { fail c.semantic("_ENV is global when accessing variable '${c.show(name)}'") }
+    c.any_reg_up(mut var)?
+    c.indexed(mut var, Exp.str_lit(Value.string(name)))?
+    var
+}
+
+priv fn Comp.single_var(mut c: Comp) -> Exp fails { Refused } {
+    let name = c.name()?
+    let var = Exp.new(V_GLOBAL, -1)
+    c.find_name(c.outer.len(), name, mut var, true)?
+    if var.k != V_GLOBAL { return var }
+    let info = var.info
+    if info == -2 { fail c.semantic("variable '${c.show(name)}' not declared") }
+    var = c.global_var(name)?
+    if info != -1 && c.vars[info.to_u64()].kind == VAR_GLOBAL_CONST { var.ro = true }
+    var
+}
+
+priv fn Comp.check_writable(mut c: Comp, e: Exp) fails { Refused } {
+    let name: u32 = match e.k {
+        V_CONST => c.vars[e.info.to_u64()].name,
+        V_LOCAL | V_VARARG_VAR => {
+            let v = c.vars[(c.f.first_var + e.info).to_u64()]
+            if v.kind != VAR_REG { v.name } else { 0 }
+        }
+        V_UPVAL => {
+            let u = c.f.p.ups[e.info.to_u64()]
+            if u.kind != VAR_REG { u.name } else { 0 }
+        }
+        _ => if e.ro { c.f.p.k[e.key_str.to_u64()].bits.to_u32() } else { 0 },
+    }
+    if name != 0 { fail c.semantic("attempt to assign to const variable '${c.show(name)}'") }
+}
+
+priv fn Comp.adjust_assign(mut c: Comp, nvars: i64, nexps: i64, mut e: Exp) fails { Refused } {
+    let needed = nvars - nexps
+    c.check_regs(needed)?
+    if e.multi() {
+        c.set_returns(e, if needed + 1 < 0 { 0 } else { needed + 1 })?
+    } else {
+        if e.k != V_VOID { c.next_reg(mut e)? }
+        if needed > 0 { c.load_nil(c.f.free, needed) }
+    }
+    if needed > 0 { c.reserve(needed)? } else { c.f.free += needed }
+}
+
+// Labels and gotos.
+
+priv fn Comp.close_goto(mut c: Comp, g: u64, label: Label, up: bool) {
+    let gt = c.gotos[g]
+    let pc = gt.pc
+    if gt.close || (label.nact < gt.nact && up) {
+        c.f.p.code[(pc + 1).to_u64()] = c.f.p.code[pc.to_u64()]
+        c.f.p.code[pc.to_u64()] = mk(OP_CLOSE, label.top, 0, 0, 0)
+        pc += 1
+    }
+    c.patch(pc, label.pc)
+    let _ = c.gotos.remove_copy(g) ?? gt
+}
+
+priv fn Comp.find_label(c: Comp, name: u32, from: u64) -> Option<u64> {
+    for i in from..c.labels.len() { if c.labels[i].name == name { return .Some(i) } }
+    .None
+}
+
+priv fn Comp.new_goto(mut c: Comp, name: u32, line: i64) {
+    let pc = c.jump()
+    // Room for a CLOSE; the two swap if the jump turns out to need it.
+    let _ = c.abc(OP_CLOSE, 0, 1, 0)
+    c.gotos.push(Label { name, pc, line, nact: c.f.nact, top: c.vars_top(), close: false })
+}
+
+priv fn Comp.new_label(mut c: Comp, name: u32, line: i64, last: bool) {
+    let pc = c.label_here()
+    let nact = if last { c.f.blocks[c.f.blocks.len() - 1].nact } else { c.f.nact }
+    let top = reg_level(c.vars, c.f.first_var, nact)
+    c.labels.push(Label { name, pc, line, nact, top, close: false })
+}
+
+priv fn Comp.enter_block(mut c: Comp, looping: u8) {
+    let n = c.f.blocks.len()
+    let in_tbc = n > 0 && c.f.blocks[n - 1].in_tbc
+    c.f.blocks.push(Block { first_label: c.labels.len(), first_goto: c.gotos.len(), nact: c.f.nact, upval: false, looping, in_tbc })
+}
+
+priv fn Comp.leave_block(mut c: Comp) fails { Refused } {
+    let last = c.f.blocks.len() - 1
+    let b = c.f.blocks[last]
+    let level = reg_level(c.vars, c.f.first_var, b.nact)
+    if last > 0 && b.upval { let _ = c.abc(OP_CLOSE, level, 0, 0) }
+    c.f.free = level
+    // Jumps into a variable's scope, while its name is still known.
+    for g in b.first_goto..c.gotos.len() {
+        let gt = c.gotos[g]
+        let .Some(l) = c.find_label(gt.name, b.first_label) else { continue }
+        if gt.nact < c.labels[l].nact {
+            let v = c.vars[(c.f.first_var + gt.nact).to_u64()].name
+            let shown = if v == 0 { "*" } else { c.show(v) }
+            fail c.semantic("<goto ${c.show(gt.name)}> at line ${gt.line} jumps into the scope of '$shown'")
+        }
+    }
+    c.remove_vars(b.nact)
+    if b.looping == 2 { c.new_label(c.brk, 0, false) }
+    let i = b.first_goto
+    while i < c.gotos.len() {
+        if c.find_label(c.gotos[i].name, b.first_label) is .Some(l) {
+            c.close_goto(i, c.labels[l], b.upval)
+        } else {
+            if b.upval && c.gotos[i].top > level { c.gotos[i].close = true }
+            c.gotos[i].nact = b.nact
+            c.gotos[i].top = level
+            i += 1
+        }
+    }
+    c.labels.truncate(b.first_label)
+    if last == 0 && b.first_goto < c.gotos.len() {
+        let gt = c.gotos[b.first_goto]
+        fail c.semantic("no visible label '${c.show(gt.name)}' for <goto> at line ${gt.line}")
+    }
+    c.f.blocks.truncate(last)
+}
+
+priv fn Comp.open_func(mut c: Comp, line: i64) {
+    c.serial += 1
+    let f = Func.new(c.source, line.to_u32(), c.vars.len().to_i64(), c.labels.len(), c.serial)
+    c.outer.push(std.mem.replace(mut c.f, move f))
+    c.enter_block(0)
+}
+
+/// Ends the current function and returns its index in `out`.
+priv fn Comp.close_func(mut c: Comp) -> u32 fails { Refused } {
+    c.ret(c.vars_top(), 0)
+    c.leave_block()?
+    c.finish_code()
+    let up = c.outer.pop() ?? Func.new(0, 0, 0, 0, 0)
+    let done = std.mem.replace(mut c.f, move up)
+    let Func { p, .. } = move done
+    c.out.push(move p)
+    (c.out.len() - 1).to_u32()
+}
+
+// Expressions.
+
+priv fn Comp.block_follow(c: Comp, with_until: bool) -> bool {
+    match c.t.t {
+        TK_ELSE | TK_ELSEIF | TK_END | TK_EOS => true,
+        TK_UNTIL => with_until,
+        _ => false,
+    }
+}
+
+priv fn Comp.stat_list(mut c: Comp) fails { Refused } {
+    while !c.block_follow(true) {
+        let ret = c.t.t == TK_RETURN
+        c.statement()?
+        if ret { return }
+    }
+}
+
+priv fn Comp.field_sel(mut c: Comp, mut v: Exp) fails { Refused } {
+    c.any_reg_up(mut v)?
+    c.next()?
+    let name = c.name()?
+    c.indexed(mut v, Exp.str_lit(Value.string(name)))?
+}
+
+priv fn Comp.bracket(mut c: Comp) -> Exp fails { Refused } {
+    c.next()?
+    let e = c.expr()?
+    c.to_val(mut e)?
+    c.need(93)?
+    e
+}
+
+priv fn Comp.constructor(mut c: Comp) -> Exp fails { Refused } {
+    let line = c.line
+    let pc = c.abc(OP_NEWTABLE, 0, 0, 0)
+    let t = Exp.new(V_REG, c.f.free)
+    c.reserve(1)?
+    let na: i64 = 0
+    let nh: i64 = 0
+    let pending: i64 = 0
+    let v = Exp.new(V_VOID, 0)
+    let spare = MAX_REGS - c.f.free
+    let batch: i64 = if spare >= 160 { spare / 5 } else if spare >= 80 { 10 } else { 1 }
+    c.need(123)?
+    loop {
+        if c.t.t == 125 { break }
+        if v.k != V_VOID {
+            c.next_reg(mut v)?
+            v.k = V_VOID
+            if pending >= batch {
+                c.set_list(t.info, na, pending)
+                na += pending
+                pending = 0
+            }
+        }
+        if c.t.t == 91 || (c.t.t == TK_NAME && c.look_ahead()? == 61) {
+            let reg = c.f.free
+            let key = if c.t.t == TK_NAME { Exp.str_lit(Value.string(c.name()?)) } else { c.bracket()? }
+            nh += 1
+            c.need(61)?
+            let slot = t
+            c.indexed(mut slot, key)?
+            let val = c.expr()?
+            c.store(slot, mut val)?
+            c.f.free = reg
+        } else {
+            v = c.expr()?
+            pending += 1
+        }
+        if !c.accept(44)? && !c.accept(59)? { break }
+    }
+    c.need_match(125, 123, line)?
+    if pending > 0 {
+        if v.multi() {
+            c.set_returns_multi(v)?
+            c.set_list(t.info, na, 0)
+            na -= 1
+        } else {
+            if v.k != V_VOID { c.next_reg(mut v)? }
+            c.set_list(t.info, na, pending)
+        }
+        na += pending
+    }
+    let hsize: i64 = 0
+    if nh > 0 { hsize = 1; while (1i64 << (hsize - 1)) < nh { hsize += 1 } }
+    c.f.p.code[pc.to_u64()] = mk(OP_NEWTABLE, t.info, hsize, if na > 65535 { 65535 } else { na }, 0)
+    t
+}
+
+/// Leaves the call or `...` open: it yields every value it has.
+priv fn Comp.set_returns_multi(mut c: Comp, e: Exp) fails { Refused } { c.set_returns(e, -1)? }
+
+priv fn Comp.set_vararg(mut c: Comp) {
+    c.f.p.flags |= F_VARARG
+    let _ = c.abc(OP_VARARGPREP, 0, 0, 0)
+}
+
+priv fn Comp.body(mut c: Comp, method: bool, line: i64) -> Exp fails { Refused } {
+    c.open_func(line)
+    c.need(40)?
+    if method { c.new_internal("self"); c.activate(1)? }
+    let n: i64 = 0
+    let dots = false
+    if c.t.t != 41 {
+        loop {
+            if c.t.t == TK_NAME {
+                let id = c.name()?
+                let _ = c.new_var(id, VAR_REG)
+                n += 1
+            } else if c.t.t == TK_DOTS {
+                dots = true
+                c.next()?
+                if c.t.t == TK_NAME { let id = c.name()?; let _ = c.new_var(id, VAR_VARARG) } else { c.new_internal("(vararg table)") }
+            } else {
+                fail c.syntax("<name> or '...' expected")
+            }
+            if dots || !c.accept(44)? { break }
+        }
+    }
+    c.activate(n)?
+    c.f.p.params = c.f.nact.to_u8()
+    if dots { c.set_vararg(); c.activate(1)? }
+    c.reserve(c.f.nact)?
+    c.need(41)?
+    c.stat_list()?
+    c.f.p.last_line = c.line.to_u32()
+    c.need_match(TK_END, TK_FUNCTION, line)?
+    // The child's last instruction and the closure both carry this line.
+    let id = c.close_func()?
+    c.f.p.kids.push(id)
+    let e = Exp.new(V_RELOC, c.emit(mkx(OP_CLOSURE, 0, c.f.p.kids.len().to_i64() - 1)))
+    c.next_reg(mut e)?
+    e
+}
+
+priv fn Comp.expr_list(mut c: Comp, mut e: Exp) -> i64 fails { Refused } {
+    let n: i64 = 1
+    e = c.expr()?
+    while c.accept(44)? {
+        c.next_reg(mut e)?
+        e = c.expr()?
+        n += 1
+    }
+    n
+}
+
+priv fn Comp.call_args(mut c: Comp, mut f: Exp) fails { Refused } {
+    let line = c.line
+    let args = Exp.new(V_VOID, 0)
+    if c.t.t == 40 {
+        c.next()?
+        if c.t.t != 41 {
+            let _ = c.expr_list(mut args)?
+            if args.multi() { c.set_returns_multi(args)? }
+        }
+        c.need_match(41, 40, line)?
+    } else if c.t.t == 123 {
+        args = c.constructor()?
+    } else if c.t.t == TK_STRING {
+        args = Exp.str_lit(c.t.v)
+        c.next()?
+    } else {
+        fail c.syntax("function arguments expected")
+    }
+    let base = f.info
+    let n: i64 = -1
+    if !args.multi() {
+        if args.k != V_VOID { c.next_reg(mut args)? }
+        n = c.f.free - (base + 1)
+    }
+    f = Exp.new(V_CALL, c.abc(OP_CALL, base, n + 1, 2))
+    c.fix_line(line)
+    c.f.free = base + 1
+}
+
+priv fn Comp.suffixed(mut c: Comp) -> Exp fails { Refused } {
+    let v = Exp.new(V_VOID, 0)
+    if c.t.t == 40 {
+        let line = c.line
+        c.next()?
+        v = c.expr()?
+        c.need_match(41, 40, line)?
+        c.discharge_vars(mut v)
+    } else if c.t.t == TK_NAME {
+        v = c.single_var()?
+    } else {
+        fail c.syntax("unexpected symbol")
+    }
+    loop {
+        match c.t.t {
+            46 => c.field_sel(mut v)?,
+            91 => {
+                c.any_reg_up(mut v)?
+                let key = c.bracket()?
+                c.indexed(mut v, key)?
+            }
+            58 => {
+                c.next()?
+                let id = c.name()?
+                let key = Exp.str_lit(Value.string(id))
+                c.code_self(mut v, mut key)?
+                c.call_args(mut v)?
+            }
+            40 | 123 | TK_STRING => { c.next_reg(mut v)?; c.call_args(mut v)? }
+            _ => return v,
+        }
+    }
+}
+
+priv fn Comp.simple(mut c: Comp) -> Exp fails { Refused } {
+    let e = match c.t.t {
+        TK_FLT | TK_INT => Exp.num_lit(c.t.v),
+        TK_STRING => Exp.str_lit(c.t.v),
+        TK_NIL => Exp.new(V_NIL, 0),
+        TK_TRUE => Exp.new(V_TRUE, 0),
+        TK_FALSE => Exp.new(V_FALSE, 0),
+        TK_DOTS => {
+            if c.f.p.flags & F_VARARG == 0 { fail c.syntax("cannot use '...' outside a vararg function") }
+            Exp.new(V_VARARG, c.abc(OP_VARARG, 0, c.f.p.params.to_i64(), 1))
+        }
+        123 => return c.constructor()?,
+        TK_FUNCTION => { c.next()?; return c.body(false, c.line)? }
+        _ => return c.suffixed()?,
+    }
+    c.next()?
+    e
+}
+
+/// The operator a token stands for, its left priority and its right one.
+priv fn binary(t: i64) -> (u8, u8, u8) {
+    match t {
+        43 => (ADD, 10, 10), 45 => (SUB, 10, 10), 42 => (MUL, 11, 11), 37 => (MOD, 11, 11),
+        94 => (POW, 14, 13), 47 => (DIV, 11, 11), TK_IDIV => (IDIV, 11, 11), 38 => (BAND, 6, 6),
+        124 => (BOR, 4, 4), 126 => (BXOR, 5, 5), TK_SHL => (SHL, 7, 7), TK_SHR => (SHR, 7, 7),
+        TK_CONCAT => (B_CONCAT, 9, 8), TK_NE => (B_NE, 3, 3), TK_EQ => (B_EQ, 3, 3), 60 => (B_LT, 3, 3),
+        TK_LE => (B_LE, 3, 3), 62 => (B_GT, 3, 3), TK_GE => (B_GE, 3, 3), TK_AND => (B_AND, 2, 2),
+        TK_OR => (B_OR, 1, 1), _ => (B_NONE, 0, 0),
+    }
+}
+
+priv fn Comp.sub_expr(mut c: Comp, limit: u8) -> Exp fails { Refused } {
+    c.enter()?
+    let un: u8 = match c.t.t { TK_NOT => U_NOT, 45 => U_MINUS, 126 => U_BNOT, 35 => U_LEN, _ => 9 }
+    let v = Exp.new(V_VOID, 0)
+    if un != 9 {
+        let line = c.line
+        c.next()?
+        v = c.sub_expr(12)?
+        c.prefix(un, mut v, line)?
+    } else {
+        v = c.simple()?
+    }
+    loop {
+        let (op, left, right) = binary(c.t.t)
+        if op == B_NONE || left <= limit { break }
+        let line = c.line
+        c.next()?
+        c.infix(op, mut v)?
+        let v2 = c.sub_expr(right)?
+        c.postfix(op, mut v, mut v2, line)?
+    }
+    c.depth -= 1
+    v
+}
+
+priv fn Comp.expr(mut c: Comp) -> Exp fails { Refused } { c.sub_expr(0)? }
+
+// Statements.
+
+priv fn Comp.block(mut c: Comp) fails { Refused } {
+    c.enter_block(0)
+    c.stat_list()?
+    c.leave_block()?
+}
+
+/// If the assignment to `v` would change a table or key an earlier target uses, those targets
+/// switch to a copy of the old value.
+priv fn Comp.check_conflict(mut c: Comp, mut targets: Vec<Exp>, v: Exp) fails { Refused } {
+    let extra = c.f.free
+    let conflict = false
+    for i in 0..targets.len() {
+        let t = targets[i]
+        if !t.is_indexed() { continue }
+        if t.k == V_INDEX_UP {
+            if v.k == V_UPVAL && t.tab == v.info { conflict = true; t.k = V_INDEX_STR; t.tab = extra }
+        } else if v.k == V_LOCAL {
+            if t.tab == v.tab { conflict = true; t.tab = extra }
+            if t.k == V_INDEXED && t.idx == v.tab { conflict = true; t.idx = extra }
+        }
+        targets[i] = t
+    }
+    if conflict {
+        if v.k == V_LOCAL { let _ = c.abc(OP_MOVE, extra, v.tab, 0) } else { let _ = c.abc(OP_GETUPVAL, extra, v.info, 0) }
+        c.reserve(1)?
+    }
+}
+
+priv fn Comp.assignment(mut c: Comp, first: Exp) fails { Refused } {
+    let targets: Vec<Exp> = [first]
+    let depth = c.depth
+    loop {
+        let last = targets[targets.len() - 1]
+        if !last.is_var() { fail c.syntax("syntax error") }
+        c.check_writable(last)?
+        if !c.accept(44)? { break }
+        let v = c.suffixed()?
+        if !v.is_indexed() { c.check_conflict(mut targets, v)? }
+        targets.push(v)
+        c.enter()?
+    }
+    c.depth = depth
+    c.need(61)?
+    let e = Exp.new(V_VOID, 0)
+    let nexps = c.expr_list(mut e)?
+    let n = targets.len()
+    let nv = n.to_i64()
+    if nexps == nv {
+        c.set_one(mut e)
+        c.store(targets[n - 1], mut e)?
+        n -= 1
+    } else {
+        c.adjust_assign(nv, nexps, mut e)?
+    }
+    while n > 0 {
+        n -= 1
+        let top = Exp.new(V_REG, c.f.free - 1)
+        c.store(targets[n], mut top)?
+    }
+}
+
+/// Reads a condition; returns the jumps to take when it is false.
+priv fn Comp.cond(mut c: Comp) -> i64 fails { Refused } {
+    let v = c.expr()?
+    if v.k == V_NIL { v.k = V_FALSE }
+    c.go_if_true(mut v)?
+    v.f
+}
+
+priv fn Comp.while_stat(mut c: Comp, line: i64) fails { Refused } {
+    c.next()?
+    let start = c.label_here()
+    let exit = c.cond()?
+    c.enter_block(1)
+    c.need(TK_DO)?
+    c.block()?
+    let back = c.jump()
+    c.patch(back, start)
+    c.need_match(TK_END, TK_WHILE, line)?
+    c.leave_block()?
+    c.patch_here(exit)
+}
+
+priv fn Comp.repeat_stat(mut c: Comp, line: i64) fails { Refused } {
+    let start = c.label_here()
+    c.enter_block(1)
+    c.enter_block(0)
+    c.next()?
+    c.stat_list()?
+    c.need_match(TK_UNTIL, TK_REPEAT, line)?
+    let exit = c.cond()?
+    let b = c.f.blocks[c.f.blocks.len() - 1]
+    if b.upval {
+        let done = c.jump()
+        c.patch_here(exit)
+        let _ = c.abc(OP_CLOSE, reg_level(c.vars, c.f.first_var, b.nact), 0, 0)
+        exit = c.jump()
+        c.patch_here(done)
+    }
+    c.patch(exit, start)
+    c.leave_block()?
+    c.leave_block()?
+}
+
+priv fn Comp.one_exp(mut c: Comp) fails { Refused } {
+    let e = c.expr()?
+    c.next_reg(mut e)?
+}
+
+priv fn Comp.for_body(mut c: Comp, base: i64, line: i64, nvars: i64, generic: bool) fails { Refused } {
+    c.need(TK_DO)?
+    let prep = c.emit(mkx(if generic { OP_TFORPREP } else { OP_FORPREP }, base, 0))
+    c.f.free -= 1
+    c.enter_block(0)
+    c.activate(nvars)?
+    c.reserve(nvars)?
+    c.block()?
+    c.leave_block()?
+    let here = c.label_here()
+    c.f.p.code[prep.to_u64()] = mkx(if generic { OP_TFORPREP } else { OP_FORPREP }, base, here - (prep + 1))
+    if generic {
+        let _ = c.abc(OP_TFORCALL, base, 0, nvars)
+        c.fix_line(line)
+    }
+    let end = c.pc()
+    let _ = c.emit(mkx(if generic { OP_TFORLOOP } else { OP_FORLOOP }, base, prep + 1 - (end + 1)))
+    c.fix_line(line)
+}
+
+priv fn Comp.for_stat(mut c: Comp, line: i64) fails { Refused } {
+    c.enter_block(1)
+    c.next()?
+    let first = c.name()?
+    let base = c.f.free
+    if c.t.t == 61 {
+        c.new_internal("(for state)")
+        c.new_internal("(for state)")
+        let _ = c.new_var(first, VAR_CONST)
+        c.next()?
+        c.one_exp()?
+        c.need(44)?
+        c.one_exp()?
+        if c.accept(44)? { c.one_exp()? } else {
+            c.load_int(c.f.free, 1)
+            c.reserve(1)?
+        }
+        c.activate(2)?
+        c.for_body(base, line, 1, false)?
+    } else if c.t.t == 44 || c.t.t == TK_IN {
+        for _i in 0..3 { c.new_internal("(for state)") }
+        let _ = c.new_var(first, VAR_CONST)
+        let nvars: i64 = 1
+        while c.accept(44)? {
+            let id = c.name()?
+            let _ = c.new_var(id, VAR_REG)
+            nvars += 1
+        }
+        c.need(TK_IN)?
+        let at = c.line
+        let e = Exp.new(V_VOID, 0)
+        let n = c.expr_list(mut e)?
+        c.adjust_assign(4, n, mut e)?
+        c.activate(3)?
+        c.mark_tbc()
+        c.check_regs(2)?
+        c.for_body(base, at, nvars, true)?
+    } else {
+        fail c.syntax("'=' or 'in' expected")
+    }
+    c.need_match(TK_END, TK_FOR, line)?
+    c.leave_block()?
+}
+
+priv fn Comp.if_stat(mut c: Comp, line: i64) fails { Refused } {
+    let escape = NO_JUMP
+    loop {
+        c.next()?
+        let no = c.cond()?
+        c.need(TK_THEN)?
+        c.block()?
+        if c.t.t == TK_ELSE || c.t.t == TK_ELSEIF {
+            let j = c.jump()
+            escape = c.concat_jumps(escape, j)
+        }
+        c.patch_here(no)
+        if c.t.t != TK_ELSEIF { break }
+    }
+    if c.accept(TK_ELSE)? { c.block()? }
+    c.need_match(TK_END, TK_IF, line)?
+    c.patch_here(escape)
+}
+
+priv fn Comp.attribute(mut c: Comp, default_kind: u8) -> u8 fails { Refused } {
+    if !c.accept(60)? { return default_kind }
+    let id = c.name()?
+    let a = c.show(id)
+    c.need(62)?
+    if a == "const" { return VAR_CONST }
+    if a == "close" { return VAR_CLOSE }
+    fail c.semantic("unknown attribute '$a'")
+}
+
+/// The value of an expression that is a compile-time constant.
+priv fn Comp.const_value(c: Comp, e: Exp) -> Option<Value> {
+    if e.t != e.f { return .None }
+    match e.k {
+        V_NIL => .Some(VNIL),
+        V_TRUE => .Some(Value.bool(true)),
+        V_FALSE => .Some(Value.bool(false)),
+        V_NUM | V_STR => .Some(e.v),
+        V_CONST => .Some(c.vars[e.info.to_u64()].v),
+        _ => .None,
+    }
+}
+
+priv fn Comp.local_stat(mut c: Comp) fails { Refused } {
+    let tbc: i64 = -1
+    let n: i64 = 0
+    let kind = VAR_REG
+    let default_kind = c.attribute(VAR_REG)?
+    loop {
+        let name = c.name()?
+        kind = c.attribute(default_kind)?
+        let _ = c.new_var(name, kind)
+        if kind == VAR_CLOSE {
+            if tbc != -1 { fail c.semantic("multiple to-be-closed variables in local list") }
+            tbc = c.f.nact + n
+        }
+        n += 1
+        if !c.accept(44)? { break }
+    }
+    let e = Exp.new(V_VOID, 0)
+    let nexps: i64 = if c.accept(61)? { c.expr_list(mut e)? } else { 0 }
+    let k: Option<Value> = if n == nexps && kind == VAR_CONST { c.const_value(e) } else { .None }
+    if k is .Some(v) {
+        let at = c.vars.len() - 1
+        c.vars[at].v = v
+        c.vars[at].kind = VAR_CTC
+        c.activate(n - 1)?
+        c.f.nact += 1
+    } else {
+        c.adjust_assign(n, nexps, mut e)?
+        c.activate(n)?
+    }
+    if tbc != -1 {
+        c.mark_tbc()
+        let _ = c.abc(OP_TBC, reg_level(c.vars, c.f.first_var, tbc), 0, 0)
+    }
+}
+
+priv fn Comp.global_attribute(mut c: Comp, default_kind: u8) -> u8 fails { Refused } {
+    let k = c.attribute(default_kind)?
+    if k == VAR_CLOSE { fail c.semantic("global variables cannot be to-be-closed") }
+    if k == VAR_CONST { VAR_GLOBAL_CONST } else { k }
+}
+
+priv fn Comp.refuse_defined(mut c: Comp, name: u32, line: i64) fails { Refused } {
+    let var = c.global_var(name)?
+    c.check_global(mut var, var.key_str, line)?
+}
+
+priv fn Comp.global_stat(mut c: Comp, line: i64) fails { Refused } {
+    c.next()?
+    if c.accept(TK_FUNCTION)? {
+        let name = c.name()?
+        let _ = c.new_var(name, VAR_GLOBAL)
+        c.f.nact += 1
+        let var = c.global_var(name)?
+        let b = c.body(false, c.line)?
+        c.refuse_defined(name, line)?
+        c.store(var, mut b)?
+        c.fix_line(line)
+        return
+    }
+    let default_kind = c.global_attribute(VAR_GLOBAL)?
+    if c.accept(42)? {
+        let _ = c.new_var(0, default_kind)
+        c.f.nact += 1
+        return
+    }
+    let names: Vec<u32> = []
+    loop {
+        let name = c.name()?
+        let kind = c.global_attribute(default_kind)?
+        let _ = c.new_var(name, kind)
+        names.push(name)
+        if !c.accept(44)? { break }
+    }
+    let n = names.len()
+    if c.accept(61)? {
+        let at = c.last_line
+        let vars: Vec<Exp> = []
+        for i in 0..n { vars.push(c.global_var(names[i])?) }
+        let e = Exp.new(V_VOID, 0)
+        let nexps = c.expr_list(mut e)?
+        c.adjust_assign(n.to_i64(), nexps, mut e)?
+        let i = n
+        while i > 0 {
+            i -= 1
+            c.refuse_defined(names[i], at)?
+            let top = Exp.new(V_REG, c.f.free - 1)
+            c.store(vars[i], mut top)?
+        }
+    }
+    c.f.nact += n.to_i64()
+}
+
+priv fn Comp.func_stat(mut c: Comp, line: i64) fails { Refused } {
+    c.next()?
+    let v = c.single_var()?
+    while c.t.t == 46 { c.field_sel(mut v)? }
+    let method = c.t.t == 58
+    if method { c.field_sel(mut v)? }
+    c.check_writable(v)?
+    let b = c.body(method, line)?
+    c.store(v, mut b)?
+    c.fix_line(line)
+}
+
+priv fn Comp.return_stat(mut c: Comp) fails { Refused } {
+    let first = c.vars_top()
+    let n: i64 = 0
+    if !c.block_follow(true) && c.t.t != 59 {
+        let e = Exp.new(V_VOID, 0)
+        n = c.expr_list(mut e)?
+        if e.multi() {
+            c.set_returns_multi(e)?
+            if e.k == V_CALL && n == 1 && !c.f.blocks[c.f.blocks.len() - 1].in_tbc {
+                let at = e.info.to_u64()
+                c.f.p.code[at] = (c.f.p.code[at] & ~0xffu64) | OP_TAILCALL.to_u64()
+            }
+            n = -1
+        } else if n == 1 {
+            first = c.any_reg(mut e)?
+        } else {
+            c.next_reg(mut e)?
+        }
+    }
+    c.limit(n + 1, 255, "returns")?
+    c.ret(first, n)
+    let _ = c.accept(59)?
+}
+
+priv fn Comp.label_stat(mut c: Comp, name: u32, line: i64) fails { Refused } {
+    c.need(TK_DBCOLON)?
+    while c.t.t == 59 || c.t.t == TK_DBCOLON { c.statement()? }
+    if c.find_label(name, c.f.first_label) is .Some(i) {
+        fail c.semantic("label '${c.show(name)}' already defined on line ${c.labels[i].line}")
+    }
+    c.new_label(name, line, c.block_follow(false))
+}
+
+priv fn Comp.statement(mut c: Comp) fails { Refused } {
+    let line = c.line
+    c.enter()?
+    match c.t.t {
+        59 => c.next()?,
+        TK_IF => c.if_stat(line)?,
+        TK_WHILE => c.while_stat(line)?,
+        TK_DO => {
+            c.next()?
+            c.block()?
+            c.need_match(TK_END, TK_DO, line)?
+        }
+        TK_FOR => c.for_stat(line)?,
+        TK_REPEAT => c.repeat_stat(line)?,
+        TK_FUNCTION => c.func_stat(line)?,
+        TK_LOCAL => {
+            c.next()?
+            if c.accept(TK_FUNCTION)? {
+                let at = c.f.p.locs.len()
+                let id = c.name()?
+                let _ = c.new_var(id, VAR_REG)
+                c.activate(1)?
+                let _ = c.body(false, c.line)?
+                c.f.p.locs[at].from = c.pc().to_u32()
+            } else {
+                c.local_stat()?
+            }
+        }
+        TK_DBCOLON => {
+            c.next()?
+            let id = c.name()?
+            c.label_stat(id, line)?
+        }
+        TK_RETURN => { c.next()?; c.return_stat()? }
+        TK_BREAK => {
+            let i = c.f.blocks.len()
+            while i > 0 && c.f.blocks[i - 1].looping == 0 { i -= 1 }
+            if i == 0 { fail c.syntax("break outside loop") }
+            c.f.blocks[i - 1].looping = 2
+            c.next()?
+            c.new_goto(c.brk, line)
+        }
+        TK_GOTO => {
+            c.next()?
+            let id = c.name()?
+            c.new_goto(id, line)
+        }
+        _ => {
+            let global = false
+            // `global` is a name except where a declaration can follow.
+            if c.t.t == TK_NAME && c.t.v.bits == c.glb.to_u64() {
+                let a = c.look_ahead()?
+                global = a == 60 || a == 42 || a == TK_NAME || a == TK_FUNCTION
+            }
+            if global { c.global_stat(line)? } else {
+                let v = c.suffixed()?
+                if c.t.t == 61 || c.t.t == 44 { c.assignment(v)? } else {
+                    if v.k != V_CALL { fail c.syntax("syntax error") }
+                    let at = v.info.to_u64()
+                    c.f.p.code[at] = set_c(c.f.p.code[at], 1)
+                }
+            }
+        }
+    }
+    c.f.free = c.vars_top()
+    c.depth -= 1
+}

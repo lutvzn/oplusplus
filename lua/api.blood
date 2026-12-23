@@ -1,0 +1,91 @@
+/// The interface for programs that embed the interpreter.
+///
+/// `Vm.new()` makes a state with the standard libraries. `eval` runs source text and `call` calls a
+/// function; both leave an error's message, with its traceback, in `Vm.err`. Values are plain
+/// copies: one that must survive later calls needs `pin` (or a place in a Lua table).
+namespace opp
+
+/// Calls `f` and returns all its results. On failure `Vm.err` holds the error.
+pub fn Vm.call(mut vm: Vm, f: Value, args: [Value]) -> Vec<Value> needs { Sys } fails { Throw } {
+    let p = vm.scratch()
+    let top = vm.x.top
+    let n = args.len()
+    vm.ensure(p + n + 3)?
+    let count = vm.check_run(p, f, args)?
+    let out: Vec<Value> = []
+    for i in p + 1..p + count { out.push(vm.at(i)) }
+    let ok = !vm.at(p).falsy()
+    vm.x.top = top
+    if ok { return out }
+    vm.err = if out.len() > 0 { out[0] } else { VNIL }
+    fail Throw {}
+}
+
+/// `xpcall(f, <traceback handler>, args)` at slot `p`.
+fn Vm.check_run(mut vm: Vm, p: u64, f: Value, args: [Value]) -> u64 needs { Sys } fails { Throw } {
+    vm.put(p, Value.obj(NAT, N_XPCALL))
+    vm.put(p + 1, f)
+    vm.put(p + 2, Value.obj(NAT, N_TRACE))
+    for i in 0..args.len() { vm.put(p + 3 + i, args[i]) }
+    vm.call_at(p, args.len() + 2, -1)?
+}
+
+/// Compiles and runs `src`. `name` is what error messages call it: `@file`, `=label` or the text itself.
+pub fn Vm.eval(mut vm: Vm, src: [u8], name: str) -> Vec<Value> needs { Sys } fails { Throw } {
+    let f = vm.load(src, name, true, false)?
+    vm.call(f, [])?
+}
+
+pub fn Vm.get_global(mut vm: Vm, name: str) -> Value { vm.field(vm.globals.to_u64(), name) }
+pub fn Vm.set_global(mut vm: Vm, name: str, v: Value) { vm.set_field(vm.globals.to_u64(), name, v) }
+pub fn Vm.new_table(mut vm: Vm) -> Value { Value.obj(TAB, vm.t.alloc()) }
+
+/// Adds a global function that the `Host` service serves; `Host.call` gets the returned id.
+pub fn Vm.add_host(mut vm: Vm, name: str) -> u32 {
+    let id = vm.hosts
+    vm.hosts += 1
+    vm.set_global(name, Value.obj(NAT, HOST + id))
+    id
+}
+
+/// The text of a string or number, else the type's name in parentheses.
+pub fn Vm.to_text(mut vm: Vm, v: Value) -> str {
+    let s = vm.to_str(v)
+    if s.is_nil() { "(${type_name(v.tag)})" } else { vm.text(s.bits.to_u32()) }
+}
+
+/// Takes `LUA_PATH` and `LUA_CPATH` into account, as the reference does at start.
+pub fn Vm.use_env(mut vm: Vm) needs { Sys } {
+    vm.env_path("path", "LUA_PATH")
+    vm.env_path("cpath", "LUA_CPATH")
+}
+
+fn Vm.env_path(mut vm: Vm, field: str, name: str) needs { Sys } {
+    let def = vm.text(vm.package_field(field).bits.to_u32())
+    let v = std.sys.Env.var("${name}_5_5")
+    if v is .None { v = std.sys.Env.var(name) }
+    let .Some(path) = v else { return }
+    // The first `;;` stands for the default path.
+    if (try { Option.Some(std.text.split_once(path, ";;")?) } catch { NotFound { .. } => .None }) is .Some(p) {
+        path = "${p.before}${if p.before == "" { "" } else { ";" }}$def${if p.after == "" { "" } else { ";" }}${p.after}"
+    }
+    let s = vm.str(path)
+    let pkg = vm.field(vm.loaded.to_u64(), "package")
+    vm.set_field(pkg.bits, field, s)
+}
+
+/// The message handler of `call`: adds a traceback.
+fn Vm.trace_error(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let v = vm.arg(a, 1)
+    if v.tag != STR && !v.is_num() {
+        let m = vm.metamethod(v, M_TOSTRING)
+        if !m.is_nil() {
+            let r = vm.call1(m, v, VNIL)?
+            if r.tag == STR { return vm.ret(a, r) }
+        }
+        let t = type_name(v.tag)
+        v = vm.str("(error object is a $t value)")
+    }
+    let r = vm.traceback(vm.cur, .Some(vm.to_str(v)), 1)
+    vm.ret(a, r)
+}

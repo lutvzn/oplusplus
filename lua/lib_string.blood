@@ -1,0 +1,811 @@
+/// The `string` and `utf8` libraries.
+namespace opp
+
+/// A start position from Lua: 1-based, negative from the end; at least 1.
+priv fn start_pos(i: i64, len: u64) -> u64 {
+    if i > 0 { i.to_u64() } else if i == 0 { 1 } else if i < -(len.to_i64()) { 1 } else { (len.to_i64() + i + 1).to_u64() }
+}
+/// An end position; at most `len`.
+priv fn end_pos(i: i64, len: u64) -> u64 {
+    if i > len.to_i64() { len } else if i >= 0 { i.to_u64() } else if i < -(len.to_i64()) { 0 } else { (len.to_i64() + i + 1).to_u64() }
+}
+
+pub fn Vm.s_sub(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let s = vm.need_str(a, 1)?
+    let len = vm.s.len(s.bits)
+    let i = start_pos(vm.need_int(a, 2)?, len)
+    let j = end_pos(vm.opt_int(a, 3, -1)?, len)
+    if i > j { return vm.ret_str(a, b"") }
+    let v = vm.sub_str(s, i - 1, j)
+    vm.ret(a, v)
+}
+
+pub fn Vm.s_byte(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let s = vm.need_str(a, 1)?
+    let len = vm.s.len(s.bits)
+    let pi = vm.opt_int(a, 2, 1)?
+    let i = start_pos(pi, len)
+    let j = end_pos(vm.opt_int(a, 3, pi)?, len)
+    if i > j { return 0 }
+    let n = j - i + 1
+    if n >= 900000 { fail vm.error("string slice too long") }
+    vm.ensure(a.base + n)?
+    for k in 0..n { vm.put(a.base - 1 + k, Value.int(vm.s.view(s.bits)[i - 1 + k].to_i64())) }
+    n
+}
+
+fn Vm.s_char(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    vm.buf.clear()
+    for i in 1..a.n + 1 {
+        let c = vm.need_int(a, i)?
+        if c < 0 || c > 255 { fail vm.arg_error(i, "value out of range") }
+        vm.buf.push_byte(c.to_u8())
+    }
+    vm.ret_buf(a)
+}
+
+fn Vm.s_case(mut vm: Vm, a: Args, up: bool) -> u64 needs { Sys } fails { Throw } {
+    let s = vm.need_str(a, 1)?
+    vm.buf.clear()
+    vm.buf.push_bytes(vm.s.view(s.bits))
+    for i in 0..vm.buf.len() {
+        let c = vm.buf.byte(i)
+        if up { if c >= 'a' && c <= 'z' { vm.buf.set(i, c - 32) } } else if c >= 'A' && c <= 'Z' { vm.buf.set(i, c + 32) }
+    }
+    vm.ret_buf(a)
+}
+
+fn Vm.s_reverse(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let s = vm.need_str(a, 1)?
+    vm.buf.clear()
+    let n = vm.s.len(s.bits)
+    for i in 0..n { vm.buf.push_byte(vm.s.view(s.bits)[n - 1 - i]) }
+    vm.ret_buf(a)
+}
+
+fn Vm.s_rep(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let s = vm.need_str(a, 1)?
+    let n = vm.need_int(a, 2)?
+    let sep = vm.opt_str(a, 3, b"")?
+    let l = vm.s.len(s.bits) + vm.s.len(sep.bits)
+    if n <= 0 || l == 0 { return vm.ret_str(a, b"") }
+    if l.to_i64() > std.i64.MAX / n { fail vm.error("resulting string too large") }
+    if l * n.to_u64() > 0x7fffffff { fail vm.throw_str("not enough memory") }
+    vm.buf.clear()
+    vm.buf.reserve(l * n.to_u64())
+    for i in 0..n.to_u64() {
+        if i > 0 { vm.buf.push_bytes(vm.s.view(sep.bits)) }
+        vm.buf.push_bytes(vm.s.view(s.bits))
+    }
+    vm.ret_buf(a)
+}
+
+fn Vm.s_dump(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let f = vm.arg(a, 1)
+    if f.tag != FN || vm.clos[f.bits].proto >= NATIVE {
+        if f.is_func() { fail vm.arg_error(1, "Lua function expected") }
+        fail vm.arg_type_error(a, 1, "function")
+    }
+    let out = std.bytes.Bytes.new()
+    vm.dump(vm.clos[f.bits].proto, !vm.arg(a, 2).falsy() && vm.arg(a, 2).tag != ABSENT, mut out)
+    vm.ret_str(a, out)
+}
+
+/// Runs the matcher and turns a bad pattern into a Lua error.
+fn Vm.try_match(mut vm: Vm, mut m: Match, s: Value, p: Value, si: u64, pi: u64) -> Option<u64> fails { Throw } {
+    m.at(vm.s.view(s.bits), vm.s.view(p.bits), si, pi) catch { BadPattern { why } => fail vm.error(why) }
+}
+
+pub fn Vm.s_find(mut vm: Vm, a: Args, find: bool) -> u64 needs { Sys } fails { Throw } {
+    let s = vm.need_str(a, 1)?
+    let p = vm.need_str(a, 2)?
+    let ls = vm.s.len(s.bits)
+    let init = start_pos(vm.opt_int(a, 3, 1)?, ls) - 1
+    if init > ls { return vm.ret(a, VNIL) }
+    if find && ((a.n >= 4 && !vm.arg(a, 4).falsy()) || is_plain(vm.s.view(p.bits))) {
+        let lp = vm.s.len(p.bits)
+        if lp == 0 { return vm.ret2(a, Value.int(init.to_i64() + 1), Value.int(init.to_i64())) }
+        let at = std.bytes.find(vm.s.view(s.bits), init, ls, vm.s.view(p.bits))
+        if at + lp > ls || at == ls { return vm.ret(a, VNIL) }
+        return vm.ret2(a, Value.int(at.to_i64() + 1), Value.int((at + lp).to_i64()))
+    }
+    let anchor = vm.s.len(p.bits) > 0 && vm.s.view(p.bits)[0] == '^'
+    let pi: u64 = if anchor { 1 } else { 0 }
+    let m = Match.new()
+    let si = init
+    loop {
+        if vm.try_match(mut m, s, p, si, pi)? is .Some(e) {
+            let to = a.base - 1
+            // The captures go over the arguments, which `s` keeps no hold on: collect nothing here.
+            if find {
+                let n = m.level
+                for i in 0..n { let v = vm.capture(m, i, s, si, e)?; vm.put(to + 2 + i, v) }
+                vm.put(to, Value.int(si.to_i64() + 1))
+                vm.put(to + 1, Value.int(e.to_i64()))
+                return n + 2
+            }
+            let n = std.num.max(m.level, 1)
+            for i in 0..n { let v = vm.capture(m, i, s, si, e)?; vm.put(to + i, v) }
+            return n
+        }
+        si += 1
+        if si > ls || anchor { return vm.ret(a, VNIL) }
+    }
+}
+
+fn Vm.s_gmatch(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let s = vm.need_str(a, 1)?
+    let p = vm.need_str(a, 2)?
+    let init = start_pos(vm.opt_int(a, 3, 1)?, vm.s.len(s.bits)) - 1
+    // Its own values: the strings, the next position and the end of the last match.
+    let f = vm.native_closure(N_GMATCH, [s, p, Value.int(init.to_i64()), Value.int(-1)])
+    vm.ret(a, f)
+}
+
+fn Vm.s_gmatch_next(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let s = vm.own(0)
+    let p = vm.own(1)
+    let si = vm.own(2).as_int().to_u64()
+    let last = vm.own(3).as_int()
+    let m = Match.new()
+    let ls = vm.s.len(s.bits)
+    while si <= ls {
+        if vm.try_match(mut m, s, p, si, 0)? is .Some(e) && e.to_i64() != last {
+            vm.set_own(2, Value.int(e.to_i64()))
+            vm.set_own(3, Value.int(e.to_i64()))
+            let n = std.num.max(m.level, 1)
+            for i in 0..n { let v = vm.capture(m, i, s, si, e)?; vm.put(a.base - 1 + i, v) }
+            return n
+        }
+        si += 1
+    }
+    vm.set_own(2, Value.int(ls.to_i64() + 1))
+    vm.ret(a, VNIL)
+}
+
+fn Vm.s_gsub(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let s = vm.need_str(a, 1)?
+    let p = vm.need_str(a, 2)?
+    let r = vm.arg(a, 3)
+    let ls = vm.s.len(s.bits)
+    if r.is_num() { r = vm.need_str(a, 3)? }
+    if r.tag != STR && r.tag != TAB && !r.is_func() { fail vm.arg_type_error(a, 3, "string/function/table") }
+    let max = vm.opt_int(a, 4, ls.to_i64() + 1)?
+    let anchor = vm.s.len(p.bits) > 0 && vm.s.view(p.bits)[0] == '^'
+    let pi: u64 = if anchor { 1 } else { 0 }
+    let out = std.bytes.Bytes.new()
+    let m = Match.new()
+    let si: u64 = 0
+    let last: i64 = -1
+    let n: i64 = 0
+    let changed = false
+    // A replacement without `%` is copied as it is.
+    let literal = r.tag == STR && std.bytes.find_byte_opt(vm.s.view(r.bits), '%') is .None
+    while n < max {
+        if vm.try_match(mut m, s, p, si, pi)? is .Some(e) && e.to_i64() != last {
+            n += 1
+            if literal { out.push_bytes(vm.s.view(r.bits)); changed = true }
+            else if r.tag == STR { vm.expand(mut out, m, s, r, si, e)?; changed = true }
+            else {
+                let v = VNIL
+                if r.tag == TAB {
+                    let k = vm.capture(m, 0, s, si, e)?
+                    v = vm.get(r, k)?
+                } else {
+                    let q = vm.x.top
+                    vm.ensure(q)?
+                    vm.put(q, r)
+                    let c = std.num.max(m.level, 1)
+                    for i in 0..c { let w = vm.capture(m, i, s, si, e)?; vm.put(q + 1 + i, w) }
+                    let _ = vm.call_at(q, c, 1)?
+                    v = vm.at(q)
+                }
+                if v.falsy() { out.push_bytes(vm.s.view(s.bits)[si..e]) }
+                else if v.tag == STR { out.push_bytes(vm.s.view(v.bits)); changed = true }
+                else if v.is_num() { push_num(mut out, v); changed = true }
+                else { let t = vm.type_of(v); fail vm.error("invalid replacement value (a $t)") }
+            }
+            si = e
+            last = e.to_i64()
+        } else if si < ls {
+            out.push_byte(vm.s.view(s.bits)[si])
+            si += 1
+        } else {
+            break
+        }
+        if anchor { break }
+    }
+    if !changed { return vm.ret2(a, s, Value.int(n)) }
+    out.push_bytes(vm.s.view(s.bits)[si..ls])
+    let v = vm.str(out)
+    vm.ret2(a, v, Value.int(n))
+}
+
+/// Appends replacement string `r` with its `%0` to `%9` filled in.
+fn Vm.expand(mut vm: Vm, mut out: std.bytes.Bytes, m: Match, s: Value, r: Value, si: u64, e: u64) fails { Throw } {
+    let n = vm.s.len(r.bits)
+    let i: u64 = 0
+    while i < n {
+        let c = vm.s.view(r.bits)[i]
+        i += 1
+        if c != '%' { out.push_byte(c); continue }
+        let d: u8 = if i < n { vm.s.view(r.bits)[i] } else { 0 }
+        i += 1
+        if d == '%' { out.push_byte('%') }
+        else if d == '0' { out.push_bytes(vm.s.view(s.bits)[si..e]) }
+        else if is_digit(d) {
+            let k = (d - '1').to_u64()
+            if k >= m.level && k != 0 { fail vm.error("invalid capture index %${k + 1} in replacement string") }
+            let v = vm.capture(m, k, s, si, e)?
+            if v.tag == STR { out.push_bytes(vm.s.view(v.bits)) } else { push_num(mut out, v) }
+        } else { fail vm.error("invalid use of '%' in replacement string") }
+    }
+}
+
+/// `__add` and the like for strings that read as numbers.
+fn Vm.s_arith(mut vm: Vm, a: Args, i: u32) -> u64 needs { Sys } fails { Throw } {
+    let op: u8 = if i == 7 { UNM } else { i.to_u8() }
+    let x = vm.to_num(vm.arg(a, 1))
+    let y = vm.to_num(vm.arg(a, 2))
+    if !x.is_nil() && !y.is_nil() {
+        if (op == IDIV || op == MOD) && x.tag == INT && y.tag == INT && y.bits == 0 {
+            fail vm.rt_error(if op == MOD { "attempt to perform 'n%0'" } else { "attempt to divide by zero" })
+        }
+        return vm.ret(a, raw_arith(op, x, y) ?? VNIL)
+    }
+    let b = vm.arg(a, 2)
+    let mm = if b.tag == STR || b.tag == ABSENT { VNIL } else { vm.metamethod(b, M_ARITH + op.to_u64()) }
+    if mm.is_nil() {
+        let name = vm.text(vm.mm[M_ARITH + op.to_u64()])
+        let t1 = vm.type_of(vm.arg(a, 1))
+        let t2 = vm.type_of(b)
+        fail vm.error("attempt to ${name.replace("__", "")} a '$t1' with a '$t2'")
+    }
+    let v = vm.call1(mm, vm.arg(a, 1), b)?
+    vm.ret(a, v)
+}
+
+// format
+
+@derive(Copy)
+priv struct Spec { left: bool, plus: bool, space: bool, alt: bool, zero: bool, width: u64, prec: i64, any: bool }
+
+/// Pushes `body` padded to the width. With `zero`, zeros go after a sign or `0x`.
+priv fn pad(mut out: std.bytes.Bytes, body: [u8], sp: Spec, zero: bool) {
+    let n = body.len()
+    let fill = if sp.width > n { sp.width - n } else { 0 }
+    if sp.left {
+        out.push_bytes(body)
+        for _i in 0..fill { out.push_byte(' ') }
+    } else if zero {
+        let k: u64 = 0
+        if n > 0 && (body[0] == '-' || body[0] == '+' || body[0] == ' ') { k = 1 }
+        if n > k + 1 && body[k] == '0' && (body[k + 1] | 0x20) == 'x' { k += 2 }
+        out.push_bytes(body[0..k])
+        for _i in 0..fill { out.push_byte('0') }
+        out.push_bytes(body[k..n])
+    } else {
+        for _i in 0..fill { out.push_byte(' ') }
+        out.push_bytes(body)
+    }
+}
+
+/// Reads flags, width and precision; the position of the conversion letter.
+fn Vm.read_spec(mut vm: Vm, f: Value, i0: u64, mut sp: Spec) -> u64 fails { Throw } {
+    let n = vm.s.len(f.bits)
+    let i = i0
+    let end = i0
+    // As in C, the whole run of these characters is the specification.
+    while end < n && (is_digit(vm.s.view(f.bits)[end]) || std.bytes.find_byte_opt(b"-+#0 .", vm.s.view(f.bits)[end]) is .Some(_)) { end += 1 }
+    if end - i0 + 1 >= 22 { fail vm.error("invalid format (too long)") }
+    sp.any = end > i0
+    let c: u8 = if end < n { vm.s.view(f.bits)[end] } else { 0 }
+    let flags: [u8] = match c {
+        'c' | 'p' | 's' => b"-",
+        'd' | 'i' => b"-+0 ",
+        'u' => b"-0",
+        'o' | 'x' | 'X' => b"-#0",
+        _ => b"-+#0 ",
+    }
+    while i < end && std.bytes.find_byte_opt(flags, vm.s.view(f.bits)[i]) is .Some(_) {
+        match vm.s.view(f.bits)[i] { '-' => { sp.left = true }, '+' => { sp.plus = true }, ' ' => { sp.space = true }, '#' => { sp.alt = true }, _ => { sp.zero = true } }
+        i += 1
+    }
+    let k: u64 = if i < end && vm.s.view(f.bits)[i] == '0' { 2 } else { 0 }
+    while k < 2 && i < end && is_digit(vm.s.view(f.bits)[i]) { sp.width = sp.width * 10 + (vm.s.view(f.bits)[i] - '0').to_u64(); i += 1; k += 1 }
+    if i < end && vm.s.view(f.bits)[i] == '.' && c != 'c' && c != 'p' {
+        i += 1
+        sp.prec = 0
+        k = 0
+        while k < 2 && i < end && is_digit(vm.s.view(f.bits)[i]) { sp.prec = sp.prec * 10 + (vm.s.view(f.bits)[i] - '0').to_i64(); i += 1; k += 1 }
+    }
+    let known = std.bytes.find_byte_opt(b"cdiuoxXaAfFeEgGpqs", c) is .Some(_) && c != 'F'
+    if !known || (i != end && c != 'q') {
+        let to = if end < n { end + 1 } else { end }
+        let spec = std.text.from_utf8_lossy(vm.s.view(f.bits)[i0..to])
+        fail vm.error(if known { "invalid conversion specification: '%$spec'" } else { "invalid conversion '%$spec' to 'format'" })
+    }
+    end
+}
+
+pub fn Vm.s_format(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let f = vm.need_str(a, 1)?
+    let n = vm.s.len(f.bits)
+    let out = std.bytes.Bytes.with_capacity(n + 32)
+    let i: u64 = 0
+    let arg: u64 = 1
+    while i < n {
+        let next = std.bytes.find_byte(vm.s.view(f.bits), i, n, '%')
+        out.push_bytes(vm.s.view(f.bits)[i..next])
+        i = next + 1
+        if next == n { break }
+        if i < n && vm.s.view(f.bits)[i] == '%' { out.push_byte('%'); i += 1; continue }
+        arg += 1
+        if arg > a.n { fail vm.arg_error(arg, "no value") }
+        let sp = Spec { left: false, plus: false, space: false, alt: false, zero: false, width: 0, prec: -1, any: false }
+        i = vm.read_spec(f, i, mut sp)?
+        let c = vm.s.view(f.bits)[i]
+        i += 1
+        match c {
+            'c' => { let v = vm.need_int(a, arg)?; pad(mut out, [(v.to_u64() & 255).to_u8()], sp, false) }
+            'd' | 'i' => {
+                let v = vm.need_int(a, arg)?
+                if !sp.any { out.push_i64(v) } else {
+                    let b = std.bytes.Bytes.new()
+                    if v < 0 { b.push_byte('-') } else if sp.plus { b.push_byte('+') } else if sp.space { b.push_byte(' ') }
+                    push_digits(mut b, if v < 0 { 0u64.wrapping_sub(v.to_u64()) } else { v.to_u64() }, 10, false, sp.prec)
+                    pad(mut out, b, sp, sp.zero && sp.prec < 0)
+                }
+            }
+            'u' | 'o' | 'x' | 'X' => {
+                let v = vm.need_int(a, arg)?.to_u64()
+                let b = std.bytes.Bytes.new()
+                if sp.alt && v != 0 { if c == 'x' { b.push_str("0x") } else if c == 'X' { b.push_str("0X") } }
+                let base: u64 = if c == 'u' { 10 } else if c == 'o' { 8 } else { 16 }
+                let d = std.bytes.Bytes.new()
+                push_digits(mut d, v, base, c == 'X', sp.prec)
+                if c == 'o' && sp.alt && (d.len() == 0 || d.byte(0) != '0') { b.push_byte('0') }
+                b.push_bytes(d)
+                pad(mut out, b, sp, sp.zero && sp.prec < 0)
+            }
+            'a' | 'A' | 'f' | 'e' | 'E' | 'g' | 'G' => {
+                let x = vm.need_num(a, arg)?
+                let b = std.bytes.Bytes.new()
+                if x.to_bits() >> 63 == 0 || x.is_nan() { if sp.plus { b.push_byte('+') } else if sp.space { b.push_byte(' ') } }
+                let p: u64 = if sp.prec < 0 { 6 } else { sp.prec.to_u64() }
+                match c {
+                    'f' => fmt_f(mut b, x, p, sp.alt, false),
+                    'e' | 'E' => fmt_e(mut b, x, p, sp.alt, c == 'E'),
+                    'g' | 'G' => fmt_g(mut b, x, p, sp.alt, c == 'G'),
+                    _ => fmt_a(mut b, x, if sp.prec < 0 { .None } else { .Some(p) }, sp.alt, c == 'A'),
+                }
+                pad(mut out, b, sp, sp.zero && !x.is_nan() && x.abs() != std.f64.INFINITY)
+            }
+            'p' => {
+                let v = vm.need_any(a, arg)?
+                let b = std.bytes.Bytes.new()
+                if v.tag >= STR { push_address(mut b, v) } else { b.push_str("(null)") }
+                pad(mut out, b, sp, false)
+            }
+            'q' => {
+                if sp.any { fail vm.error("specifier '%q' cannot have modifiers") }
+                vm.push_literal(mut out, a, arg)?
+            }
+            _ => {
+                let v = vm.show(vm.arg(a, arg))?
+                // Keeps the new string alive while later arguments' metamethods run.
+                vm.put(a.base + arg - 1, v)
+                if !sp.any { out.push_bytes(vm.s.view(v.bits)) } else {
+                    if std.bytes.find_byte_opt(vm.s.view(v.bits), 0) is .Some(_) { fail vm.arg_error(arg, "string contains zeros") }
+                    let l = vm.s.len(v.bits)
+                    if sp.prec >= 0 && sp.prec.to_u64() < l { l = sp.prec.to_u64() }
+                    pad(mut out, vm.s.view(v.bits)[0..l], sp, false)
+                }
+            }
+        }
+    }
+    vm.ret_str(a, out)
+}
+
+priv fn push_digits(mut out: std.bytes.Bytes, v0: u64, base: u64, upper: bool, prec: i64) {
+    let tmp: [u8; 64] = [0; 64]
+    let n: u64 = 0
+    let v = v0
+    while v > 0 {
+        let d = (v % base).to_u8()
+        tmp[n] = if d < 10 { d + '0' } else if upper { d - 10 + 'A' } else { d - 10 + 'a' }
+        n += 1
+        v /= base
+    }
+    let least: u64 = if prec < 0 { 1 } else { prec.to_u64() }
+    for _i in n..least { out.push_byte('0') }
+    while n > 0 { n -= 1; out.push_byte(tmp[n]) }
+}
+
+/// `%q`: a form that Lua reads back as the same value.
+fn Vm.push_literal(mut vm: Vm, mut out: std.bytes.Bytes, a: Args, arg: u64) needs { Sys } fails { Throw } {
+    let v = vm.arg(a, arg)
+    match v.tag {
+        STR => {
+            let s = vm.s.view(v.bits)
+            out.push_byte('"')
+            for i in 0..s.len() {
+                let c = s[i]
+                if c == '"' || c == '\\' || c == '\n' { out.push_byte('\\'); out.push_byte(c) }
+                else if c < 32 || c == 127 {
+                    out.push_byte('\\')
+                    if i + 1 < s.len() && is_digit(s[i + 1]) {
+                        if c < 100 { out.push_byte('0') }
+                        if c < 10 { out.push_byte('0') }
+                    }
+                    out.push_i64(c.to_i64())
+                } else { out.push_byte(c) }
+            }
+            out.push_byte('"')
+        }
+        INT => { if v.as_int() == std.i64.MIN { out.push_str("0x8000000000000000") } else { out.push_i64(v.as_int()) } }
+        FLT => {
+            let x = v.as_float()
+            if x == std.f64.INFINITY { out.push_str("1e9999") }
+            else if x == std.f64.NEG_INFINITY { out.push_str("-1e9999") }
+            else if x.is_nan() { out.push_str("(0/0)") }
+            else { fmt_a(mut out, x, .None, false, false) }
+        }
+        NIL => out.push_str("nil"),
+        FALSE => out.push_str("false"),
+        TRUE => out.push_str("true"),
+        _ => fail vm.arg_error(arg, "value has no literal form"),
+    }
+}
+
+// pack
+
+priv const P_INT: u8 = 0
+priv const P_UINT: u8 = 1
+priv const P_FLOAT: u8 = 2
+priv const P_DOUBLE: u8 = 3
+priv const P_CHAR: u8 = 4
+priv const P_STRING: u8 = 5
+priv const P_ZSTR: u8 = 6
+priv const P_PADDING: u8 = 7
+priv const P_ALIGN: u8 = 8
+priv const P_NOP: u8 = 9
+
+@derive(Copy)
+priv struct Packer { fmt: Value, i: u64, little: bool, max_align: u64, size: u64, pad: u64 }
+
+priv const MAX_LEN: u64 = 0x7fffffffffffffff
+
+fn Vm.pack_num(vm: Vm, mut h: Packer) -> Option<u64> {
+    let f = vm.s.view(h.fmt.bits)
+    if h.i >= f.len() || !is_digit(f[h.i]) { return .None }
+    let n: u64 = 0
+    while h.i < f.len() && is_digit(f[h.i]) && n <= (MAX_LEN - 9) / 10 { n = n * 10 + (f[h.i] - '0').to_u64(); h.i += 1 }
+    .Some(n)
+}
+
+fn Vm.pack_size(mut vm: Vm, mut h: Packer, d: u64) -> u64 fails { Throw } {
+    let n = vm.pack_num(mut h) ?? d
+    if n < 1 || n > 16 { fail vm.error("integral size ($n) out of limits [1,16]") }
+    n
+}
+
+fn Vm.pack_option(mut vm: Vm, mut h: Packer) -> u8 fails { Throw } {
+    let c = vm.s.view(h.fmt.bits)[h.i]
+    h.i += 1
+    h.size = 0
+    match c {
+        'b' => { h.size = 1; P_INT }
+        'B' => { h.size = 1; P_UINT }
+        'h' => { h.size = 2; P_INT }
+        'H' => { h.size = 2; P_UINT }
+        'l' | 'j' => { h.size = 8; P_INT }
+        'L' | 'J' | 'T' => { h.size = 8; P_UINT }
+        'f' => { h.size = 4; P_FLOAT }
+        'n' | 'd' => { h.size = 8; P_DOUBLE }
+        'i' => { h.size = vm.pack_size(mut h, 4)?; P_INT }
+        'I' => { h.size = vm.pack_size(mut h, 4)?; P_UINT }
+        's' => { h.size = vm.pack_size(mut h, 8)?; P_STRING }
+        'c' => {
+            let .Some(n) = vm.pack_num(mut h) else { fail vm.error("missing size for format option 'c'") }
+            h.size = n
+            P_CHAR
+        }
+        'z' => P_ZSTR,
+        'x' => { h.size = 1; P_PADDING }
+        'X' => P_ALIGN,
+        ' ' => P_NOP,
+        '<' | '=' => { h.little = true; P_NOP }
+        '>' => { h.little = false; P_NOP }
+        '!' => { h.max_align = vm.pack_size(mut h, 8)?; P_NOP }
+        _ => { let ch = std.text.from_utf8_lossy([c]); fail vm.error("invalid format option '$ch'") }
+    }
+}
+
+/// The next option, with `size` its bytes and `pad` the padding before it.
+fn Vm.pack_next(mut vm: Vm, mut h: Packer, total: u64) -> u8 fails { Throw } {
+    let op = vm.pack_option(mut h)?
+    let align = h.size
+    if op == P_ALIGN {
+        let bad = h.i >= vm.s.len(h.fmt.bits)
+        if !bad {
+            let next = vm.pack_option(mut h)?
+            align = h.size
+            bad = next == P_CHAR || align == 0
+            h.size = 0
+        }
+        if bad { fail vm.arg_error(1, "invalid next option for option 'X'") }
+    }
+    h.pad = 0
+    if align > 1 && op != P_CHAR {
+        if align > h.max_align { align = h.max_align }
+        if align & (align - 1) != 0 { fail vm.arg_error(1, "format asks for alignment not power of 2") }
+        h.pad = (align - (total & (align - 1))) & (align - 1)
+    }
+    op
+}
+
+priv fn push_int(mut out: std.bytes.Bytes, v: u64, size: u64, little: bool, neg: bool) {
+    for k in 0..size {
+        let i = if little { k } else { size - 1 - k }
+        out.push_byte(if i < 8 { ((v >> (i * 8)) & 255).to_u8() } else if neg { 255 } else { 0 })
+    }
+}
+
+fn Vm.new_packer(mut vm: Vm, a: Args) -> Packer fails { Throw } { Packer { fmt: vm.need_str(a, 1)?, i: 0, little: true, max_align: 1, size: 0, pad: 0 } }
+
+fn Vm.s_pack(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let h = vm.new_packer(a)?
+    let out = std.bytes.Bytes.new()
+    let arg: u64 = 1
+    let total: u64 = 0
+    while h.i < vm.s.len(h.fmt.bits) {
+        let op = vm.pack_next(mut h, total)?
+        if h.size > MAX_LEN - total - h.pad { fail vm.arg_error(arg, "result too long") }
+        total += h.pad + h.size
+        for _i in 0..h.pad { out.push_byte(0) }
+        arg += 1
+        match op {
+            P_INT => {
+                let n = vm.need_int(a, arg)?
+                if h.size < 8 {
+                    let lim = (1u64 << (h.size * 8 - 1)).to_i64()
+                    if n < -lim || n >= lim { fail vm.arg_error(arg, "integer overflow") }
+                }
+                push_int(mut out, n.to_u64(), h.size, h.little, n < 0)
+            }
+            P_UINT => {
+                let n = vm.need_int(a, arg)?.to_u64()
+                if h.size < 8 && n >= 1 << (h.size * 8) { fail vm.arg_error(arg, "unsigned overflow") }
+                push_int(mut out, n, h.size, h.little, false)
+            }
+            P_FLOAT => { let x = vm.need_num(a, arg)?; push_int(mut out, x.to_f32().to_bits().to_u64(), 4, h.little, false) }
+            P_DOUBLE => { let x = vm.need_num(a, arg)?; push_int(mut out, x.to_bits(), 8, h.little, false) }
+            P_CHAR => {
+                let s = vm.need_str(a, arg)?
+                let l = vm.s.len(s.bits)
+                if l > h.size { fail vm.arg_error(arg, "string longer than given size") }
+                if h.size > 0x7fffffff { fail vm.throw_str("not enough memory") }
+                out.push_bytes(vm.s.view(s.bits))
+                for _i in l..h.size { out.push_byte(0) }
+            }
+            P_STRING => {
+                let s = vm.need_str(a, arg)?
+                let l = vm.s.len(s.bits)
+                if h.size < 8 && l >= 1 << (h.size * 8) { fail vm.arg_error(arg, "string length does not fit in given size") }
+                push_int(mut out, l, h.size, h.little, false)
+                out.push_bytes(vm.s.view(s.bits))
+                total += l
+            }
+            P_ZSTR => {
+                let s = vm.need_str(a, arg)?
+                if std.bytes.find_byte_opt(vm.s.view(s.bits), 0) is .Some(_) { fail vm.arg_error(arg, "string contains zeros") }
+                out.push_bytes(vm.s.view(s.bits))
+                out.push_byte(0)
+                total += vm.s.len(s.bits) + 1
+            }
+            _ => { if op == P_PADDING { out.push_byte(0) }; arg -= 1 }
+        }
+    }
+    vm.ret_str(a, out)
+}
+
+fn Vm.s_packsize(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let h = vm.new_packer(a)?
+    let total: u64 = 0
+    while h.i < vm.s.len(h.fmt.bits) {
+        let op = vm.pack_next(mut h, total)?
+        if op == P_STRING || op == P_ZSTR { fail vm.arg_error(1, "variable-length format") }
+        if h.size > MAX_LEN - h.pad || total > MAX_LEN - h.size - h.pad { fail vm.arg_error(1, "format result too large") }
+        total += h.size + h.pad
+    }
+    vm.ret(a, Value.int(total.to_i64()))
+}
+
+@overflow(wrap)
+fn Vm.read_int(mut vm: Vm, d: Value, at: u64, size: u64, little: bool, signed: bool) -> i64 fails { Throw } {
+    let r: u64 = 0
+    let top: u8 = 0
+    for k in 0..size {
+        let i = size - 1 - k
+        let b = vm.s.view(d.bits)[at + (if little { i } else { size - 1 - i })]
+        if i >= 8 {
+            if k == 0 { top = b }
+            if (b != 0 && b != 255) || b != top { fail vm.error("$size-byte integer does not fit into Lua Integer") }
+        } else { r = r << 8 | b.to_u64() }
+    }
+    if size < 8 {
+        if signed { let mask: u64 = 1 << (size * 8 - 1); r = (r ^ mask) - mask }
+    } else if size > 8 {
+        let want: u8 = if signed && r >> 63 == 1 { 255 } else { 0 }
+        if top != want { fail vm.error("$size-byte integer does not fit into Lua Integer") }
+    }
+    r.to_i64()
+}
+
+fn Vm.s_unpack(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let h = vm.new_packer(a)?
+    let d = vm.need_str(a, 2)?
+    let ld = vm.s.len(d.bits)
+    let pos = start_pos(vm.opt_int(a, 3, 1)?, ld) - 1
+    if pos > ld { fail vm.arg_error(3, "initial position out of string") }
+    let first = vm.x.top
+    while h.i < vm.s.len(h.fmt.bits) {
+        let op = vm.pack_next(mut h, pos)?
+        if h.pad > ld - pos || h.size > ld - pos - h.pad { fail vm.arg_error(2, "data string too short") }
+        pos += h.pad
+        vm.ensure(vm.x.top)?
+        match op {
+            P_INT | P_UINT => { let v = vm.read_int(d, pos, h.size, h.little, op == P_INT)?; let _ = vm.push(Value.int(v)) }
+            P_FLOAT => { let v = vm.read_int(d, pos, 4, h.little, false)?; let _ = vm.push(Value.float(std.f32.from_bits(v.to_u32()).to_f64())) }
+            P_DOUBLE => { let v = vm.read_int(d, pos, 8, h.little, false)?; let _ = vm.push(Value { bits: v.to_u64(), tag: FLT }) }
+            P_CHAR => { let v = vm.sub_str(d, pos, pos + h.size); let _ = vm.push(v) }
+            P_STRING => {
+                let l = vm.read_int(d, pos, h.size, h.little, false)?.to_u64()
+                if l > ld - pos - h.size { fail vm.arg_error(2, "data string too short") }
+                let v = vm.sub_str(d, pos + h.size, pos + h.size + l)
+                let _ = vm.push(v)
+                pos += l
+            }
+            P_ZSTR => {
+                let e = std.bytes.find_byte(vm.s.view(d.bits), pos, ld, 0)
+                if e == ld { fail vm.arg_error(2, "unfinished string for format 'z'") }
+                let v = vm.sub_str(d, pos, e)
+                let _ = vm.push(v)
+                pos = e + 1
+            }
+            _ => (),
+        }
+        pos += h.size
+    }
+    let _ = vm.push(Value.int(pos.to_i64() + 1))
+    let n = vm.x.top - first
+    for i in 0..n { vm.put(a.base - 1 + i, vm.at(first + i)) }
+    n
+}
+
+// utf8
+
+priv fn u_pos(i: i64, len: u64) -> i64 { if i >= 0 { i } else if i < -(len.to_i64()) { 0 } else { len.to_i64() + i + 1 } }
+priv fn cont(s: [u8], i: u64) -> bool { i < s.len() && s[i] & 0xc0 == 0x80 }
+
+/// The code point at `i` and where the next one starts.
+priv fn decode(s: [u8], i: u64, strict: bool) -> Option<(u32, u64)> {
+    let c = s[i].to_u32()
+    if c < 0x80 { return .Some((c, i + 1)) }
+    if c >= 0xfe || c & 0x40 == 0 { return .None }
+    let n: u64 = 0
+    let r: u32 = 0
+    while c & 0x40 != 0 {
+        n += 1
+        if !cont(s, i + n) { return .None }
+        r = r << 6 | (s[i + n] & 0x3f).to_u32()
+        c = c << 1
+    }
+    r |= (c & 0x7f) << (n.to_u32() * 5)
+    let low: [u32; 6] = [0xffffffff, 0x80, 0x800, 0x10000, 0x200000, 0x4000000]
+    if r > 0x7fffffff || r < low[n] { return .None }
+    if strict && (r > 0x10ffff || (r >= 0xd800 && r <= 0xdfff)) { return .None }
+    .Some((r, i + n + 1))
+}
+
+fn Vm.is_lax(vm: Vm, a: Args, i: u64) -> bool { let v = vm.arg(a, i); v.tag != ABSENT && !v.falsy() }
+
+fn Vm.u_len(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let s = vm.need_str(a, 1)?
+    let len = vm.s.len(s.bits)
+    let i = u_pos(vm.opt_int(a, 2, 1)?, len)
+    let j = u_pos(vm.opt_int(a, 3, -1)?, len)
+    if i < 1 || i - 1 > len.to_i64() { fail vm.arg_error(2, "initial position out of bounds") }
+    if j - 1 >= len.to_i64() { fail vm.arg_error(3, "final position out of bounds") }
+    let at = (i - 1).to_u64()
+    let n: i64 = 0
+    while at.to_i64() <= j - 1 {
+        let .Some(d) = decode(vm.s.view(s.bits), at, !vm.is_lax(a, 4)) else { return vm.ret2(a, VNIL, Value.int(at.to_i64() + 1)) }
+        at = d.1
+        n += 1
+    }
+    vm.ret(a, Value.int(n))
+}
+
+fn Vm.u_codepoint(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let s = vm.need_str(a, 1)?
+    let len = vm.s.len(s.bits)
+    let i = u_pos(vm.opt_int(a, 2, 1)?, len)
+    let j = u_pos(vm.opt_int(a, 3, i)?, len)
+    let strict = !vm.is_lax(a, 4)
+    if i < 1 { fail vm.arg_error(2, "out of bounds") }
+    if j > len.to_i64() { fail vm.arg_error(3, "out of bounds") }
+    if i > j { return 0 }
+    if j - i >= 900000 { fail vm.error("string slice too long") }
+    vm.ensure(a.base + (j - i).to_u64() + 1)?
+    let at = (i - 1).to_u64()
+    let n: u64 = 0
+    while at < j.to_u64() {
+        let .Some(d) = decode(vm.s.view(s.bits), at, strict) else { fail vm.error("invalid UTF-8 code") }
+        vm.put(a.base - 1 + n, Value.int(d.0.to_i64()))
+        at = d.1
+        n += 1
+    }
+    n
+}
+
+fn Vm.u_char(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let out = std.bytes.Bytes.new()
+    for i in 1..a.n + 1 {
+        let c = vm.need_int(a, i)?.to_u64()
+        if c > 0x7fffffff { fail vm.arg_error(i, "value out of range") }
+        push_utf8(mut out, c.to_u32())
+    }
+    vm.ret_str(a, out)
+}
+
+fn Vm.u_offset(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let v = vm.need_str(a, 1)?
+    let len = vm.s.len(v.bits).to_i64()
+    let n = vm.need_int(a, 2)?
+    let i = u_pos(vm.opt_int(a, 3, if n >= 0 { 1 } else { len + 1 })?, len.to_u64()) - 1
+    if i < 0 || i > len { fail vm.arg_error(3, "position out of bounds") }
+    let s = vm.s.view(v.bits)
+    if n == 0 { while i > 0 && cont(s, i.to_u64()) { i -= 1 } } else {
+        if cont(s, i.to_u64()) { fail vm.error("initial position is a continuation byte") }
+        if n < 0 {
+            while n < 0 && i > 0 {
+                i -= 1
+                while i > 0 && cont(s, i.to_u64()) { i -= 1 }
+                n += 1
+            }
+        } else {
+            n -= 1
+            while n > 0 && i < len {
+                i += 1
+                while cont(s, i.to_u64()) { i += 1 }
+                n -= 1
+            }
+        }
+    }
+    if n != 0 { return vm.ret(a, VNIL) }
+    let e = i
+    if i < len && s[i.to_u64()] & 0x80 != 0 {
+        if s[i.to_u64()] & 0xc0 == 0x80 { fail vm.error("initial position is a continuation byte") }
+        while cont(s, e.to_u64() + 1) { e += 1 }
+    }
+    vm.ret2(a, Value.int(i + 1), Value.int(e + 1))
+}
+
+fn Vm.u_codes(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let s = vm.need_str(a, 1)?
+    if cont(vm.s.view(s.bits), 0) { fail vm.arg_error(1, "invalid UTF-8 code") }
+    vm.ret3(a, Value.obj(NAT, if vm.is_lax(a, 2) { N_CODES_LAX } else { N_CODES }), s, Value.int(0))
+}
+
+fn Vm.u_next(mut vm: Vm, a: Args, strict: bool) -> u64 needs { Sys } fails { Throw } {
+    let v = vm.need_str(a, 1)?
+    let s = vm.s.view(v.bits)
+    let i = (vm.to_int(vm.arg(a, 2)) ?? 0).to_u64()
+    if i < s.len() { while cont(s, i) { i += 1 } }
+    if i >= s.len() { return 0 }
+    let .Some(d) = decode(s, i, strict) else { fail vm.error("invalid UTF-8 code") }
+    if cont(s, d.1) { fail vm.error("invalid UTF-8 code") }
+    vm.ret2(a, Value.int(i.to_i64() + 1), Value.int(d.0.to_i64()))
+}

@@ -1,0 +1,471 @@
+/// The loop's slow paths: metamethods, coercions, and what the interpreter does on their behalf.
+namespace opp
+
+/// The metatable's id, or 0.
+@inline
+pub fn Vm.meta_of(vm: Vm, v: Value) -> u32 {
+    if v.tag == TAB { vm.t.v[v.bits].meta }
+    else if v.tag == UDATA { vm.uds[v.bits].meta }
+    else if v.tag < 12 { vm.basemeta[v.tag] }
+    else { 0 }
+}
+
+pub fn Vm.set_meta(mut vm: Vm, v: Value, m: u32) {
+    if v.tag == TAB { vm.t.v[v.bits].meta = m }
+    else if v.tag == UDATA { vm.uds[v.bits].meta = m }
+    else {
+        vm.basemeta[v.tag] = m
+        if v.tag == TRUE { vm.basemeta[FALSE] = m }
+        if v.tag == FALSE { vm.basemeta[TRUE] = m }
+        if v.tag == INT || v.tag == FLT { vm.basemeta[INT] = m; vm.basemeta[FLT] = m }
+        if v.tag == FN || v.tag == NAT { vm.basemeta[FN] = m; vm.basemeta[NAT] = m }
+    }
+}
+
+/// Metamethod `ev` in metatable `m`, remembering the absence of the common ones.
+@inline
+pub fn Vm.in_meta(mut vm: Vm, m: u32, ev: u64) -> Value {
+    if m == 0 { return VNIL }
+    if ev <= M_EQ && vm.t.v[m].absent & (1 << ev.to_u32()) != 0 { return VNIL }
+    let v = vm.t.v[m].get_str(vm.mm[ev].to_u64())
+    if v.tag == NIL && ev <= M_EQ { vm.t.v[m].absent |= 1 << ev.to_u32() }
+    v
+}
+
+pub fn Vm.metamethod(mut vm: Vm, v: Value, ev: u64) -> Value { let m = vm.meta_of(v); vm.in_meta(m, ev) }
+
+/// Calls `f(a, b)` from Lua code; `cont` says what to do with the result.
+fn Vm.call_meta(mut vm: Vm, f: Value, a: Value, b: Value, cont: u8, cdst: u32, saved: u32) needs { Sys } fails { Throw } {
+    let p = vm.scratch()
+    vm.ensure(p)?
+    vm.put(p, f)
+    vm.put(p + 1, a)
+    vm.put(p + 2, b)
+    vm.precall(p, 2, 1, cont, cdst, saved)?
+}
+
+/// `stk[dst] = obj[key]`, in full. `from` says where `obj` came from, for messages: a register, or
+/// -2 - n for upvalue n.
+@inline(never)
+pub fn Vm.index(mut vm: Vm, obj0: Value, key: Value, dst: u64, from: i64) needs { Sys } fails { Throw } {
+    let obj = obj0
+    for _i in 0..2000 {
+        let h = VNIL
+        if obj.tag == TAB {
+            let v = vm.t.v[obj.bits].get(key)
+            if !v.is_nil() { vm.put(dst, v); return }
+            h = vm.in_meta(vm.t.v[obj.bits].meta, M_INDEX)
+            if h.is_nil() { vm.put(dst, VNIL); return }
+        } else {
+            h = vm.metamethod(obj, M_INDEX)
+            if h.is_nil() { fail vm.type_error(obj, "index", if obj == obj0 { from } else { -1 }) }
+        }
+        if h.is_func() { return vm.call_meta(h, obj, key, C_STORE, dst.to_u32(), 0)? }
+        obj = h
+    }
+    fail vm.rt_error("'__index' chain too long; possible loop")
+}
+
+/// `obj[key] = v`, in full. True when a metamethod's frame may be on the stack now.
+@inline(never)
+pub fn Vm.set_index(mut vm: Vm, obj0: Value, key: Value, v: Value, from: i64) -> bool needs { Sys } fails { Throw } {
+    let obj = obj0
+    for _i in 0..2000 {
+        let h = VNIL
+        if obj.tag == TAB {
+            let m = vm.t.v[obj.bits].meta
+            if m == 0 || !vm.t.v[obj.bits].get(key).is_nil() { vm.raw_set(obj.bits, key, v)?; return false }
+            h = vm.in_meta(m, M_NEWINDEX)
+            if h.is_nil() { vm.raw_set(obj.bits, key, v)?; return false }
+        } else {
+            h = vm.metamethod(obj, M_NEWINDEX)
+            if h.is_nil() { fail vm.type_error(obj, "index", if obj == obj0 { from } else { -1 }) }
+        }
+        if h.is_func() {
+            let p = vm.scratch()
+            vm.ensure(p)?
+            vm.put(p, h)
+            vm.put(p + 1, obj)
+            vm.put(p + 2, key)
+            vm.put(p + 3, v)
+            vm.precall(p, 3, 0, C_DROP, 0, 0)?
+            return true
+        }
+        obj = h
+    }
+    fail vm.rt_error("'__newindex' chain too long; possible loop")
+}
+
+/// Stores without metamethods, refusing the keys a table cannot have.
+pub fn Vm.raw_set(mut vm: Vm, t: u64, key: Value, v: Value) fails { Throw } {
+    if key.tag == NIL { fail vm.rt_error("table index is nil") }
+    if key.tag == FLT && key.as_float().is_nan() { fail vm.rt_error("table index is NaN") }
+    vm.t.fresh += vm.t.v[t].set(key, v)
+}
+
+// The same operations for natives, which wait for the result.
+
+pub fn Vm.get(mut vm: Vm, obj: Value, key: Value) -> Value needs { Sys } fails { Throw } {
+    if obj.tag == TAB {
+        let v = vm.t.v[obj.bits].get(key)
+        if !v.is_nil() || vm.t.v[obj.bits].meta == 0 { return v }
+    }
+    let o = obj
+    for _i in 0..2000 {
+        let h = VNIL
+        if o.tag == TAB {
+            let v = vm.t.v[o.bits].get(key)
+            if !v.is_nil() { return v }
+            h = vm.in_meta(vm.t.v[o.bits].meta, M_INDEX)
+            if h.is_nil() { return VNIL }
+        } else {
+            h = vm.metamethod(o, M_INDEX)
+            if h.is_nil() { fail vm.type_error(o, "index", -1) }
+        }
+        if h.is_func() { return vm.call1(h, o, key)? }
+        o = h
+    }
+    fail vm.rt_error("'__index' chain too long; possible loop")
+}
+
+pub fn Vm.set(mut vm: Vm, obj: Value, key: Value, v: Value) needs { Sys } fails { Throw } {
+    let o = obj
+    for _i in 0..2000 {
+        let h = VNIL
+        if o.tag == TAB {
+            let m = vm.t.v[o.bits].meta
+            if m == 0 || !vm.t.v[o.bits].get(key).is_nil() { return vm.raw_set(o.bits, key, v)? }
+            h = vm.in_meta(m, M_NEWINDEX)
+            if h.is_nil() { return vm.raw_set(o.bits, key, v)? }
+        } else {
+            h = vm.metamethod(o, M_NEWINDEX)
+            if h.is_nil() { fail vm.type_error(o, "index", -1) }
+        }
+        if h.is_func() {
+            let p = vm.scratch()
+            vm.ensure(p)?
+            vm.put(p, h)
+            vm.put(p + 1, o)
+            vm.put(p + 2, key)
+            vm.put(p + 3, v)
+            let _ = vm.call_at(p, 3, 0)?
+            return
+        }
+        o = h
+    }
+    fail vm.rt_error("'__newindex' chain too long; possible loop")
+}
+
+/// `#v` for a native; it must be an integer.
+pub fn Vm.len_of(mut vm: Vm, v: Value) -> i64 needs { Sys } fails { Throw } {
+    let m = if v.tag == STR { VNIL } else { vm.metamethod(v, M_LEN) }
+    if m.is_nil() {
+        if v.tag == TAB { return vm.t.v[v.bits].len().to_i64() }
+        if v.tag == STR { return vm.s.len(v.bits).to_i64() }
+        fail vm.type_error(v, "get length of", -1)
+    }
+    let r = vm.call1(m, v, v)?
+    if vm.to_int(r) is .Some(i) { return i }
+    fail vm.error("object length is not an integer")
+}
+
+pub fn Vm.is_equal(mut vm: Vm, a: Value, b: Value) -> bool needs { Sys } fails { Throw } {
+    if raw_eq(a, b) { return true }
+    if a.tag != b.tag || (a.tag != TAB && a.tag != UDATA) { return false }
+    let m = vm.metamethod(a, M_EQ)
+    if m.is_nil() { m = vm.metamethod(b, M_EQ) }
+    if m.is_nil() { return false }
+    !vm.call1(m, a, b)?.falsy()
+}
+
+pub fn Vm.is_less(mut vm: Vm, a: Value, b: Value) -> bool needs { Sys } fails { Throw } {
+    if vm.raw_order(M_LT, a, b) is .Some(r) { return r }
+    let m = vm.metamethod(a, M_LT)
+    if m.is_nil() { m = vm.metamethod(b, M_LT) }
+    if m.is_nil() { fail vm.order_error(a, b) }
+    !vm.call1(m, a, b)?.falsy()
+}
+
+// Conversions.
+
+/// A number, or a string that reads as one; else nil.
+pub fn Vm.to_num(vm: Vm, v: Value) -> Value { if v.is_num() { v } else if v.tag == STR { str_to_num(vm.bytes(v)) } else { VNIL } }
+
+pub fn Vm.to_int(vm: Vm, v: Value) -> Option<i64> { num_to_int(vm.to_num(v)) }
+
+pub fn push_num(mut out: std.bytes.Bytes, v: Value) { if v.tag == INT { out.push_i64(v.as_int()) } else { push_float(mut out, v.as_float()) } }
+
+/// A string or number as a string value; else nil.
+pub fn Vm.to_str(mut vm: Vm, v: Value) -> Value {
+    if v.tag == STR { return v }
+    if !v.is_num() { return VNIL }
+    vm.buf.clear()
+    push_num(mut vm.buf, v)
+    Value.string(vm.s.intern(vm.buf))
+}
+
+// Operators.
+
+/// Arithmetic that the fast paths passed on; `oa` and `ob` are the operands' registers.
+@inline(never)
+pub fn Vm.arith(mut vm: Vm, op: u8, a: Value, b: Value, dst: u64, oa: i64, ob: i64) needs { Sys } fails { Throw } {
+    if (op == IDIV || op == MOD) && a.tag == INT && b.tag == INT && b.bits == 0 {
+        fail vm.rt_error(if op == MOD { "attempt to perform 'n%0'" } else { "attempt to divide by zero" })
+    }
+    if raw_arith(op, a, b) is .Some(v) { vm.put(dst, v); return }
+    let m = vm.metamethod(a, M_ARITH + op.to_u64())
+    if m.is_nil() { m = vm.metamethod(b, M_ARITH + op.to_u64()) }
+    if m.is_nil() {
+        let bits = op >= BAND && op != UNM
+        if bits && a.is_num() && b.is_num() {
+            let first = num_to_int(a) is .None
+            let info = vm.var_info(if first { oa } else { ob })
+            fail vm.rt_error("number$info has no integer representation")
+        }
+        let first = !a.is_num()
+        let what = if bits { "perform bitwise operation on" } else { "perform arithmetic on" }
+        fail vm.type_error(if first { a } else { b }, what, if first { oa } else { ob })
+    }
+    vm.call_meta(m, a, b, C_STORE, dst.to_u32(), 0)?
+}
+
+/// `arith` for an instruction with a constant operand `k`.
+@inline(never)
+pub fn Vm.arith_k(mut vm: Vm, i: u64, v: Value, k: Value, dst: u64, reg: i64) needs { Sys } fails { Throw } {
+    let op = i_x(i) & 0x7f
+    if i_x(i) & 0x80 != 0 { vm.arith(op, k, v, dst, -1, reg)? } else { vm.arith(op, v, k, dst, reg, -1)? }
+}
+
+@inline(never)
+pub fn Vm.length(mut vm: Vm, v: Value, dst: u64, reg: i64) needs { Sys } fails { Throw } {
+    let m = vm.metamethod(v, M_LEN)
+    if m.is_nil() {
+        if v.tag == TAB { vm.put(dst, Value.int(vm.t.v[v.bits].len().to_i64())); return }
+        fail vm.type_error(v, "get length of", reg)
+    }
+    vm.call_meta(m, v, v, C_STORE, dst.to_u32(), 0)?
+}
+
+/// Concatenates slots `at` to `at + n` into slot `at`, from the right.
+@inline(never)
+pub fn Vm.concat(mut vm: Vm, at: u64, n0: u64) needs { Sys } fails { Throw } {
+    let n = n0
+    while n > 1 {
+        let a = vm.at(at + n - 2)
+        let b = vm.at(at + n - 1)
+        if (a.tag != STR && !a.is_num()) || (b.tag != STR && !b.is_num()) {
+            let m = vm.metamethod(a, M_CONCAT)
+            if m.is_nil() { m = vm.metamethod(b, M_CONCAT) }
+            if m.is_nil() {
+                let second = a.tag == STR || a.is_num()
+                let slot = if second { at + n - 1 } else { at + n - 2 }
+                let reg: i64 = if vm.nat == 0 { slot.to_i64() - vm.x.frames[vm.x.frames.len() - 1].base.to_i64() } else { -1 }
+                fail vm.type_error(vm.at(slot), "concatenate", reg)
+            }
+            return vm.call_meta(m, a, b, C_CONCAT, at.to_u32(), n.to_u32() - 1)?
+        }
+        let m: u64 = 2
+        while m < n && (vm.at(at + n - m - 1).tag == STR || vm.at(at + n - m - 1).is_num()) { m += 1 }
+        vm.buf.clear()
+        for i in at + n - m..at + n {
+            let v = vm.x.stk[i]
+            if v.tag == STR { vm.buf.push_bytes(vm.s.view(v.bits)) } else { push_num(mut vm.buf, v) }
+        }
+        if vm.buf.len() > 0x7fffffff { fail vm.rt_error("string length overflow") }
+        let id = vm.s.intern(vm.buf)
+        vm.put(at + n - m, Value.string(id))
+        n -= m - 1
+    }
+}
+
+/// Sends the current frame on from a comparison whose outcome is `taken`.
+fn Vm.branch(mut vm: Vm, taken: bool) {
+    let i = vm.x.frames.len() - 1
+    let pc = vm.x.frames[i].pc.to_u64()
+    vm.x.frames[i].pc = (if taken { pc.to_i64() + 1 + i_sbx(vm.code[pc]) } else { pc.to_i64() + 1 }).to_u32()
+}
+
+@inline(never)
+pub fn Vm.equal(mut vm: Vm, a: Value, b: Value, k: bool) needs { Sys } fails { Throw } {
+    let m = vm.metamethod(a, M_EQ)
+    if m.is_nil() { m = vm.metamethod(b, M_EQ) }
+    if m.is_nil() { vm.branch(!k); return }
+    vm.call_meta(m, a, b, C_TEST, if k { 1 } else { 0 }, 0)?
+}
+
+/// `i < x`, exactly, whatever `x` is.
+priv fn int_lt(i: i64, x: f64) -> bool { if x >= 9223372036854775808.0 { true } else if x > -9223372036854775808.0 { i < std.f64.ceil(x).to_i64() || (std.f64.ceil(x) >= 9223372036854775808.0) } else { false } }
+priv fn int_le(i: i64, x: f64) -> bool { if x >= 9223372036854775808.0 { true } else if x >= -9223372036854775808.0 { i <= std.f64.floor(x).to_i64() } else { false } }
+
+/// Compares two numbers or two strings: `a < b` for `M_LT`, `a <= b` for `M_LE`.
+pub fn Vm.raw_order(vm: Vm, ev: u64, a: Value, b: Value) -> Option<bool> {
+    let lt = ev == M_LT
+    if a.is_num() && b.is_num() {
+        if a.tag == INT && b.tag == INT { return .Some(if lt { a.as_int() < b.as_int() } else { a.as_int() <= b.as_int() }) }
+        if a.tag == FLT && b.tag == FLT { return .Some(if lt { a.as_float() < b.as_float() } else { a.as_float() <= b.as_float() }) }
+        if a.tag == INT { return .Some(if lt { int_lt(a.as_int(), b.as_float()) } else { int_le(a.as_int(), b.as_float()) }) }
+        if a.as_float().is_nan() { return .Some(false) }
+        return .Some(if lt { !int_le(b.as_int(), a.as_float()) } else { !int_lt(b.as_int(), a.as_float()) })
+    }
+    if a.tag == STR && b.tag == STR {
+        return .Some(match std.bytes.cmp(vm.bytes(a), vm.bytes(b)) { .Less => true, .Equal => !lt, .Greater => false })
+    }
+    .None
+}
+
+@inline(never)
+pub fn Vm.order(mut vm: Vm, ev: u64, a: Value, b: Value, k: bool) needs { Sys } fails { Throw } {
+    if vm.raw_order(ev, a, b) is .Some(r) { vm.branch(r == k); return }
+    let m = vm.metamethod(a, ev)
+    if m.is_nil() { m = vm.metamethod(b, ev) }
+    if m.is_nil() { fail vm.order_error(a, b) }
+    vm.call_meta(m, a, b, C_TEST, if k { 1 } else { 0 }, 0)?
+}
+
+// To-be-closed variables.
+
+pub fn Vm.mark_tbc(mut vm: Vm, slot: u64) needs { Sys } fails { Throw } {
+    let v = vm.at(slot)
+    if v.falsy() { return }
+    if vm.metamethod(v, M_CLOSE).is_nil() {
+        let f = vm.x.frames[vm.x.frames.len() - 1]
+        let name = vm.local_name(f, slot - f.base.to_u64())
+        fail vm.rt_error("variable '$name' got a non-closable value")
+    }
+    vm.x.tbc.push(slot.to_u32())
+}
+
+/// Calls `__close` for `slot` and makes the current instruction run again afterwards.
+pub fn Vm.call_close(mut vm: Vm, slot: u64) needs { Sys } fails { Throw } {
+    vm.close_ups(slot)
+    let v = vm.at(slot)
+    let f = vm.metamethod(v, M_CLOSE)
+    let p = vm.scratch()
+    vm.x.frames[vm.x.frames.len() - 1].pc -= 1
+    vm.x.frames[vm.x.frames.len() - 1].flags |= FL_REDO
+    vm.ensure(p)?
+    vm.put(p, f)
+    vm.put(p + 1, v)
+    vm.precall(p, 1, 0, C_DROP, 0, 0)?
+}
+
+// Loops, varargs, closures and lists.
+
+/// Prepares a numeric `for`; true when it runs no iteration.
+@overflow(wrap)
+pub fn Vm.for_prep(mut vm: Vm, a: u64) -> bool fails { Throw } {
+    let init = vm.at(a)
+    let limit = vm.at(a + 1)
+    let step = vm.at(a + 2)
+    if init.tag == INT && step.tag == INT {
+        let i = init.as_int()
+        let s = step.as_int()
+        if s == 0 { fail vm.rt_error("'for' step is zero") }
+        let lim: i64 = 0
+        let l = vm.to_num(limit)
+        if l.tag == INT { lim = l.as_int() }
+        else if l.tag == FLT {
+            let x = l.as_float()
+            if x.is_nan() { return true }
+            let y = if s < 0 { std.f64.ceil(x) } else { std.f64.floor(x) }
+            if y >= 9223372036854775808.0 { if s < 0 { return true }; lim = std.i64.MAX }
+            else if y < -9223372036854775808.0 { if s > 0 { return true }; lim = std.i64.MIN }
+            else { lim = y.to_i64() }
+        } else { fail vm.for_error(limit, "limit") }
+        if (if s > 0 { i > lim } else { i < lim }) { return true }
+        let count = if s > 0 { (lim.to_u64() - i.to_u64()) / s.to_u64() } else { (i.to_u64() - lim.to_u64()) / ((0 - (s + 1)).to_u64() + 1) }
+        vm.put(a, Value { bits: count, tag: INT })
+        vm.put(a + 1, step)
+        vm.put(a + 2, init)
+        return false
+    }
+    let l = vm.to_num(limit)
+    if l.is_nil() { fail vm.for_error(limit, "limit") }
+    let s = vm.to_num(step)
+    if s.is_nil() { fail vm.for_error(step, "step") }
+    let i = vm.to_num(init)
+    if i.is_nil() { fail vm.for_error(init, "initial value") }
+    let fl = to_float(l)
+    let fs = to_float(s)
+    let fi = to_float(i)
+    if fs == 0.0 { fail vm.rt_error("'for' step is zero") }
+    if !(if 0.0 >= fs { fi >= fl } else { fl >= fi }) { return true }
+    vm.put(a, Value.float(fl))
+    vm.put(a + 1, Value.float(fs))
+    vm.put(a + 2, Value.float(fi))
+    false
+}
+
+pub fn Vm.set_list(mut vm: Vm, t: u64, from: u64, n: u64, after: u64) {
+    vm.t.reserve(t, after + n, 0)
+    for i in 0..n { vm.t.fresh += vm.t.v[t].set_int((after + i + 1).to_i64(), vm.x.stk[from + i]) }
+}
+
+pub fn Vm.make_closure(mut vm: Vm, p: u32, outer: u64, base: u64) -> u32 {
+    let c = vm.new_closure(p)
+    for i in 0..vm.protos[p].ups.len() {
+        let d = vm.protos[p].ups[i]
+        let u = if d.in_stack { vm.find_upval(base.to_u32() + d.idx.to_u32()) } else { vm.clos[outer].up[d.idx] }
+        vm.clos[c].up.push(u)
+    }
+    c
+}
+
+/// Moves a vararg function's fixed parameters above its extra arguments, or puts those in a table.
+pub fn Vm.vararg_prep(mut vm: Vm, fi: u64) needs { Sys } fails { Throw } {
+    let f = vm.x.frames[fi]
+    let h = vm.hot[vm.clos[f.cl].proto]
+    let np = h.params.to_u64()
+    let n = f.nvar.to_u64()
+    let extra = if n > np { n - np } else { 0 }
+    let base = f.base.to_u64()
+    if h.flags & F_VATAB != 0 {
+        let t = vm.t.alloc().to_u64()
+        vm.t.reserve(t, extra, 1)
+        for i in 0..extra { vm.t.fresh += vm.t.v[t].set_int((i + 1).to_i64(), vm.at(base + np + i)) }
+        vm.raw_set(t, Value.string(vm.mm[S_N]), Value.int(extra.to_i64()))?
+        vm.put(base + np, Value.obj(TAB, t.to_u32()))
+        vm.x.frames[fi].nvar = 0
+    } else {
+        let nb = if extra > 0 { base + n } else { base }
+        vm.ensure(nb + 256)?
+        if extra > 0 {
+            for i in 0..np {
+                vm.put(nb + i, vm.at(base + i))
+                vm.put(base + i, VNIL)
+            }
+        }
+        vm.put(nb + np, VNIL)
+        vm.x.frames[fi].base = nb.to_u32()
+        vm.x.frames[fi].nvar = extra.to_u32()
+    }
+    if vm.x.hmask != 0 { vm.hook_call(vm.x.frames[fi].flags & FL_TAIL != 0)? }
+}
+
+/// `...`: `want` values at slot `to`, or all for -1. `tab` is the slot of the vararg table, or 0.
+pub fn Vm.varargs(mut vm: Vm, fi: u64, to: u64, want: i64, tab: u64) needs { Sys } fails { Throw } {
+    let f = vm.x.frames[fi]
+    let n = f.nvar.to_u64()
+    if tab != 0 {
+        let v = vm.t.v[vm.at(tab).bits].get_str(vm.mm[S_N].to_u64())
+        if v.tag != INT || v.bits > 0x3fffffff { fail vm.rt_error("vararg table has no proper 'n'") }
+        n = v.bits
+    }
+    let count = if want < 0 { n } else { want.to_u64() }
+    if want < 0 {
+        vm.ensure(to + n)?
+        vm.x.top = to + n
+    }
+    for i in 0..count {
+        let v = if i >= n { VNIL } else if tab != 0 { vm.t.v[vm.at(tab).bits].get_int((i + 1).to_i64()) } else { vm.at(f.base.to_u64() - n + i) }
+        vm.put(to + i, v)
+    }
+}
+
+/// `t[k]` for a vararg parameter `t` that never became a table.
+pub fn Vm.vararg_at(vm: Vm, fi: u64, k: Value) -> Value {
+    let n = vm.x.frames[fi].nvar.to_u64()
+    if num_to_int(k) is .Some(i) { if i >= 1 && i.to_u64() <= n { return vm.at(vm.x.frames[fi].base.to_u64() - n + i.to_u64() - 1) } }
+    else if k == Value.string(vm.mm[S_N]) { return Value.int(n.to_i64()) }
+    VNIL
+}

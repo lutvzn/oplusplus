@@ -1,0 +1,131 @@
+/// The `math` library.
+namespace opp
+
+@overflow(wrap)
+pub fn Vm.next_random(mut vm: Vm) -> u64 {
+    let s = vm.lib.rng
+    let s2 = s[2] ^ s[0]
+    let s3 = s[3] ^ s[1]
+    let r = rotl(s[1] * 5, 7) * 9
+    vm.lib.rng = [s[0] ^ s3, s[1] ^ s2, s2 ^ (s[1] << 17), rotl(s3, 45)]
+    r
+}
+@overflow(wrap) priv fn rotl(x: u64, n: u64) -> u64 { x << n | x >> (64 - n) }
+
+pub fn Vm.seed(mut vm: Vm, a: u64, b: u64) {
+    vm.lib.rng = [a, 0xff, b, 0]
+    for _i in 0..16 { let _ = vm.next_random() }
+}
+
+/// A float as an integer if it fits, else as it is.
+priv fn whole(x: f64) -> Value { if float_to_int(x) is .Some(i) { Value.int(i) } else { Value.float(x) } }
+
+fn Vm.one(mut vm: Vm, a: Args, x: f64) -> u64 { vm.ret(a, Value.float(x)) }
+
+@overflow(wrap)
+pub fn Vm.math(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let v = vm.arg(a, 1)
+    match op {
+        0 => { if v.tag == INT { let i = v.as_int(); vm.ret(a, Value.int(if i < 0 { 0 - i } else { i })) } else { let x = vm.need_num(a, 1)?; vm.one(a, x.abs()) } }
+        1 | 2 => {
+            if v.tag == INT { return vm.ret(a, v) }
+            let x = vm.need_num(a, 1)?
+            vm.ret(a, whole(if op == 1 { std.f64.ceil(x) } else { std.f64.floor(x) }))
+        }
+        3 | 4 => {
+            if a.n == 0 { fail vm.arg_error(1, "value expected") }
+            let _ = vm.need_num(a, 1)?
+            let best = v
+            for i in 2..a.n + 1 {
+                let _ = vm.need_num(a, i)?
+                let w = vm.arg(a, i)
+                if (if op == 3 { vm.is_less(best, w)? } else { vm.is_less(w, best)? }) { best = w }
+            }
+            vm.ret(a, best)
+        }
+        5 => {
+            let w = vm.arg(a, 2)
+            if v.tag == INT && w.tag == INT {
+                let d = w.as_int()
+                if d == 0 { fail vm.arg_error(2, "zero") }
+                return vm.ret(a, Value.int(if d == -1 { 0 } else { v.as_int() % d }))
+            }
+            let x = vm.need_num(a, 1)?
+            let y = vm.need_num(a, 2)?
+            vm.one(a, x % y)
+        }
+        6 => {
+            if v.tag == INT { return vm.ret2(a, v, Value.float(0.0)) }
+            let x = vm.need_num(a, 1)?
+            let i = if x < 0.0 { std.f64.ceil(x) } else { std.f64.floor(x) }
+            vm.ret2(a, whole(i), Value.float(if x == i { 0.0 } else { x - i }))
+        }
+        7 => {
+            let x = vm.need_num(a, 1)?
+            if vm.arg(a, 2).none_or_nil() { return vm.one(a, std.f64.ln(x)) }
+            let b = vm.need_num(a, 2)?
+            vm.one(a, if b == 2.0 { std.f64.log2(x) } else if b == 10.0 { std.f64.log10(x) } else { std.f64.ln(x) / std.f64.ln(b) })
+        }
+        8 => { let x = vm.need_num(a, 1)?; vm.one(a, std.f64.exp(x)) }
+        9 => { let x = vm.need_num(a, 1)?; vm.one(a, std.f64.sqrt(x)) }
+        10 => { let x = vm.need_num(a, 1)?; vm.one(a, std.f64.sin(x)) }
+        11 => { let x = vm.need_num(a, 1)?; vm.one(a, std.f64.cos(x)) }
+        12 => { let x = vm.need_num(a, 1)?; vm.one(a, std.f64.tan(x)) }
+        13 => { let x = vm.need_num(a, 1)?; vm.one(a, std.f64.asin(x)) }
+        14 => { let x = vm.need_num(a, 1)?; vm.one(a, std.f64.acos(x)) }
+        15 => {
+            let y = vm.need_num(a, 1)?
+            let x = if vm.arg(a, 2).none_or_nil() { 1.0 } else { vm.need_num(a, 2)? }
+            vm.one(a, std.f64.atan2(y, x))
+        }
+        16 => { let _ = vm.need_any(a, 1)?; vm.ret(a, if vm.to_int(v) is .Some(i) { Value.int(i) } else { VNIL }) }
+        17 => {
+            let _ = vm.need_any(a, 1)?
+            if v.tag == INT { vm.ret_str(a, b"integer") } else if v.tag == FLT { vm.ret_str(a, b"float") } else { vm.ret(a, VNIL) }
+        }
+        18 => { let x = vm.need_int(a, 1)?; let y = vm.need_int(a, 2)?; vm.ret(a, Value.bool(x.to_u64() < y.to_u64())) }
+        19 => {
+            let r = vm.next_random()
+            if a.n == 0 { return vm.one(a, (r >> 11).to_f64() * (0.5 / 4503599627370496.0)) }
+            let low: i64 = 1
+            let up: i64 = 0
+            if a.n == 1 {
+                up = vm.need_int(a, 1)?
+                if up == 0 { return vm.ret(a, Value.int(r.to_i64())) }
+            } else if a.n == 2 { low = vm.need_int(a, 1)?; up = vm.need_int(a, 2)? }
+            else { fail vm.error("wrong number of arguments") }
+            if low > up { fail vm.arg_error(a.n, "interval is empty") }
+            // Draw again until the value falls in the interval, under the smallest mask that covers it.
+            let n = up.to_u64() - low.to_u64()
+            let lim = n
+            let sh: u64 = 1
+            while lim & (lim + 1) != 0 { lim |= lim >> sh; sh *= 2 }
+            let p = r & lim
+            while p > n { p = vm.next_random() & lim }
+            vm.ret(a, Value.int((p + low.to_u64()).to_i64()))
+        }
+        20 => {
+            let x = std.perf.now_ns()
+            let y: u64 = 0
+            if v.tag == ABSENT { y = vm.next_random() } else {
+                // A float seed counts by its bits when it is no integer.
+                x = if v.tag == FLT && float_to_int(v.as_float()) is .None { v.bits } else { vm.need_int(a, 1)?.to_u64() }
+                y = vm.opt_int(a, 2, 0)?.to_u64()
+            }
+            vm.seed(x, y)
+            vm.ret2(a, Value.int(x.to_i64()), Value.int(y.to_i64()))
+        }
+        21 => { let x = vm.need_num(a, 1)?; vm.one(a, x * (180.0 / std.f64.PI)) }
+        22 => { let x = vm.need_num(a, 1)?; vm.one(a, x * (std.f64.PI / 180.0)) }
+        23 => {
+            let x = vm.need_num(a, 1)?
+            if x == 0.0 || x.is_nan() || x.abs() == std.f64.INFINITY { return vm.ret2(a, Value.float(x), Value.int(0)) }
+            let e: i64 = 0
+            if x.abs() < std.f64.MIN_POSITIVE { x *= 18014398509481984.0; e = -54 }
+            let b = x.to_bits()
+            e += ((b >> 52) & 0x7ff).to_i64() - 1022
+            vm.ret2(a, Value.float(std.f64.from_bits((b & ~(0x7ffu64 << 52)) | 1022u64 << 52)), Value.int(e))
+        }
+        _ => { let x = vm.need_num(a, 1)?; let e = vm.need_int(a, 2)?; vm.one(a, ldexp(x, e)) }
+    }
+}
