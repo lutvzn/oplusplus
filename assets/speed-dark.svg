@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="720" height="664" viewBox="0 0 720 664" role="img" aria-labelledby="title">
-  <title id="title">O++ speedup over PUC Lua 5.5.1 on 24 benchmarks, from 13.6× for loop to 1.7× for sieve</title>
+  <title id="title">O++ speedup over PUC Lua 5.5.1 on 24 benchmarks, from 12.5× for loop to 1.6× for sieve</title>
   <rect x="1" y="1" width="718" height="662" rx="18" fill="#0e0e0e" stroke="#3a3a3a" stroke-width="2"/>
   <g font-family="system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif" fill="#fff4ed">
     <text x="24" y="38" font-size="20" font-weight="700">O++ speedup over PUC Lua</text>
@@ -7,30 +7,30 @@
     <!-- Scale: x = 112 + 40 × speedup. -->
     <path d="M112 86V620M192 86V620M272 86V620M352 86V620M432 86V620M512 86V620M592 86V620M672 86V620" stroke="#2b2b2b"/>
     <g fill="#dc1f3a">
-      <path d="M112 95h539.9a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 117h442.3a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 139h420.1a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 161h359.4a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 183h267.7a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 205h236.6a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 227h198.0a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
+      <path d="M112 95h495.1a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
+      <path d="M112 117h443.5a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
+      <path d="M112 139h418.5a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
+      <path d="M112 161h356.1a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
+      <path d="M112 183h252.3a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
+      <path d="M112 205h235.1a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
+      <path d="M112 227h178.3a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
       <path d="M112 249h177.2a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 271h159.0a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 293h142.4a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 315h141.2a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 337h139.9a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 359h135.5a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 381h126.7a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 403h126.1a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 425h107.2a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 447h107.0a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 469h89.8a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 491h86.1a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 513h84.9a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 535h83.9a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 557h83.5a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 579h71.6a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 601h64.2a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
+      <path d="M112 271h163.1a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
+      <path d="M112 293h140.6a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
+      <path d="M112 315h138.9a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
+      <path d="M112 337h134.9a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
+      <path d="M112 359h134.3a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
+      <path d="M112 381h126.4a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
+      <path d="M112 403h124.6a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
+      <path d="M112 425h106.7a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
+      <path d="M112 447h102.4a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
+      <path d="M112 469h90.1a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
+      <path d="M112 491h85.9a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
+      <path d="M112 513h84.3a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
+      <path d="M112 535h83.2a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
+      <path d="M112 557h83.1a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
+      <path d="M112 579h71.9a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
+      <path d="M112 601h61.9a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
     </g>
     <path d="M152 86V620" stroke="#b8b0ac" stroke-width="1.5" stroke-dasharray="6 4"/>
     <g font-size="14" text-anchor="end">
@@ -60,30 +60,30 @@
       <text x="102" y="612">sieve</text>
     </g>
     <g font-size="13" font-weight="600">
-      <text x="665.9" y="106">13.6×</text>
-      <text x="568.3" y="128">11.2×</text>
-      <text x="546.1" y="150">10.6×</text>
-      <text x="485.4" y="172">9.1×</text>
-      <text x="393.7" y="194">6.8×</text>
-      <text x="362.6" y="216">6.0×</text>
-      <text x="324.0" y="238">5.1×</text>
+      <text x="621.1" y="106">12.5×</text>
+      <text x="569.5" y="128">11.2×</text>
+      <text x="544.5" y="150">10.6×</text>
+      <text x="482.1" y="172">9.0×</text>
+      <text x="378.3" y="194">6.4×</text>
+      <text x="361.1" y="216">6.0×</text>
+      <text x="304.3" y="238">4.6×</text>
       <text x="303.2" y="260">4.5×</text>
-      <text x="285.0" y="282">4.1×</text>
-      <text x="268.4" y="304">3.7×</text>
-      <text x="267.2" y="326">3.6×</text>
-      <text x="265.9" y="348">3.6×</text>
-      <text x="261.5" y="370">3.5×</text>
-      <text x="252.7" y="392">3.3×</text>
-      <text x="252.1" y="414">3.3×</text>
-      <text x="233.2" y="436">2.8×</text>
-      <text x="233.0" y="458">2.8×</text>
-      <text x="215.8" y="480">2.3×</text>
-      <text x="212.1" y="502">2.3×</text>
-      <text x="210.9" y="524">2.2×</text>
-      <text x="209.9" y="546">2.2×</text>
-      <text x="209.5" y="568">2.2×</text>
-      <text x="197.6" y="590">1.9×</text>
-      <text x="190.2" y="612">1.7×</text>
+      <text x="289.1" y="282">4.2×</text>
+      <text x="266.6" y="304">3.6×</text>
+      <text x="264.9" y="326">3.6×</text>
+      <text x="260.9" y="348">3.5×</text>
+      <text x="260.3" y="370">3.5×</text>
+      <text x="252.4" y="392">3.3×</text>
+      <text x="250.6" y="414">3.2×</text>
+      <text x="232.7" y="436">2.8×</text>
+      <text x="228.4" y="458">2.7×</text>
+      <text x="216.1" y="480">2.4×</text>
+      <text x="211.9" y="502">2.2×</text>
+      <text x="210.3" y="524">2.2×</text>
+      <text x="209.2" y="546">2.2×</text>
+      <text x="209.1" y="568">2.2×</text>
+      <text x="197.9" y="590">1.9×</text>
+      <text x="187.9" y="612">1.6×</text>
     </g>
     <g font-size="13" text-anchor="middle" fill="#b8b0ac">
       <text x="112" y="640">0×</text>

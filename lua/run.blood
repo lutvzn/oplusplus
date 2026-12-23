@@ -16,7 +16,13 @@ priv fn cp(mut r: [Value], a: u64, b: u64) {
 
 /// The new `pc` after a test: a true one takes the jump that follows it, a false one skips it.
 @inline(always) @overflow(wrap)
-priv fn after(jump: u64, pc: u64, taken: bool) -> u64 { if taken { pc + 1 + i_sbx(jump).to_u64() } else { pc + 1 } }
+/// Where a condition goes on; `pc` is at its jump. A jump back runs as an instruction of its own, which counts for the
+/// compiler. Not with an empty view: then every instruction gets looked at, and a hook must not see one more.
+priv fn after(code: [u64], all: Vec<u64>, pc: u64, taken: bool) -> u64 {
+    if !taken { return pc + 1 }
+    let by = i_sbx(code_at(code, pc, all))
+    if by < 0 && pc < code.len() { pc } else { pc + 1 + by.to_u64() }
+}
 
 /// The instruction at `pc`: while a hook is set `code` is empty.
 @inline(always)
@@ -89,6 +95,11 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
             cl = vm.x.frames[fi].cl.to_u64()
             kb = vm.x.frames[fi].kb.to_u64()
             hk = vm.x.hmask != 0
+        }
+        if vm.jc[JC_STOP] != 0 {
+            vm.jc[JC_STOP] = 0
+            vm.x.frames[fi].pc = pc.to_u32() + 1
+            fail vm.throw_str("interrupted!")
         }
         let one: u64 = 0
         let jt = !vm.jit.off && !hk
@@ -603,7 +614,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                         vm.equal(x, y, i_k(i))?
                         break
                     }
-                    pc = after(code_at(code, pc, vm.code), pc, raw_eq(x, y) == i_k(i))
+                    pc = after(code, vm.code, pc, raw_eq(x, y) == i_k(i))
                 }
                 OP_LT => {
                     let b = i_rb(i).to_u64()
@@ -616,7 +627,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                         vm.order(M_LT, ra, rb, i_k(i))?
                         break
                     }
-                    pc = after(code_at(code, pc, vm.code), pc, res == i_k(i))
+                    pc = after(code, vm.code, pc, res == i_k(i))
                 }
                 OP_LE => {
                     let b = i_rb(i).to_u64()
@@ -629,16 +640,16 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                         vm.order(M_LE, ra, rb, i_k(i))?
                         break
                     }
-                    pc = after(code_at(code, pc, vm.code), pc, res == i_k(i))
+                    pc = after(code, vm.code, pc, res == i_k(i))
                 }
-                OP_EQK => pc = after(code_at(code, pc, vm.code), pc, raw_eq(r[a], ks[kb + i_b(i)]) == i_k(i)),
+                OP_EQK => pc = after(code, vm.code, pc, raw_eq(r[a], ks[kb + i_b(i)]) == i_k(i)),
                 OP_EQI => {
                     let res = if r[a].tag == INT { r[a].bits.to_i64() == i_sb(i) } else if r[a].tag == FLT { std.f64.from_bits(r[a].bits) == i_sb(i).to_f64() } else { false }
-                    pc = after(code_at(code, pc, vm.code), pc, res == i_k(i))
+                    pc = after(code, vm.code, pc, res == i_k(i))
                 }
                 OP_LTI => {
                     let x = r[a]
-                    if x.tag - INT <= 1 { pc = after(code_at(code, pc, vm.code), pc, num_cmp(x, i_sb(i), OP_LTI) == i_k(i)); continue }
+                    if x.tag - INT <= 1 { pc = after(code, vm.code, pc, num_cmp(x, i_sb(i), OP_LTI) == i_k(i)); continue }
                     vm.x.frames[fi].pc = pc.to_u32()
                     let y = if i_c(i) != 0 { Value.float(i_sb(i).to_f64()) } else { Value.int(i_sb(i)) }
                     vm.order(M_LT, x, y, i_k(i))?
@@ -646,7 +657,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 }
                 OP_LEI => {
                     let x = r[a]
-                    if x.tag - INT <= 1 { pc = after(code_at(code, pc, vm.code), pc, num_cmp(x, i_sb(i), OP_LEI) == i_k(i)); continue }
+                    if x.tag - INT <= 1 { pc = after(code, vm.code, pc, num_cmp(x, i_sb(i), OP_LEI) == i_k(i)); continue }
                     vm.x.frames[fi].pc = pc.to_u32()
                     let y = if i_c(i) != 0 { Value.float(i_sb(i).to_f64()) } else { Value.int(i_sb(i)) }
                     vm.order(M_LE, x, y, i_k(i))?
@@ -654,7 +665,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 }
                 OP_GTI => {
                     let x = r[a]
-                    if x.tag - INT <= 1 { pc = after(code_at(code, pc, vm.code), pc, num_cmp(x, i_sb(i), OP_GTI) == i_k(i)); continue }
+                    if x.tag - INT <= 1 { pc = after(code, vm.code, pc, num_cmp(x, i_sb(i), OP_GTI) == i_k(i)); continue }
                     vm.x.frames[fi].pc = pc.to_u32()
                     let y = if i_c(i) != 0 { Value.float(i_sb(i).to_f64()) } else { Value.int(i_sb(i)) }
                     vm.order(M_LT, y, x, i_k(i))?
@@ -662,18 +673,18 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 }
                 OP_GEI => {
                     let x = r[a]
-                    if x.tag - INT <= 1 { pc = after(code_at(code, pc, vm.code), pc, num_cmp(x, i_sb(i), OP_GEI) == i_k(i)); continue }
+                    if x.tag - INT <= 1 { pc = after(code, vm.code, pc, num_cmp(x, i_sb(i), OP_GEI) == i_k(i)); continue }
                     vm.x.frames[fi].pc = pc.to_u32()
                     let y = if i_c(i) != 0 { Value.float(i_sb(i).to_f64()) } else { Value.int(i_sb(i)) }
                     vm.order(M_LE, y, x, i_k(i))?
                     break
                 }
-                OP_TEST => pc = after(code_at(code, pc, vm.code), pc, (r[a].tag > FALSE) == i_k(i)),
+                OP_TEST => pc = after(code, vm.code, pc, (r[a].tag > FALSE) == i_k(i)),
                 OP_TESTSET => {
                     let b = i_b(i) & 255
                     let taken = (r[b].tag > FALSE) == i_k(i)
                     if taken { cp(mut r, a, b) }
-                    pc = after(code_at(code, pc, vm.code), pc, taken)
+                    pc = after(code, vm.code, pc, taken)
                 }
                 OP_CALL => {
                     let func = base + a

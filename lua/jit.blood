@@ -43,6 +43,22 @@ priv const VM_DONE: i64 = 32
 /// The highest `rbp` and `r14` that leave room.
 priv const VM_STACK_LIMIT: i64 = 16
 priv const VM_FRAME_LIMIT: i64 = 24
+/// After a Ctrl-C the address of the state itself, else 0.
+priv const VM_STOP: i64 = 40
+pub const JC_STOP: u64 = 5
+/// Where the signal handler is.
+pub const JC_HANDLER: u64 = 6
+
+/// The signal handler for the state at `jc`, which is its first field. Compiled loops look at the flag, and calls find no room.
+pub fn stop_code(jc: u64) -> Vec<u8> {
+    let j = Asm.new(0)
+    j.movi(RAX, jc)
+    j.st(RAX, VM_STOP, RAX)
+    j.b(0x48); j.b(0xc7); j.b(0x40); j.b(VM_STACK_LIMIT.to_u8()); j.i32(0)
+    j.b(0x48); j.b(0xc7); j.b(0x40); j.b(VM_FRAME_LIMIT.to_u8()); j.i32(0)
+    j.b(0xc3)
+    j.buf
+}
 
 priv const F_BASE: i64 = 4
 priv const F_PC: i64 = 8
@@ -994,6 +1010,8 @@ priv struct Gen {
     edges: Vec<(u32, u64, u64)>
     /// Ways to the interpreter that find everything in memory: the label and the instruction.
     raw: Vec<(u32, u64)>
+    /// Where loops leave after a Ctrl-C.
+    stops: Vec<(u32, u64)>
     /// The code being made runs before a loop's registers are loaded.
     early: bool
     /// Divisions by a constant that need `slow_div`: where from, where to, the instruction, which one and by what.
@@ -1307,7 +1325,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         body: [], out: [], nups: vm.protos[p].ups.len(), kids: [], bad: false
         guessing: guess, guessed: false, loops: [], homes: [], lead: [], libm: [1; 12]
         found: [], known: [], checks: [], sure: [], spans: [], ix: vm.t.ix
-        lazy: [], made: [], lost: [], final: false, edges: [], raw: [], early: false, cold: []
+        lazy: [], made: [], lost: [], final: false, edges: [], raw: [], stops: [], early: false, cold: []
     }
     for f in 0..12 { gen.libm[f] = vm.libm_at(f) }
     for i in 0..n { gen.code.push(vm.code[gen.first + i]); gen.redone.push(vm.code[gen.first + i]); gen.orig.push(i); gen.way_in.push(true); gen.call.push(0) }
@@ -1341,6 +1359,8 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
     gen.find_homes()
     if gen.bad { return }
     for i in 0..n { gen.body[i] = gen.j.label(); let l = gen.j.label(); gen.lead.push(l) }
+    let again = Vec.filled<bool>(n, false)
+    for (from, to) in gen.jumps() { if to <= from { again[to] = true } }
     let entry = gen.j.here()
     gen.pc = 0
     gen.prologue(h.params.to_u64())
@@ -1356,6 +1376,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         }
         let l = gen.body[i]
         gen.j.bind(l)
+        if again[i] { gen.poll() }
         gen.one(gen.code[i])
         if gen.bad { return }
     }
@@ -1419,16 +1440,14 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         if gen.out[i] == UNSET { continue }
         let l = gen.out[i]
         gen.j.bind(l)
-        gen.pc = i
-        gen.flush(ALL)
-        for k in 0..gen.spans.len() {
-            let (from, to) = gen.spans[k]
-            if i <= from || i > to { continue }
-            let r = i_a(gen.code[from]).to_u64()
-            gen.put_bits(RBP, rb(r), gen.known[from].bits)
-            gen.j.stwi(RBP, rt(r), gen.known[from].tag.to_i64())
-        }
+        gen.restore(i)
         gen.go_meta()
+    }
+    for k in 0..gen.stops.len() {
+        let (l, i) = gen.stops[k]
+        gen.j.bind(l)
+        gen.restore(i)
+        gen.go_out()
     }
     gen.j.finish()
     let at = gen.j.at
@@ -2137,6 +2156,26 @@ priv fn Gen.leave(mut s: Gen, cc: u8) {
     let l = s.way_out()
     s.j.jcc(cc, l)
 }
+/// Leaves after a Ctrl-C. For places that a program without an end keeps coming back to.
+priv fn Gen.poll(mut s: Gen) {
+    let l = s.j.label()
+    // Against a register, the processor does both as one.
+    s.j.rm(true, X_CMP, RBX, RBX, VM_STOP)
+    s.j.jcc(CC_E, l)
+    s.stops.push((l, s.pc))
+}
+/// Puts everything that instruction `i` expects in memory there.
+priv fn Gen.restore(mut s: Gen, i: u64) {
+    s.pc = i
+    s.flush(ALL)
+    for k in 0..s.spans.len() {
+        let (from, to) = s.spans[k]
+        if i <= from || i > to { continue }
+        let r = i_a(s.code[from]).to_u64()
+        s.put_bits(RBP, rb(r), s.known[from].bits)
+        s.j.stwi(RBP, rt(r), s.known[from].tag.to_i64())
+    }
+}
 priv fn Gen.way_out(mut s: Gen) -> u32 {
     if s.out[s.pc] == UNSET { s.out[s.pc] = s.j.label() }
     s.out[s.pc]
@@ -2817,6 +2856,7 @@ priv fn Gen.callee(mut s: Gen, a: u64, native: u32) {
 priv fn Gen.tail_call(mut s: Gen, i: u64, a: u64) {
     let b = i_b(i)
     if b == 0 || b > 9 { s.stop(); return }
+    s.poll()
     if i_k(i) { s.close(0) }
     s.natives(a, b, 1, true)
     let native = s.way_out()

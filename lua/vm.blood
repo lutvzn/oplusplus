@@ -18,7 +18,8 @@ pub layer Host.None: Host {
     fn call(mut vm: Vm, id: u32, a: Args) -> i64 { let _ = vm.error("host function $id is not provided"); -1 }
 }
 
-/// Runs the machine code that `jit.blood` makes. `opp.native` has the real one, which needs FFI.
+/// What needs FFI: running the machine code that `jit.blood` makes, and a few functions of the C library.
+/// `opp.native` has the real one.
 pub service Native {
     /// Copies `code` to offset `at` of the code area, first making one if `base` is 0. Returns its address, or 0 if it can't.
     fn install(base: u64, at: u64, code: [u8]) -> u64;
@@ -27,6 +28,15 @@ pub service Native {
     fn math(f: u64) -> u64;
     fn call(at: u64, x: f64, y: f64) -> f64;
     fn free(base: u64);
+    /// Microseconds of processor time, or -1 if unknown.
+    fn clock() -> i64;
+    /// Starts a shell command: a handle for `pclose`, or 0, and the descriptor to read or write.
+    fn popen(cmd: str, write: bool) -> (u64, i32);
+    /// Waits for the command; its status as `waitpid` gives it.
+    fn pclose(p: u64) -> i32;
+    /// While on, the first Ctrl-C raises the error "interrupted!" in `vm`, which must not move. The next one ends
+    /// the process, as does any while off.
+    fn watch(mut vm: Vm, on: bool);
 }
 
 /// No machine code: everything is interpreted.
@@ -36,6 +46,10 @@ pub layer Native.Off: Native {
     fn math(f: u64) -> u64 { 0 }
     fn call(at: u64, x: f64, y: f64) -> f64 { 0.0 }
     fn free(base: u64) {}
+    fn clock() -> i64 { -1 }
+    fn popen(cmd: str, write: bool) -> (u64, i32) { (0, -1) }
+    fn pclose(p: u64) -> i32 { 0 }
+    fn watch(mut vm: Vm, on: bool) {}
 }
 
 pub bundle Sys = { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, Host, Native }

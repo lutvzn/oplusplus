@@ -5,8 +5,7 @@ priv const DISK: u8 = 0
 priv const STDIN: u8 = 1
 priv const STDOUT: u8 = 2
 priv const STDERR: u8 = 3
-/// `popen`: "r" holds the command's whole output, "w" collects its input and runs it at close.
-/// shortcut: a command never runs beside the script, use a live pipe if one must be interactive.
+/// `popen`. Without `Native.popen`, "r" holds the command's whole output, and "w" collects its input and runs it at close.
 priv const PIPE: u8 = 4
 
 pub struct File {
@@ -28,10 +27,12 @@ pub struct File {
     cmd: str
     status: i32
     signal: bool
+    /// The handle of a running command.
+    proc: u64
 }
 
 priv fn File.new(kind: u8) -> File {
-    File { kind, fd: -1, reads: false, writes: false, append: false, seeks: false, pos: 0, rbuf: std.bytes.Bytes.new(), rpos: 0, wbuf: std.bytes.Bytes.new(), how: 1, open: true, cmd: "", status: 0, signal: false }
+    File { kind, fd: -1, reads: false, writes: false, append: false, seeks: false, pos: 0, rbuf: std.bytes.Bytes.new(), rpos: 0, wbuf: std.bytes.Bytes.new(), how: 1, open: true, cmd: "", status: 0, signal: false, proc: 0 }
 }
 
 pub fn errno_of(k: std.sys.IoKind) -> i32 {
@@ -74,7 +75,7 @@ pub fn Vm.flush_file(mut vm: Vm, i: u64) -> i32 needs { Sys } {
             vm.lib.files[i].wbuf.clear()
             e
         }
-        PIPE => 0,
+        PIPE if vm.lib.files[i].proc == 0 => 0,
         _ => {
             let fd = std.os.from_raw(vm.lib.files[i].fd)
             let n = vm.lib.files[i].wbuf.len()
@@ -113,7 +114,7 @@ fn Vm.fill(mut vm: Vm, i: u64) -> i32 needs { Sys } {
             if vm.lib.files[1].how == 2 { let _ = vm.flush_file(1) }
             try { let _ = std.sys.Stdio.read_in(mut vm.lib.files[i].rbuf)?; 0 } catch { std.sys.IoError { kind, .. } => errno_of(kind) }
         }
-        PIPE => 0,
+        PIPE if vm.lib.files[i].proc == 0 => 0,
         _ => {
             let fd = std.os.from_raw(vm.lib.files[i].fd)
             let pos = vm.lib.files[i].pos
@@ -288,7 +289,12 @@ fn Vm.close_file(mut vm: Vm, i: u64) -> i32 needs { Sys } {
             if e == 0 { e = c }
         }
         PIPE => {
-            if vm.lib.files[i].writes {
+            if vm.lib.files[i].proc != 0 {
+                let st = Native.pclose(vm.lib.files[i].proc)
+                vm.lib.files[i].proc = 0
+                vm.lib.files[i].signal = st & 127 != 0
+                vm.lib.files[i].status = if st & 127 != 0 { st & 127 } else { st >> 8 & 255 }
+            } else if vm.lib.files[i].writes {
                 let tmp = vm.temp_name()
                 let data = (std.mem.replace(mut vm.lib.files[i].wbuf, std.bytes.Bytes.new())).into_vec()
                 try { std.sys.Fs.write(tmp, data)? } catch { std.sys.IoError { kind, .. } => { e = errno_of(kind) } }
@@ -396,8 +402,11 @@ pub fn Vm.io(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails { Throw } 
             f.reads = r
             f.writes = !r
             f.cmd = vm.text(s.bits.to_u32())
-            if r {
-                let _ = vm.flush_file(1)
+            vm.flush_all()
+            let (proc, fd) = Native.popen(f.cmd, !r)
+            f.proc = proc
+            f.fd = fd
+            if r && proc == 0 {
                 let c = std.sys.shell_command(f.cmd)
                 c.stderr = .Inherit
                 let e = try {

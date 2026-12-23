@@ -40,6 +40,13 @@ priv fn read_options(argv: Vec<str>) -> Options {
     o
 }
 
+/// Calls `f`; Ctrl-C raises an error in it.
+priv fn call(mut vm: opp.Vm, f: opp.Value, args: Vec<opp.Value>) -> Vec<opp.Value> needs { opp.Sys } fails { opp.Throw } {
+    opp.Native.watch(mut vm, true)
+    defer { opp.Native.watch(mut vm, false); vm.jc[opp.JC_STOP] = 0 }
+    vm.call(f, args)?
+}
+
 /// Prints the error in `vm.err`; always false.
 priv fn report(mut vm: opp.Vm, prog: str) -> bool needs { opp.Sys } {
     vm.flush_all()
@@ -52,7 +59,7 @@ priv fn report(mut vm: opp.Vm, prog: str) -> bool needs { opp.Sys } {
 }
 
 priv fn run_text(mut vm: opp.Vm, prog: str, src: [u8], name: str) -> bool needs { opp.Sys } {
-    let ok = try { let _ = vm.eval(src, name)?; true } catch { opp.Throw { .. } => false }
+    let ok = try { let f = vm.load(src, name, true, false)?; let _ = call(mut vm, f, [])?; true } catch { opp.Throw { .. } => false }
     if ok { true } else { report(mut vm, prog) }
 }
 
@@ -67,7 +74,7 @@ priv fn run_file(mut vm: opp.Vm, prog: str, path: str, stdin: bool, args: bool) 
             if t.tag != opp.TAB { fail vm.throw_str("'arg' is not a table") }
             for i in 1..vm.t.v[t.bits].len() + 1 { list.push(vm.t.v[t.bits].get_int(i.to_i64())) }
         }
-        let _ = vm.call(f, list)?
+        let _ = call(mut vm, f, list)?
         true
     } catch { opp.Throw { .. } => false }
     if ok { true } else { report(mut vm, prog) }
@@ -84,7 +91,7 @@ priv fn require(mut vm: opp.Vm, prog: str, what: str) -> bool needs { opp.Sys } 
     let ok = try {
         let f = vm.get_global("require")
         let name = vm.str(module)
-        let r = vm.call(f, [name])?
+        let r = call(mut vm, f, [name])?
         vm.set_global(global, r[0])
         true
     } catch { opp.Throw { .. } => false }
@@ -132,7 +139,7 @@ priv fn repl(mut vm: opp.Vm) needs { opp.Sys } {
             src.push_bytes(more)
         }
         let ok = !f.is_nil() && try {
-            let r = vm.call(f, [])?
+            let r = call(mut vm, f, [])?
             if r.len() > 0 {
                 let p = vm.get_global("print")
                 let shown = try { let _ = vm.call(p, r)?; true } catch { opp.Throw { .. } => false }

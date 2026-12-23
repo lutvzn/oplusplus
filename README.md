@@ -65,29 +65,29 @@ Each part runs on the normal build and on one that compiles everything the first
 
 ## Speed
 
-O++ is faster than PUC Lua in all 24 benchmarks, from **1.7×** to **13.6×**.
+O++ is faster than PUC Lua in all 24 benchmarks, from **1.6×** to **12.5×**.
 
 Speedup is the CPU cycles used by PUC Lua 5.5.1 (`-O2`) divided by those used by profile-guided O++, the median of 3 runs on an Intel Core i7-13620H. The dashed **1×** line marks parity. [`bench/run.sh`](bench/run.sh) measures wall time.
 
-![Bar chart of O++ speedup over PUC Lua on 24 benchmarks: from 13.6× for loop down to 1.7× for sieve.](assets/speed-dark.svg)
+![Bar chart of O++ speedup over PUC Lua on 24 benchmarks: from 12.5× for loop down to 1.6× for sieve.](assets/speed-dark.svg)
 
 <details>
 <summary>Benchmark values</summary>
 
 | Benchmark | Speedup | Benchmark | Speedup |
 |:--|--:|:--|--:|
-| loop | 13.6× | oop | 3.5× |
+| loop | 12.5× | oop | 3.5× |
 | spectral | 11.2× | sort | 3.3× |
-| mathy | 10.6× | coro | 3.3× |
-| mandel | 9.1× | strops | 2.8× |
-| pairs | 6.8× | queens | 2.8× |
-| insert | 6.0× | fib | 2.3× |
-| vararg | 5.1× | strbuild | 2.3× |
+| mathy | 10.6× | coro | 3.2× |
+| mandel | 9.0× | strops | 2.8× |
+| pairs | 6.4× | queens | 2.7× |
+| insert | 6.0× | fib | 2.4× |
+| vararg | 4.6× | strbuild | 2.2× |
 | nbody | 4.5× | inherit | 2.2× |
-| pcall | 4.1× | strings | 2.2× |
-| meta | 3.7× | gc | 2.2× |
+| pcall | 4.2× | strings | 2.2× |
+| meta | 3.6× | gc | 2.2× |
 | closures | 3.6× | trees | 1.9× |
-| matmul | 3.6× | sieve | 1.7× |
+| matmul | 3.5× | sieve | 1.6× |
 
 </details>
 
@@ -95,10 +95,8 @@ Speedup is the CPU cycles used by PUC Lua 5.5.1 (`-O2`) divided by those used by
 
 - Modules written in C for PUC Lua cannot be loaded.
 - Running out of memory ends the process; Lua cannot catch it.
-- Ctrl-C ends the process instead of raising a Lua error.
-- `io.popen` runs the command to its end before the script goes on.
 - The collector stops the program for a full collection each time.
-- `os.clock` is wall time, and `%Z` in `os.date` prints an offset.
+- `%Z` in `os.date` prints an offset.
 
 ## License
 

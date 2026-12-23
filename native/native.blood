@@ -8,6 +8,13 @@ pub extern service Sys {
     priv fn copy(dst: u64, src: [u8]) -> u64 = "memcpy";
     priv fn open(name: std.ffi.CStr, flags: i32) -> u64 = "dlopen";
     priv fn find(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym";
+    priv fn clock() -> i64 = "clock";
+    priv fn popen(@ptr cmd: [u8], mode: std.ffi.CStr) -> u64 = "popen";
+    priv fn pclose(p: u64) -> i32 = "pclose";
+    priv fn fileno(p: u64) -> i32 = "fileno";
+    priv fn action(sig: i32, @ptr act: [u64], old: u64) -> i32 = "sigaction";
+    /// Copies nothing; the address of `at`.
+    priv fn address(@ptr mut at: [u64], src: u64, n: u64) -> u64 = "memmove";
     @indirect priv fn run(fp: u64, @ptr mut vm: [u64], to: u64);
     @indirect priv fn call(fp: u64, x: f64, y: f64) -> f64;
 }
@@ -18,6 +25,8 @@ priv const READ_WRITE: i32 = 3
 priv const READ_EXEC: i32 = 5
 priv const PRIVATE_ANON: i32 = 0x22
 priv const PAGE: u64 = 4096
+priv const SIGINT: i32 = 2
+priv const RESET_HAND: u64 = 0x80000000
 
 priv fn install(base: u64, at: u64, code: [u8]) -> u64 needs { Sys } {
     if !(std.os.target() == std.os.Os.Linux && std.os.host_arch_raw() is .Some(.X86_64)) { return 0 }
@@ -62,5 +71,31 @@ pub layer X64: opp.Native needs { Sys } {
         })
     }
     fn call(at: u64, x: f64, y: f64) -> f64 { Sys.call(at, x, y) }
+    fn clock() -> i64 { Sys.clock() }
+    fn popen(cmd: str, write: bool) -> (u64, i32) {
+        let c = std.bytes.Bytes.new()
+        c.push_str(cmd)
+        c.push_byte(0)
+        let p = Sys.popen(c, if write { c"w" } else { c"r" })
+        (p, if p == 0 { -1 } else { Sys.fileno(p) })
+    }
+    fn pclose(p: u64) -> i32 { Sys.pclose(p) }
+    fn watch(mut vm: opp.Vm, on: bool) {
+        if !(std.os.target() == std.os.Os.Linux && std.os.host_arch_raw() is .Some(.X86_64)) { return }
+        // `struct sigaction`: the handler, 128 bytes of mask, the flags, and a field of the C library's own.
+        let act: [u64; 19] = [0; 19]
+        if on {
+            if vm.jc[opp.JC_HANDLER] == 0 {
+                let page = Sys.map(0, PAGE, READ_WRITE, PRIVATE_ANON, -1, 0)
+                if page == 0 || page >= 0xffff_ffff_ffff_f000 { return }
+                let _ = Sys.copy(page, opp.stop_code(Sys.address(mut vm.jc, page, 0)))
+                if Sys.protect(page, PAGE, READ_EXEC) != 0 { let _ = Sys.unmap(page, PAGE); return }
+                vm.jc[opp.JC_HANDLER] = page
+            }
+            act[0] = vm.jc[opp.JC_HANDLER]
+            act[17] = RESET_HAND
+        }
+        let _ = Sys.action(SIGINT, act, 0)
+    }
     fn free(base: u64) { if base != 0 { let _ = Sys.unmap(base, opp.JIT_AREA) } }
 }

@@ -213,8 +213,11 @@ fn Vm.os_date(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
 /// The `os` functions, by place in the list `OS`.
 pub fn Vm.os(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails { Throw } {
     match op {
-        // shortcut: this is the time since the start, not processor time, which the host does not offer.
-        0 => vm.ret(a, Value.float((std.perf.now_ns() - vm.lib.started).to_f64() / 1e9)),
+        0 => {
+            // Without FFI there is only the time since the start.
+            let us = Native.clock()
+            vm.ret(a, Value.float(if us < 0 { (std.perf.now_ns() - vm.lib.started).to_f64() / 1e9 } else { us.to_f64() / 1e6 }))
+        }
         1 => vm.os_date(a)?,
         2 => { let x = vm.need_int(a, 1)?; let y = vm.need_int(a, 2)?; vm.ret(a, Value.float(x.to_f64() - y.to_f64())) }
         3 => {

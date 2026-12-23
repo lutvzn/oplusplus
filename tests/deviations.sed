@@ -9,5 +9,3 @@ s/^assert(getmetatable(debug.getregistry()._HOOKKEY).__mode == 'k')$//
 s/^if release >= "5.5.1" then$/if false then/
 # main.lua: loads a module written in C.
 /^RUN("env LUA_CPATH='.\/libs\/?.so' lua -l lib2-v2/,/^checkout/d
-# main.lua: SIGINT ends O++ instead of raising a Lua error. The block starts background loops.
-/^print('testing Ctrl C')$/,/^end$/d

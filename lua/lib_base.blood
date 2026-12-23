@@ -224,7 +224,7 @@ fn Vm.b_print(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
         vm.lib.files[1].wbuf.push_bytes(vm.s.view(s.bits))
     }
     vm.lib.files[1].wbuf.push_byte('\n')
-    vm.after_write(1)
+    let _ = vm.flush_file(1)
     0
 }
 
