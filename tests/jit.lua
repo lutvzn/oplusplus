@@ -38,6 +38,17 @@ for _, body in ipairs{
   "local x, y = a, b for i = 1, 9 do x, y = y, x if i == 8 then return x, y, i end end",
   "local s = 0 for x = 1.0, 3.0, 0.25 do s = s + x end for i = 9, 1, -2 do s = s - i / 2 end return s, ~a",
   "local s = 0 for i = 1, 9 do for j = i, 3 do s = s + i * j end s = s + (a - b) end return s",
+  -- Numbers that stay out of memory until the loop is left, or a call or a type gets in the way.
+  "local s, t = 0, 0.5 for i = 1, 30 do s = s + math.floor(i / 3) - math.ceil(t * i) + math.abs(-i) t = t + math.abs(-t) * 0.01 + math.max(i, 3) - math.min(t, 1.5) if s == b then break end end return s, t",
+  "local x, y, n = 1.5, 2, 0 for i = 1, 30 do x = -x y = -y n = n + (x < y and i // 2 or i % 3) if i == 20 then x = x + b end end return x, y, n",
+  "local s, r = 0, {} for i = 1, 20 do local k = i * 2 r[i] = k r[k + 0.5] = i / 2 r.n = k s = s + r[i] + (r[k] or 1) end return s, r.n, r[4.5], #r",
+  "local i, x = 0, 1.0 while true do i = i + 1 x = x * 1.5 if i > 25 then return i, x end if x == i then x = i end if not (i ~= 7) then x = a end end",
+  "local x = a for i = 1, 9 do a = 0 for j = 30, 1, -1 do if j > 0 then a = 2 else x = math.sqrt(a) end end end return a, x, b",
+  "return math.max(a, b, 2), math.min(a, 1.5, b), math.max(a), math.min(3, 1, 2, a), math.max(0.5, -0.0, 2.5), math.fmod(a, b), math.fmod(a, 7), math.fmod(-7, b), math.fmod(a, -2.5)",
+  "return math.type(a), math.type(2.5), math.tointeger(a), math.tointeger(b), math.tointeger(3.0), math.tointeger(2^63), math.tointeger(-2^63)",
+  "local s, t = 0, 0 for i = 1, 9 do s = s + math.max(i, 4, a) + math.fmod(i, 4) t = t + (math.type(s) == 'float' and 1 or 2) + (math.tointeger(i / 2) or 0) end return s, t",
+  "local t = {} for i, n in ipairs{0, 1, 6, 7, 1000003, 2147483646, 2147483647, 2147483648, 4294967295, 2^53 // 1 | 0, math.maxinteger, -1, -7, math.mininteger, a, b} do t[i] = n // 3 .. ' ' .. n % 7 .. ' ' .. n // 641 .. ' ' .. n % 2147483647 .. ' ' .. n // 1000000007 .. ' ' .. n % 65537 end return table.concat(t, ',')",
+  "local s = 0 for x = 1, 5, 0.25 do local y = x * x s = s + y if s > 60 then return x, y, s end end return s, a",
   -- Calls of the C library, which keep no registers, and switches between coroutines.
   "local s, t = 0, 1.5 for i = 1, 9 do s = s + i t = t + math.sin(i) * math.cos(t) - math.exp(-i) + math.log(i) + math.atan(t, i) end return s, t, math.sin(a), math.log(b), math.tan(a)",
   "return a % 2.5, a // 0.5, a % -3, 7.5 % b, a // b, a ^ 0.5, a ^ b, a < b, a <= 2.5, math.max(a, 1.5), math.min(b, 2)",
@@ -77,3 +88,42 @@ for _, body in ipairs(bodies) do
   end
 end
 print(count .. " results are the same compiled and interpreted")
+
+-- What a loop knows of `math` has to go when a program changes it, however it does that.
+do
+  local sin, real = math.sin, math
+  local function fake() return 100 end
+  local ways = {
+    function(i) if i == 60 then math.sin = fake end return 0 end,
+    function(i) if i == 60 then rawset(math, "sin", fake) end return 0 end,
+    function(i) if i == 60 then math = setmetatable({ sin = fake }, { __index = real }) end return 0 end,
+    function(i) if i == 60 then math.sin = nil setmetatable(math, { __index = { sin = fake } }) end return 0 end,
+    function(i) if i == 60 then math.sin = fake elseif i == 70 then math.sin = sin end return 0 end,
+  }
+  local loops = {
+    function(f) local s, z = 0.0, setmetatable({}, { __add = function(_, i) return f(i) end }) for i = 1, 100 do s = s + math.sin(0) + (z + i) end return s end,
+    function(f) local s, z = 0.0, setmetatable({}, { __add = function(_, i) return f(i) end }) for i = 1, 100 do s = s + math.sin(z + i) end return s end,
+    function(f) local s = 0.0 for i = 1, 100 do s = s + math.sin(0) + math.sin(0) f(i) end return s end,
+    function() local s = 0.0 for i = 1, 100 do s = s + math.sin(0) if i == 60 then math.sin = fake end if i == 70 then math.sin = sin end end return s end,
+    function() local s, t, k = 0.0, math, "sin" for i = 1, 100 do s = s + math.sin(0) if i == 60 then t[k] = fake end end return s end,
+    function() local env = _ENV local _ENV = env local function g() local s = 0.0 for i = 1, 100 do s = s + math.sin(0) if i == 60 then _ENV = { math = { sin = fake } } end end return s end return g() end,
+    function()
+      local other = _ENV
+      local function g() local s = 0.0 for i = 1, 100 do s = s + math.sin(0) if i == 60 then other = { math = { sin = fake } } end end return s end
+      local names = {} for i = 1, 5 do local n = debug.getupvalue(g, i) if n then names[n] = i end end
+      debug.upvaluejoin(g, names._ENV, g, names.other)
+      return g()
+    end,
+  }
+  local want = { { 4000, 4000, 4000, 4000, 1000 }, { 4000, 4000, 4000, 4000, 1000 }, { 8000, 8000, 8000, 8000, 2000 }, { 1000 }, { 4000 }, { 4000 }, { 4000 } }
+  for l, loop in ipairs(loops) do
+    for w, one in ipairs(want[l]) do
+      -- The second round runs what the first one compiled.
+      for _ = 1, 2 do
+        local got = loop(ways[w])
+        math = real setmetatable(math, nil) math.sin = sin
+        assert(got == one, "loop " .. l .. ", way " .. w .. ": " .. got)
+      end
+    end
+  end
+end

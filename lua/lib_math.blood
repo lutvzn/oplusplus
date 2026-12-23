@@ -90,7 +90,7 @@ pub fn Vm.math(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails { Throw 
             }
             let x = vm.need_num(a, 1)?
             let y = vm.need_num(a, 2)?
-            vm.one(a, x % y)
+            vm.one(a, vm.c_math(LM_FMOD, x, y))
         }
         6 => {
             if v.tag == INT { return vm.ret2(a, v, Value.float(0.0)) }

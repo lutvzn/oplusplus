@@ -58,29 +58,29 @@ This runs Lua's own test suite (in its portable mode), a comparison of compiled 
 
 ## Speed
 
-O++ is faster than PUC Lua in all 24 benchmarks, from **1.3×** to **8.2×**.
+O++ is faster than PUC Lua in all 24 benchmarks, from **1.3×** to **11.3×**.
 
 Speedup is the CPU cycles used by PUC Lua 5.5.1 (`-O2`) divided by those used by profile-guided O++, the median of 3 runs on an Intel Core i7-13620H. The dashed **1×** line marks parity. [`bench/run.sh`](bench/run.sh) measures wall time.
 
-![Bar chart of O++ speedup over PUC Lua on 24 benchmarks: from 8.2× for mandel down to 1.3× for meta.](assets/speed-dark.svg)
+![Bar chart of O++ speedup over PUC Lua on 24 benchmarks: from 11.3× for loop down to 1.3× for meta.](assets/speed-dark.svg)
 
 <details>
 <summary>Benchmark values</summary>
 
 | Benchmark | Speedup | Benchmark | Speedup |
 |:--|--:|:--|--:|
-| mandel | 8.2× | queens | 2.8× |
-| pairs | 5.7× | strops | 2.7× |
-| loop | 5.5× | spectral | 2.5× |
-| pcall | 4.3× | gc | 2.5× |
-| insert | 4.1× | fib | 2.4× |
-| closures | 3.8× | inherit | 2.2× |
-| nbody | 3.7× | strbuild | 2.2× |
-| oop | 3.4× | strings | 2.2× |
-| mathy | 3.4× | sieve | 2.0× |
-| vararg | 3.3× | trees | 1.8× |
-| coro | 3.2× | sort | 1.5× |
-| matmul | 3.2× | meta | 1.3× |
+| loop | 11.3× | spectral | 2.8× |
+| mathy | 9.8× | queens | 2.8× |
+| mandel | 9.1× | strops | 2.8× |
+| insert | 5.9× | gc | 2.5× |
+| pairs | 5.5× | fib | 2.3× |
+| pcall | 4.2× | strbuild | 2.3× |
+| nbody | 3.9× | inherit | 2.2× |
+| closures | 3.8× | strings | 2.2× |
+| oop | 3.4× | sieve | 2.0× |
+| vararg | 3.4× | trees | 1.8× |
+| matmul | 3.3× | sort | 1.5× |
+| coro | 3.2× | meta | 1.3× |
 
 </details>
 

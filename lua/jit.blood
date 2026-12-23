@@ -124,9 +124,12 @@ pub struct Jit {
     /// Switches to a suspended coroutine, and back to the thread that resumed the current one.
     pub resume_co: u64
     pub yield_co: u64
+    /// The strings "integer" and "float".
+    pub t_int: u64
+    pub t_flt: u64
 }
 
-pub fn Jit.new() -> Jit { Jit { off: false, used: 0, enter: 0, exit: 0, chain: 0, place: 0, done: 0, chain_from: 0, resume: 0, special: 0, close: 0, capture: 0, next: 0, c_call: 0, random: 0, resume_co: 0, yield_co: 0 } }
+pub fn Jit.new() -> Jit { Jit { off: false, used: 0, enter: 0, exit: 0, chain: 0, place: 0, done: 0, chain_from: 0, resume: 0, special: 0, close: 0, capture: 0, next: 0, c_call: 0, random: 0, resume_co: 0, yield_co: 0, t_int: 0, t_flt: 0 } }
 
 @overflow(wrap)
 priv fn hash32(bits: u64) -> i64 { ((bits * 0x9E3779B97F4A7C15) >> 32).to_i64() }
@@ -828,6 +831,30 @@ priv struct Gen {
     homes: Vec<u8>
     lead: Vec<u32>
     libm: [u64; 12]
+    /// For each instruction that looks up a built-in function, or the table with it, what it found when compilation
+    /// started, or nil; `known` has those that the loop's check, whose label is in `checks`, makes sure of.
+    found: Vec<Value>
+    known: Vec<Value>
+    checks: Vec<u32>
+    /// For each call, the built-in function that it is sure to call, or `NONE`.
+    sure: Vec<u32>
+    /// From after the first of these instructions up to the second, the first one's register is not in memory, but known.
+    spans: Vec<(u64, u64)>
+    /// The string id of `__index`.
+    ix: u64
+    /// Like `homes`: the ones whose value in memory is out of date while they are in use.
+    lazy: Vec<bool>
+    /// For each instruction, the type that it gives register `a`.
+    made: Vec<u8>
+    /// Where a number becomes a value of unknown type: from which instruction, to which, and the place in `homes`.
+    lost: Vec<(u64, u64, u64)>
+    final: bool
+    /// Ways out of loops: the label, from which instruction, to which.
+    edges: Vec<(u32, u64, u64)>
+    /// Ways to the interpreter that find everything in memory: the label and the instruction.
+    raw: Vec<(u32, u64)>
+    /// The code being made runs before a loop's registers are loaded.
+    early: bool
 }
 
 /// Makes machine code for prototype `p`, which closure `cl` runs in a frame that starts at stack slot `base`.
@@ -839,6 +866,11 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         g.used = code.len()
         vm.jc[0] = Native.install(0, 0, code)
         if vm.jc[0] == 0 { vm.jit.off = true; return }
+        let (x, y) = (vm.str(b"integer"), vm.str(b"float"))
+        let _ = vm.pin(x)
+        let _ = vm.pin(y)
+        g.t_int = x.bits
+        g.t_flt = y.bits
         vm.jit = g
     }
     let h = vm.hot[p]
@@ -853,6 +885,8 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         params: h.params.to_u64(), flags: h.flags
         body: Vec.filled<u32>(n, 0), out: Vec.filled<u32>(n, UNSET), nups: vm.protos[p].ups.len(), kids: [], bad: false
         guessing: guess, guessed: false, loops: Vec.filled<u32>(n, NONE), homes: [], lead: [], libm: [1; 12]
+        found: Vec.filled<Value>(n, VNIL), known: Vec.filled<Value>(n, VNIL), checks: [], sure: Vec.filled<u32>(n, NONE), spans: [], ix: vm.t.ix
+        lazy: [], made: Vec.filled<u8>(n, ANY), lost: [], final: false, edges: [], raw: [], early: false
     }
     for f in 0..12 { gen.libm[f] = vm.libm_at(f) }
     for i in 0..n { gen.code.push(vm.code[gen.first + i]) }
@@ -869,16 +903,39 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         for u in 0..vm.protos[kid].ups.len() { let d = vm.protos[kid].ups[u]; if d.in_stack { gen.shared[d.idx] = true } }
         gen.kids.push(Kid { id: kid, ups: vm.protos[kid].ups.clone() })
     }
+    if guess {
+        for i in 0..n {
+            let c = gen.code[i]
+            let v = VNIL
+            if i_op(c) == OP_GETUPVAL && i_b(c) < gen.upvals.len() { v = gen.upvals[i_b(c)] }
+            else if i_op(c) == OP_GETTABUP && i_b(c) < gen.upvals.len() && i_c(c) < gen.ks.len() {
+                let t = gen.upvals[i_b(c)]
+                if t.tag == TAB { v = vm.t.v[t.bits].get_str(gen.ks[i_c(c)].bits) }
+            } else if i_op(c) == OP_GETFIELD && i > 0 && gen.found[i - 1].tag == TAB && i_a(gen.code[i - 1]) == i_a(c) && i_rb(c) == i_a(c) && i_c(c) < gen.ks.len() {
+                v = vm.t.v[gen.found[i - 1].bits].get_str(gen.ks[i_c(c)].bits)
+                if v.tag == TAB { v = VNIL }
+            }
+            if v.tag == NAT || v.tag == TAB { gen.found[i] = v }
+        }
+    }
     gen.infer()
     if gen.bad { return }
     gen.find_homes()
+    if gen.bad { return }
     for i in 0..n { gen.body[i] = gen.j.label(); let l = gen.j.label(); gen.lead.push(l) }
     let entry = gen.j.here()
+    gen.pc = 0
     gen.prologue(h.params.to_u64())
     for i in 0..n {
         if gen.facts[i * regs] == UNSEEN { continue }
         gen.pc = i
-        if gen.loops[i] != NONE && (i == 0 || gen.loops[i - 1] != gen.loops[i]) { gen.load_homes() }
+        if gen.loops[i] != NONE && (i == 0 || gen.loops[i - 1] != gen.loops[i]) {
+            let out = gen.out[i]
+            gen.out[i] = UNSET
+            gen.load_homes()
+            if gen.out[i] != UNSET { gen.raw.push((gen.out[i], i)) }
+            gen.out[i] = out
+        }
         let l = gen.body[i]
         gen.j.bind(l)
         gen.one(gen.code[i])
@@ -890,6 +947,18 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         if gen.facts[i * regs] == UNSEEN { continue }
         gen.pc = i
         ins[i] = gen.j.here()
+        // What is in memory stays there when these checks fail.
+        let out = gen.out[i]
+        gen.out[i] = UNSET
+        for k in 0..gen.spans.len() {
+            let (from, to) = gen.spans[k]
+            if i <= from || i > to { continue }
+            let r = i_a(gen.code[from]).to_u64()
+            gen.j.mi(false, X_CMP, RBP, rt(r), gen.known[from].tag.to_i64())
+            gen.leave(CC_NE)
+            gen.j.mi(true, X_CMP, RBP, rb(r), gen.known[from].bits.to_i64())
+            gen.leave(CC_NE)
+        }
         for r in 0..regs {
             let t = gen.facts[i * regs + r]
             if t < ANY { gen.j.mi(false, X_CMP, RBP, rt(r), t.to_i64()); gen.leave(CC_NE) }
@@ -899,13 +968,40 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         gen.load_homes()
         let l = gen.body[i]
         gen.j.jmp(l)
+        if gen.out[i] != UNSET { gen.raw.push((gen.out[i], i)) }
+        gen.out[i] = out
+    }
+    gen.early = true
+    gen.check_code()
+    gen.early = false
+    for k in 0..gen.raw.len() {
+        let (l, i) = gen.raw[k]
+        gen.j.bind(l)
+        gen.pc = i
+        gen.go_out()
+    }
+    for k in 0..gen.edges.len() {
+        let (l, from, to) = gen.edges[k]
+        gen.j.bind(l)
+        gen.pc = from
+        gen.flush(ALL)
+        let at = if gen.loops[to] != NONE { gen.lead[to] } else { gen.body[to] }
+        gen.j.jmp(at)
     }
     for i in 0..n {
         if gen.out[i] == UNSET { continue }
         let l = gen.out[i]
         gen.j.bind(l)
-        gen.j.movi(RAX, gen.first + i)
-        gen.j.far(0xe9, gen.g.exit)
+        gen.pc = i
+        gen.flush(ALL)
+        for k in 0..gen.spans.len() {
+            let (from, to) = gen.spans[k]
+            if i <= from || i > to { continue }
+            let r = i_a(gen.code[from]).to_u64()
+            gen.put_bits(RBP, rb(r), gen.known[from].bits)
+            gen.j.stwi(RBP, rt(r), gen.known[from].tag.to_i64())
+        }
+        gen.go_out()
     }
     gen.j.finish()
     let at = gen.j.at
@@ -925,7 +1021,7 @@ priv fn inline_id(name: [u8]) -> u32 {
     else if name == b"select" { N_SELECT } else if name == b"pcall" { N_PCALL } else if name == b"setmetatable" { N_SETMETATABLE }
     else if name == b"sin" { N_SIN } else if name == b"cos" { N_COS } else if name == b"tan" { N_TAN } else if name == b"asin" { N_ASIN }
     else if name == b"acos" { N_ACOS } else if name == b"atan" { N_ATAN } else if name == b"exp" { N_EXP } else if name == b"log" { N_LOG }
-    else if name == b"random" { N_RANDOM } else if name == b"yield" { N_YIELD } else if name == b"resume" { N_RESUME }
+    else if name == b"random" { N_RANDOM } else if name == b"fmod" { N_FMOD } else if name == b"tointeger" { N_TOINT } else if name == b"yield" { N_YIELD } else if name == b"resume" { N_RESUME }
     else { NONE }
 }
 
@@ -966,7 +1062,12 @@ priv fn Gen.call_type(mut s: Gen, i: u64, a: u64, t: Vec<u8>) -> u8 {
         N_RANDOM => if i_b(i) == 1 { FLT.to_u8() } else if i_b(i) == 2 || i_b(i) == 3 { INT.to_u8() } else { ANY },
         N_FLOOR | N_CEIL => if i_b(i) == 2 { INT.to_u8() } else { ANY },
         N_ABS => if i_b(i) == 2 && number(t[a + 1]) { t[a + 1] } else { ANY },
-        N_MAX | N_MIN => if i_b(i) == 3 && number(t[a + 1]) && t[a + 1] == t[a + 2] { t[a + 1] } else { ANY },
+        N_MAX | N_MIN => {
+            let k = if i_b(i) >= 2 && i_b(i) <= 9 && number(t[a + 1]) { t[a + 1] } else { ANY }
+            if k != ANY { for r in 2..i_b(i) { if t[a + r] != k { k = ANY } } }
+            k
+        }
+        N_FMOD => if i_b(i) == 3 { arith_type(t[a + 1], t[a + 2]) } else { ANY },
         N_BYTE => if i_b(i) == 2 || i_b(i) == 3 { INT.to_u8() } else { ANY },
         _ => ANY,
     }
@@ -980,7 +1081,13 @@ priv fn Gen.infer(mut s: Gen) {
     let work: Vec<u64> = [0]
     for r in 0..s.regs { s.facts[r] = ANY }
     let t: Vec<u8> = Vec.filled<u8>(s.regs + 512, ANY)
-    while work.len() > 0 {
+    while work.len() > 0 || !s.final {
+        if work.len() == 0 {
+            // Once more over everything, now that nothing changes.
+            s.final = true
+            for i in 0..n { if s.facts[i * s.regs] != UNSEEN { work.push(i) } }
+            continue
+        }
         let pc = work[work.len() - 1]
         work.truncate(work.len() - 1)
         for r in 0..s.regs { t[r] = s.facts[pc * s.regs + r] }
@@ -1047,6 +1154,7 @@ priv fn Gen.infer(mut s: Gen) {
         }
         for r in from..s.regs { t[r] = ANY }
         if result != ANY { t[a] = result }
+        s.made[pc] = t[a]
         if next >= 0 && !s.flow(mut work, next, t) { return }
         if jump != -1 && !s.flow(mut work, jump, t) { return }
         if next < -1 { s.bad = true; return }
@@ -1061,6 +1169,7 @@ priv fn Gen.flow(mut s: Gen, mut work: Vec<u64>, to: i64, t: Vec<u8>) -> bool {
     for r in 0..s.regs {
         let new = if s.shared[r] { ANY } else { t[r] }
         let old = s.facts[at + r]
+        if s.final && old == ANY && number(new) { s.lost.push((s.pc, to.to_u64(), r + (if new.to_u32() == FLT { 256u64 } else { 0 }))) }
         if old == new || old == ANY { continue }
         s.facts[at + r] = if old == UNSEEN { new } else { ANY }
         changed = true
@@ -1092,10 +1201,186 @@ priv fn reads(i: u64) -> [u64; 3] {
     }
 }
 
+// Looking up `math.sin` once per loop.
+
+priv fn Gen.go_out(mut s: Gen) { s.j.movi(RAX, s.first + s.pc); s.j.far(0xe9, s.g.exit) }
+
+/// Every jump, as its instruction and where it goes to.
+priv fn Gen.jumps(s: Gen) -> Vec<(u64, u64)> {
+    let all: Vec<(u64, u64)> = []
+    for i in 0..s.code.len() {
+        let next = i.to_i64() + 1
+        let to = match i_op(s.code[i]) {
+            OP_JMP | OP_FORLOOP | OP_TFORLOOP | OP_TFORPREP => next + i_sbx(s.code[i]),
+            OP_FORPREP => next + i_sbx(s.code[i]) + 1,
+            OP_LFALSESKIP | OP_EQ | OP_LT | OP_LE | OP_EQK | OP_EQI | OP_LTI | OP_LEI | OP_GTI | OP_GEI | OP_TEST | OP_TESTSET => next + 1,
+            _ => next,
+        }
+        if to != next && to >= 0 { all.push((i, to.to_u64())) }
+    }
+    all
+}
+
+/// Whether the instructions after `from` up to `to` only run after `from` did.
+priv fn follows(jumps: Vec<(u64, u64)>, from: u64, to: u64) -> bool {
+    for k in 0..jumps.len() {
+        let (i, at) = jumps[k]
+        if at > from && at <= to && (i < from || i > to) { return false }
+    }
+    true
+}
+
+/// Decides which lookups in the loop `from`..`to`, number `id`, its check proves. The check runs whenever machine
+/// code enters the loop; nothing that stays in it can change what it found.
+priv fn Gen.prove(mut s: Gen, jumps: Vec<(u64, u64)>, from: u64, to: u64, id: u64) {
+    s.checks.push(NONE)
+    if !s.guessing { return }
+    let uses: u64 = 0
+    let firsts: Vec<u64> = []
+    for i in from..to + 1 {
+        if s.facts[i * s.regs] == UNSEEN { continue }
+        let c = s.code[i]
+        let v = s.found[i]
+        let first = i_op(c) != OP_GETFIELD
+        if v.tag == NIL || (!first && (i == from || s.known[i - 1].tag != TAB)) { continue }
+        if v.tag == TAB && (i == to || s.found[i + 1].tag != NAT || i_op(s.code[i + 1]) != OP_GETFIELD || !follows(jumps, i, i + 1)) { continue }
+        s.known[i] = v
+        if v.tag == NAT { uses += 1 }
+        if first {
+            let new = true
+            for k in 0..firsts.len() { if s.same_lookup(firsts[k], i) { new = false } }
+            if new { firsts.push(i) }
+        }
+    }
+    let calls: u64 = 0
+    let fine = uses > 0
+    for i in from..to + 1 {
+        if s.facts[i * s.regs] == UNSEEN { continue }
+        let c = s.code[i]
+        match i_op(c) {
+            OP_CALL => {
+                s.pc = i
+                let g = s.guess(i_a(c).to_u64())
+                if !inlined(g) { calls += 1 }
+            }
+            OP_TFORCALL => calls += 1,
+            // A store to one of the names, in whatever table.
+            OP_SETTABUP | OP_SETFIELD => {
+                if i_b(c) >= s.ks.len() { s.bad = true; return }
+                let key = s.ks[i_b(c)].bits
+                if key == s.ix { fine = false }
+                for k in from..to + 1 { if s.known[k].tag != NIL && i_op(s.code[k]) != OP_GETUPVAL && s.ks[i_c(s.code[k])].bits == key { fine = false } }
+            }
+            OP_SETTABLE => { let t = s.facts[i * s.regs + i_b(c)].to_u32(); if t != INT && t != FLT { fine = false } }
+            _ => (),
+        }
+    }
+    // Every call of a Lua function comes back through the check, which costs about as much as the lookups in it.
+    if !fine || uses <= calls * firsts.len() {
+        for i in from..to + 1 { s.known[i] = VNIL }
+        return
+    }
+    s.guessed = true
+    s.checks[id] = s.j.label()
+    for i in from..to + 1 {
+        if i_op(s.code[i]) != OP_CALL || s.facts[i * s.regs] == UNSEEN { continue }
+        let a = i_a(s.code[i])
+        let at = i
+        while at > from && !(i_a(s.code[at - 1]) == a && sets_a(i_op(s.code[at - 1]))) { at -= 1 }
+        if at == from || s.known[at - 1].tag != NAT || !follows(jumps, at - 1, i) { continue }
+        at -= 1
+        s.sure[i] = s.known[at].bits.to_u32()
+        // These enter another frame, which may look at this one.
+        let plain = !enters(s.sure[i])
+        for k in at + 1..i { if !stays(i_op(s.code[k])) && (s.sure[k] == NONE || enters(s.sure[k])) { plain = false } }
+        if plain { s.spans.push((at, i)) }
+    }
+    for i in from..to { if s.known[i].tag == TAB { s.spans.push((i, i + 1)) } }
+}
+
+/// Built-in functions that `natives` has code for, which runs no other function.
+priv fn inlined(id: u32) -> bool { is_math(id) || id == N_RANDOM || id == N_BYTE || id == N_INSERT || id == N_REMOVE || id == N_SELECT || id == N_SETMETATABLE }
+/// The ones that at most call a C function, and use no other machine registers than rax, rcx and rdx.
+priv fn is_math(id: u32) -> bool { id >= N_ABS && id <= N_MTYPE }
+priv fn enters(id: u32) -> bool { id == N_PCALL || id == N_YIELD || id == N_RESUME }
+
+/// Instructions whose machine code leaves in no other way than by `way_out`.
+priv fn stays(op: u8) -> bool {
+    match op {
+        OP_MOVE | OP_LOADI | OP_LOADF | OP_LOADK | OP_LOADNIL | OP_LOADTRUE | OP_LOADFALSE | OP_LFALSESKIP | OP_JMP | OP_LEN | OP_NOT | OP_UNM | OP_BNOT => true,
+        OP_GETUPVAL | OP_GETTABUP | OP_GETFIELD | OP_GETTABLE | OP_GETI => true,
+        OP_EQ | OP_LT | OP_LE | OP_EQK | OP_EQI | OP_LTI | OP_LEI | OP_GTI | OP_GEI | OP_TEST | OP_TESTSET => true,
+        _ => op >= OP_ADDI && op <= OP_SHR,
+    }
+}
+
+priv fn Gen.same_lookup(s: Gen, a: u64, b: u64) -> bool {
+    let x = s.code[a]; let y = s.code[b]
+    if i_op(x) != i_op(y) || i_b(x) != i_b(y) || (i_op(x) == OP_GETTABUP && i_c(x) != i_c(y)) || s.known[a].tag != s.known[b].tag { return false }
+    s.known[a].tag != TAB || i_c(s.code[a + 1]) == i_c(s.code[b + 1])
+}
+
+/// The loops' checks: routines that return with "equal" if everything in `known` is still so.
+priv fn Gen.check_code(mut s: Gen) {
+    let n = s.code.len()
+    for id in 0..s.checks.len() {
+        if s.checks[id] == NONE { continue }
+        let l = s.checks[id]
+        s.j.bind(l)
+        let bad = s.j.label()
+        let done: Vec<u64> = []
+        for i in 0..n {
+            if s.loops[i] != id.to_u32() || s.known[i].tag == NIL || i_op(s.code[i]) == OP_GETFIELD { continue }
+            let new = true
+            for k in 0..done.len() { if s.same_lookup(done[k], i) { new = false } }
+            if !new { continue }
+            done.push(i)
+            s.pc = i
+            let out = s.out[i]
+            s.out[i] = bad
+            let up = i_b(s.code[i])
+            if i_op(s.code[i]) == OP_GETUPVAL {
+                s.upval_at(up)
+                s.j.ld(RCX, RAX, 0)
+                s.j.ldw(RDX, RAX, 8)
+            } else { let k = s.key(i_c(s.code[i])); s.table_up(up); s.field(k) }
+            s.expect(s.known[i])
+            if s.known[i].tag == TAB {
+                s.j.movi(RAX, s.known[i].bits)
+                s.j.table(RAX)
+                let k = s.key(i_c(s.code[i + 1]))
+                s.field(k)
+                s.expect(s.known[i + 1])
+            }
+            // The loop assigns to another upvalue: not to this one by another name.
+            for k in 0..n {
+                if s.loops[k] != id.to_u32() || i_op(s.code[k]) != OP_SETUPVAL { continue }
+                s.j.ldw(RAX, R13, up.to_i64() * 4)
+                s.j.rm(false, X_CMP, RAX, R13, i_b(s.code[k]).to_i64() * 4)
+                s.leave(CC_E)
+            }
+            s.out[i] = out
+        }
+        s.j.rr(false, X_XOR, RAX, RAX)
+        s.j.b(0xc3)
+        s.j.bind(bad)
+        s.j.ri(false, X_OR, RAX, 1)
+        s.j.b(0xc3)
+    }
+}
+/// Leaves unless rcx and edx are `v`, whose bits are a small number.
+priv fn Gen.expect(mut s: Gen, v: Value) {
+    s.j.ri(false, X_CMP, RDX, v.tag.to_i64())
+    s.leave(CC_NE)
+    s.j.ri(true, X_CMP, RCX, v.bits.to_i64())
+    s.leave(CC_NE)
+}
+
 /// Finds the innermost loops, and gives the numbers they read most often a machine register.
 priv fn Gen.find_homes(mut s: Gen) {
     let n = s.code.len()
     let found: Vec<(u64, u64)> = []
+    let jumps = s.jumps()
     for i in 0..n {
         let op = i_op(s.code[i])
         if op != OP_JMP && op != OP_FORLOOP && op != OP_TFORLOOP { continue }
@@ -1111,17 +1396,20 @@ priv fn Gen.find_homes(mut s: Gen) {
         let inner = true
         for o in 0..found.len() { if found[o].0 > from && found[o].0 <= to { inner = false } }
         if !inner { continue }
+        s.prove(jumps, from, to, s.homes.len() / 512)
+        if s.bad { return }
         let uses = Vec.filled<u32>(512, 0)
         // What the code of these instructions leaves alone: some use nothing but rax, rcx and rdx.
         let ints: Vec<u8> = [R15, R10, R11, R8, R9, RSI, RDI]
         for i in from..to + 1 {
             if s.facts[i * s.regs] == UNSEEN { continue }
             let op = i_op(s.code[i])
+            let light = s.known[i].tag != NIL || is_math(s.sure[i])
             match op {
                 OP_NEWTABLE | OP_CLOSURE | OP_CLOSE | OP_SETLIST | OP_VARARGPREP => ints.truncate(1),
                 OP_MOVE | OP_LOADI | OP_LOADF | OP_LOADK | OP_LOADNIL | OP_LOADTRUE | OP_LOADFALSE | OP_LFALSESKIP | OP_JMP | OP_FORLOOP
                 | OP_EQ | OP_LT | OP_LE | OP_EQK | OP_EQI | OP_LTI | OP_LEI | OP_GTI | OP_GEI | OP_TEST | OP_TESTSET => (),
-                _ => if (op < OP_ADDI || op > OP_SHR) && op != OP_UNM && op != OP_BNOT && op != OP_NOT && ints.len() > 3 { ints.truncate(3) },
+                _ => if !light && (op < OP_ADDI || op > OP_SHR) && op != OP_UNM && op != OP_BNOT && op != OP_NOT && ints.len() > 3 { ints.truncate(3) },
             }
             let r = reads(s.code[i])
             for x in 0..3 {
@@ -1142,9 +1430,118 @@ priv fn Gen.find_homes(mut s: Gen) {
                 s.homes[id * 512 + half * 256 + best] = if half == 0 { ints[x] } else { (4 + x).to_u8() }
             }
         }
+        s.find_lazy(jumps, from, to, id)
         for i in from..to + 1 { s.loops[i] = id.to_u32() }
     }
 }
+
+/// Decides which of the loop's registers need no memory: the numbers in simple loops, unless some instruction
+/// looks at their memory or their type gets lost.
+priv fn Gen.find_lazy(mut s: Gen, jumps: Vec<(u64, u64)>, from: u64, to: u64, id: u64) {
+    for _i in 0..512 { s.lazy.push(false) }
+    for i in from..to + 1 {
+        if s.facts[i * s.regs] == UNSEEN { continue }
+        let op = i_op(s.code[i])
+        if stays(op) || op == OP_FORLOOP || op == OP_SETTABLE || op == OP_SETI || op == OP_SETFIELD || op == OP_SETTABUP || op == OP_SETUPVAL { continue }
+        if op == OP_CALL && is_math(s.sure[i]) && i_b(s.code[i]) != 0 { continue }
+        return
+    }
+    let live = s.needed(jumps, from, to)
+    let at = id * 512
+    for k in 0..512 { s.lazy[at + k] = s.homes[at + k] != 0 }
+    for k in 0..s.lost.len() {
+        let (i, next, r) = s.lost[k]
+        if i >= from && i <= to && next >= from && next <= to && r < 512 && live[(next - from) * s.regs + (r & 255)] { s.lazy[at + r] = false }
+    }
+    for i in from..to + 1 {
+        if s.facts[i * s.regs] == UNSEEN { continue }
+        let c = s.code[i]
+        let a = i_a(c).to_u64(); let b = i_rb(c).to_u64()
+        let ta = s.facts[i * s.regs + a]
+        let looks: [u64; 2] = match i_op(c) {
+            OP_NOT => [b, b],
+            OP_TEST => [a, a],
+            OP_TESTSET => [a, b],
+            OP_EQ => if number(ta) && ta == s.facts[i * s.regs + b] { [256, 256] } else { [a, b] },
+            OP_EQK => if i_b(c) < s.ks.len() && ta.to_u32() == s.ks[i_b(c)].tag { [256, 256] } else { [a, a] },
+            _ => [256, 256],
+        }
+        for k in 0..2 { if looks[k] < 256 { s.lazy[at + looks[k]] = false; s.lazy[at + 256 + looks[k]] = false } }
+    }
+}
+/// For each instruction of a simple loop and each register, whether something may still read what it holds.
+/// Whatever leaves the loop may read everything.
+priv fn Gen.needed(s: Gen, jumps: Vec<(u64, u64)>, from: u64, to: u64) -> Vec<bool> {
+    let n = s.regs
+    let live = Vec.filled<bool>((to + 1 - from) * n, false)
+    let now = Vec.filled<bool>(n + 512, false)
+    // Where each instruction jumps to, or nowhere.
+    let jump = Vec.filled<u64>(to + 1 - from, s.code.len())
+    for k in 0..jumps.len() { let (i, at) = jumps[k]; if i >= from && i <= to { jump[i - from] = at } }
+    let changed = true
+    while changed {
+        changed = false
+        let i = to + 1
+        while i > from {
+            i -= 1
+            if s.facts[i * n] == UNSEEN { continue }
+            let c = s.code[i]
+            let op = i_op(c)
+            let a = i_a(c).to_u64(); let b = i_rb(c).to_u64(); let cc = i_rc(c).to_u64()
+            for r in 0..n { now[r] = false }
+            for half in 0..2 {
+                let at = if half == 0 { i + 1 } else { jump[i - from] }
+                if half == 0 && op == OP_JMP || at == s.code.len() { continue }
+                for r in 0..n { if at < from || at > to || live[(at - from) * n + r] { now[r] = true } }
+            }
+            // First what it writes, then what it reads.
+            match op {
+                OP_CALL => { for r in a..n { now[r] = false }; for r in a..a + i_b(c) { now[r] = true } }
+                OP_LOADNIL => { for r in a..a + b + 1 { now[r] = false } }
+                OP_FORLOOP => { for r in a..a + 3 { now[r] = true } }
+                // It may leave `a` as it is.
+                OP_TESTSET => now[b] = true,
+                OP_GETTABLE => { now[a] = false; now[b] = true; now[cc] = true }
+                OP_EQ | OP_LT | OP_LE => { now[a] = true; now[b] = true }
+                OP_EQK | OP_EQI | OP_LTI | OP_LEI | OP_GTI | OP_GEI | OP_TEST | OP_SETUPVAL => now[a] = true,
+                OP_SETTABLE | OP_SETI | OP_SETFIELD | OP_SETTABUP => {
+                    if op != OP_SETTABUP { now[a] = true }
+                    if op == OP_SETTABLE { now[b] = true }
+                    if !i_k(c) { now[cc] = true }
+                }
+                OP_JMP => (),
+                OP_LOADI | OP_LOADF | OP_LOADK | OP_LOADTRUE | OP_LOADFALSE | OP_LFALSESKIP | OP_GETUPVAL | OP_GETTABUP => now[a] = false,
+                _ => { now[a] = false; now[b] = true; if op >= OP_ADD && op <= OP_SHR { now[cc] = true } }
+            }
+            for r in 0..n { if now[r] && !live[(i - from) * n + r] { live[(i - from) * n + r] = true; changed = true } }
+        }
+    }
+    live
+}
+priv fn Gen.is_lazy(s: Gen, r: u64, t: u32) -> bool {
+    if s.loops[s.pc] == NONE || r >= 256 || (t != INT && t != FLT) { false } else { s.lazy[s.loops[s.pc].to_u64() * 512 + (if t == FLT { 256u64 } else { 0 }) + r] }
+}
+/// Whether this instruction may leave its result, of type `t`, out of memory.
+priv fn Gen.keeps(s: Gen, a: u64, t: u32) -> bool { s.made[s.pc].to_u32() == t && s.is_lazy(a, t) }
+
+/// Writes to memory what is only in machine registers: `ALL` of them, those that a C function may change, or
+/// those that a shared routine may change.
+priv fn Gen.flush(mut s: Gen, which: u8) {
+    for r in 0..s.regs {
+        let t = s.fact(r)
+        if !s.is_lazy(r, t) { continue }
+        let h = s.home(r, t)
+        if which == BY_C && ((t == INT && h == R15) || s.is_spent(r)) { continue }
+        if which == BY_SHARED && (t == FLT || (h != R10 && h != R11)) { continue }
+        if t == INT { s.j.st(RBP, rb(r), h) } else { s.j.m(0xf2, false, 0x0f11, h, RBP, rb(r)) }
+        s.j.stwi(RBP, rt(r), t.to_i64())
+    }
+}
+priv const ALL: u8 = 0
+priv const BY_C: u8 = 1
+priv const BY_SHARED: u8 = 2
+/// An argument of the call that is being made, which nothing reads after it.
+priv fn Gen.is_spent(s: Gen, r: u64) -> bool { i_op(s.code[s.pc]) == OP_CALL && r > i_a(s.code[s.pc]).to_u64() }
 
 /// The machine register that has register `r`'s integer or float from here to the end of the loop, or 0.
 priv fn Gen.home(s: Gen, r: u64, t: u32) -> u8 {
@@ -1157,13 +1554,26 @@ priv fn Gen.load_home(mut s: Gen, r: u64, t: u32) {
 }
 priv fn Gen.load_homes(mut s: Gen) {
     if s.loops[s.pc] == NONE { return }
+    let check = s.checks[s.loops[s.pc]]
+    if check != NONE { s.j.b(0xe8); s.j.fix(check); s.leave(CC_NE) }
     for r in 0..s.regs { let t = s.fact(r); if t == INT || t == FLT { s.load_home(r, t) } }
 }
 /// The code of instruction `to`, for a jump from this one.
-priv fn Gen.to(s: Gen, to: u64) -> u32 { if s.loops[to] != NONE && s.loops[to] != s.loops[s.pc] { s.lead[to] } else { s.body[to] } }
+priv fn Gen.to(mut s: Gen, to: u64) -> u32 {
+    if s.has_edge(to) { let l = s.j.label(); s.edges.push((l, s.pc, to)); return l }
+    if s.loops[to] != NONE && s.loops[to] != s.loops[s.pc] { s.lead[to] } else { s.body[to] }
+}
+/// Whether going to instruction `to` leaves a loop that keeps numbers out of memory.
+priv fn Gen.has_edge(s: Gen, to: u64) -> bool {
+    if s.loops[s.pc] == NONE || s.loops[to] == s.loops[s.pc] { return false }
+    for r in 0..s.regs { if s.is_lazy(r, s.fact(r)) { return true } }
+    false
+}
 
 /// The shared routines may change r10 and r11, and nothing else that loops with calls of them use.
 priv fn Gen.shared_call(mut s: Gen, at: u64) {
+    if s.early { s.j.far(0xe8, at); return }
+    s.flush(BY_SHARED)
     s.j.far(0xe8, at)
     if s.loops[s.pc] == NONE { return }
     for r in 0..s.regs { if s.fact(r) == INT && (s.home(r, INT) == R10 || s.home(r, INT) == R11) { s.load_home(r, INT) } }
@@ -1173,8 +1583,9 @@ priv fn Gen.shared_call(mut s: Gen, at: u64) {
 
 /// `reg` = register `r`'s bits.
 priv fn Gen.get(mut s: Gen, reg: u8, r: u64) {
-    let h = if s.fact(r) == INT { s.home(r, INT) } else { 0 }
-    if h != 0 { s.j.mov(reg, h) } else { s.j.ld(reg, RBP, rb(r)) }
+    let t = s.fact(r)
+    let h = if t == INT || t == FLT { s.home(r, t) } else { 0 }
+    if h == 0 { s.j.ld(reg, RBP, rb(r)) } else if t == INT { s.j.mov(reg, h) } else { s.j.r(0x66, true, 0x0f7e, h, reg) }
 }
 priv fn Gen.int_rm(mut s: Gen, op: u8, reg: u8, r: u64) {
     let h = if s.fact(r) == INT { s.home(r, INT) } else { 0 }
@@ -1192,9 +1603,8 @@ priv fn Gen.float_op(mut s: Gen, pre: u8, op: u32, x: u8, r: u64) {
     else { s.j.r(pre, false, op, x, h) }
 }
 priv fn Gen.put_int(mut s: Gen, a: u64, reg: u8) {
-    s.j.st(RBP, rb(a), reg)
-    s.tag(a, INT)
     let h = s.home(a, INT)
+    if !s.keeps(a, INT) { s.j.st(RBP, rb(a), reg); s.tag(a, INT) }
     if h != 0 { s.j.mov(h, reg) }
 }
 
@@ -1213,21 +1623,23 @@ priv fn Gen.stop(mut s: Gen) { let l = s.way_out(); s.j.jmp(l) }
 priv fn Gen.goto(mut s: Gen, to: u64) {
     let i = s.pc + 1
     while i < to && s.facts[i * s.regs] == UNSEEN { i += 1 }
-    if i != to { let l = s.to(to); s.j.jmp(l) }
+    if i != to || s.has_edge(to) { let l = s.to(to); s.j.jmp(l) }
 }
 
 /// Jumps to `l` unless register `r` has tag `t`.
 priv fn Gen.guard(mut s: Gen, r: u64, t: u32, l: u32) {
     if s.fact(r) == t { return }
+    if s.fact(r) < 128 { s.j.jmp(l); return }
     s.j.mi(false, X_CMP, RBP, rt(r), t.to_i64())
     s.j.jcc(CC_NE, l)
 }
 priv fn Gen.need(mut s: Gen, r: u64, t: u32) {
     if s.fact(r) == t { return }
+    if s.fact(r) < 128 { s.stop(); return }
     s.j.mi(false, X_CMP, RBP, rt(r), t.to_i64())
     s.leave(CC_NE)
 }
-priv fn Gen.tag(mut s: Gen, r: u64, t: u32) { if s.fact(r) != t { s.j.stwi(RBP, rt(r), t.to_i64()) } }
+priv fn Gen.tag(mut s: Gen, r: u64, t: u32) { if s.fact(r) != t || s.is_lazy(r, t) { s.j.stwi(RBP, rt(r), t.to_i64()) } }
 
 /// Stores a constant's bits at `[base + d]`.
 priv fn Gen.put_bits(mut s: Gen, base: u8, d: i64, v: u64) {
@@ -1286,29 +1698,46 @@ priv fn Gen.exact(mut s: Gen, x: u8, r: u64) {
     s.num(x, .Reg(r))
 }
 priv fn Gen.put_float(mut s: Gen, a: u64) {
-    s.j.m(0xf2, false, 0x0f11, 0, RBP, rb(a))
-    s.tag(a, FLT)
+    if !s.keeps(a, FLT) { s.j.m(0xf2, false, 0x0f11, 0, RBP, rb(a)); s.tag(a, FLT) }
     let h = s.home(a, FLT)
     if h != 0 { s.j.r(0, false, 0x0f28, h, 0) }
 }
 
+priv fn Gen.put_const(mut s: Gen, a: u64, k: Value) {
+    if s.keeps(a, k.tag) {
+        let h = s.home(a, k.tag)
+        if k.tag == INT { s.j.movi(h, k.bits) } else { s.num(h, .K(k)) }
+        return
+    }
+    s.put_bits(RBP, rb(a), k.bits)
+    s.tag(a, k.tag)
+    if k.is_num() { s.load_home(a, k.tag) }
+}
+
 priv fn Gen.may_src(s: Gen, v: Src, t: u32) -> bool { match v { .Reg(r) => s.may(r, t), .K(k) => k.tag == t } }
 
-/// `rax op= v` on integers, for ADD, SUB, MUL, BAND, BOR and BXOR.
-priv fn Gen.int_op(mut s: Gen, op: u8, v: Src) {
+/// `d op= v` on integers, for ADD, SUB, MUL, BAND, BOR and BXOR.
+priv fn Gen.int_op(mut s: Gen, d: u8, op: u8, v: Src) {
     let x: u8 = match op { ADD => X_ADD, SUB => X_SUB, BAND => X_AND, BOR => X_OR, _ => X_XOR }
     match v {
         .Reg(r) => if op == MUL {
             let h = if s.fact(r) == INT { s.home(r, INT) } else { 0 }
-            if h != 0 { s.j.r(0, true, 0x0faf, RAX, h) } else { s.j.m(0, true, 0x0faf, RAX, RBP, rb(r)) }
-        } else { s.int_rm(x, RAX, r) },
+            if h != 0 { s.j.r(0, true, 0x0faf, d, h) } else { s.j.m(0, true, 0x0faf, d, RBP, rb(r)) }
+        } else { s.int_rm(x, d, r) },
         .K(k) => {
-            if op != MUL && fits32(k.bits.to_i64()) { s.j.ri(true, x, RAX, k.bits.to_i64()) } else {
+            if op != MUL && fits32(k.bits.to_i64()) { s.j.ri(true, x, d, k.bits.to_i64()) } else {
                 s.j.movi(RCX, k.bits)
-                if op == MUL { s.j.r(0, true, 0x0faf, RAX, RCX) } else { s.j.rr(true, x, RAX, RCX) }
+                if op == MUL { s.j.r(0, true, 0x0faf, d, RCX) } else { s.j.rr(true, x, d, RCX) }
             }
         }
     }
+}
+
+/// The machine register to compute register `a`'s new value in: its own if it needs no memory and is not an operand
+/// that is still to be read, else `temp`.
+priv fn Gen.dest(s: Gen, a: u64, t: u32, second: Src, temp: u8) -> u8 {
+    let clash = match second { .Reg(r) => r == a, .K(_) => false }
+    if s.keeps(a, t) && !clash { s.home(a, t) } else { temp }
 }
 
 /// ADD, SUB and MUL. Tries the case seen last time first, then integers, then a mix.
@@ -1324,9 +1753,10 @@ priv fn Gen.arith(mut s: Gen, op: u8, a: u64, b: u64, c: Src) {
         let l = s.j.label()
         s.guard(b, FLT, l)
         s.guard(r, FLT, l)
-        s.float_op(0xf2, 0x0f10, 0, b)
-        s.float_op(0xf2, sse, 0, r)
-        s.put_float(a)
+        let d = s.dest(a, FLT, c, 0)
+        if !s.in_home(d, b, FLT) { s.float_op(0xf2, 0x0f10, d, b) }
+        s.float_op(0xf2, sse, d, r)
+        if d == 0 { s.put_float(a) }
         if s.fact(b) == FLT && s.fact(r) == FLT { s.j.bind(l); return }
         s.j.jmp(done)
         s.j.bind(l)
@@ -1335,9 +1765,10 @@ priv fn Gen.arith(mut s: Gen, op: u8, a: u64, b: u64, c: Src) {
         let l = s.j.label()
         s.guard(b, INT, l)
         if c is .Reg(r) { s.guard(r, INT, l) }
-        s.get(RAX, b)
-        s.int_op(op, c)
-        s.put_int(a, RAX)
+        let d = s.dest(a, INT, c, RAX)
+        if !s.in_home(d, b, INT) { s.get(d, b) }
+        s.int_op(d, op, c)
+        if d == RAX { s.put_int(a, RAX) }
         let sure = s.fact(b) == INT && (match c { .Reg(r) => s.fact(r) == INT, .K(k) => k.tag == INT })
         if sure { s.j.bind(l); s.j.bind(done); return }
         s.j.jmp(done)
@@ -1349,18 +1780,23 @@ priv fn Gen.arith(mut s: Gen, op: u8, a: u64, b: u64, c: Src) {
         if c is .Reg(r) { s.guard(b, INT, mix); s.need(r, FLT) } else { s.need(b, FLT) }
         s.j.bind(mix)
     }
-    s.num(0, .Reg(b))
+    let d = s.dest(a, FLT, c, 0)
+    if !s.in_home(d, b, FLT) { s.num(d, .Reg(b)) }
     s.num(1, c)
-    s.j.r(0xf2, false, sse, 0, 1)
-    s.put_float(a)
+    s.j.r(0xf2, false, sse, d, 1)
+    if d == 0 { s.put_float(a) }
     s.j.bind(done)
 }
 
+/// Whether machine register `d` has register `r`, a number of type `t`, already.
+priv fn Gen.in_home(s: Gen, d: u8, r: u64, t: u32) -> bool { s.fact(r) == t && s.home(r, t) == d && d != 0 }
+
 priv fn Gen.divide(mut s: Gen, a: u64, b: u64, c: Src) {
-    s.num(0, .Reg(b))
+    let d = s.dest(a, FLT, c, 0)
+    if !s.in_home(d, b, FLT) { s.num(d, .Reg(b)) }
     s.num(1, c)
-    s.j.r(0xf2, false, 0x0f5e, 0, 1)
-    s.put_float(a)
+    s.j.r(0xf2, false, 0x0f5e, d, 1)
+    if d == 0 { s.put_float(a) }
 }
 
 /// `//` and `%`: on integers for positive divisors, on floats, and on a mix.
@@ -1414,6 +1850,30 @@ priv fn Gen.whole_div(mut s: Gen, op: u8, a: u64, b: u64, c: Src) {
                 s.put_int(a, RAX)
                 return
             }
+            if k.bits < 1 << 31 {
+                // A product instead, for 0 to 2^31 - 1: n // k is n * (2^(31 + e) // k + 1) >> 31 + e, where 2^e > k.
+                let wide = s.j.label(); let done = s.j.label()
+                let e: u8 = 0
+                while (1u64 << e) < k.bits { e += 1 }
+                s.get(RAX, b)
+                s.j.mov(RDX, RAX)
+                s.j.shift(true, 5, RDX, 31)
+                s.j.jcc(CC_NE, wide)
+                s.j.movi(RDX, (1u64 << (31 + e)) / k.bits + 1)
+                s.j.r(0, true, 0x0faf, RDX, RAX)
+                s.j.shift(true, 5, RDX, 31 + e)
+                if op == MOD {
+                    s.j.r(0, true, 0x69, RDX, RDX); s.j.i32(k.bits.to_i64())
+                    s.j.rr(true, X_SUB, RAX, RDX)
+                    s.put_int(a, RAX)
+                } else { s.put_int(a, RDX) }
+                s.j.jmp(done)
+                s.j.bind(wide)
+                s.j.movi(RCX, k.bits)
+                s.slow_div(op, a, b)
+                s.j.bind(done)
+                return
+            }
             s.j.movi(RCX, k.bits)
         }
         .Reg(r) => {
@@ -1422,6 +1882,10 @@ priv fn Gen.whole_div(mut s: Gen, op: u8, a: u64, b: u64, c: Src) {
             s.leave(CC_LE)
         }
     }
+    s.slow_div(op, a, b)
+}
+/// The divisor is in rcx, and positive.
+priv fn Gen.slow_div(mut s: Gen, op: u8, a: u64, b: u64) {
     // Most operands fit in 32 bits, where division is several times faster.
     let wide = s.j.label(); let done = s.j.label()
     s.get(RAX, b)
@@ -1450,7 +1914,7 @@ priv fn Gen.branch(mut s: Gen, i: u64, cc: u8) {
 }
 priv fn Gen.target(s: Gen) -> u64 { (s.pc.to_i64() + 2 + i_sbx(s.code[s.pc + 1])).to_u64() }
 /// Where a comparison goes when it is true, and when it is not.
-priv fn Gen.exits(s: Gen, i: u64) -> (u32, u32) {
+priv fn Gen.exits(mut s: Gen, i: u64) -> (u32, u32) {
     let yes = s.to(s.target())
     let no = s.to(s.pc + 2)
     if i_k(i) { (yes, no) } else { (no, yes) }
@@ -1521,6 +1985,12 @@ priv fn Gen.equal(mut s: Gen, i: u64, a: u64, b: u64) {
         s.get(RAX, a)
         s.int_rm(X_CMP, RAX, b)
         s.branch(i, CC_E)
+        return
+    }
+    if s.fact(a) == FLT && s.fact(b) == FLT {
+        s.float_op(0xf2, 0x0f10, 0, a)
+        s.float_op(0x66, 0x0f2e, 0, b)
+        s.float_eq(yes, no)
         return
     }
     let other = s.j.label(); let float = s.j.label()
@@ -1662,7 +2132,8 @@ priv fn Gen.probe(mut s: Gen, key: i64, h: i64, slow: u32) {
 priv fn Gen.got(mut s: Gen, a: u64) { s.j.st(RBP, rb(a), RCX); s.j.stw(RBP, rt(a), RDX) }
 
 /// `r8d` = the tag of `v`.
-priv fn Gen.tag_of(mut s: Gen, v: Src) { match v { .Reg(r) => s.j.ldw(R8, RBP, rt(r)), .K(k) => s.j.movi(R8, k.tag.to_u64()) } }
+priv fn Gen.load_tag(mut s: Gen, reg: u8, r: u64) { if s.fact(r) < 128 { s.j.movi(reg, s.fact(r).to_u64()) } else { s.j.ldw(reg, RBP, rt(r)) } }
+priv fn Gen.tag_of(mut s: Gen, v: Src) { match v { .Reg(r) => s.load_tag(R8, r), .K(k) => s.j.movi(R8, k.tag.to_u64()) } }
 
 /// `t[key] = v` for the table at `rax` and a string constant.
 priv fn Gen.set_field(mut s: Gen, key: i64, v: Src) {
@@ -1685,7 +2156,7 @@ priv fn Gen.set_field(mut s: Gen, key: i64, v: Src) {
 
 /// `rsi`, `r9d` and `edi` = the key in register `r`, its tag and its hash. Leaves for floats and nil.
 priv fn Gen.any_key(mut s: Gen, r: u64) {
-    s.j.ldw(R9, RBP, rt(r))
+    s.load_tag(R9, r)
     s.j.ri(false, X_CMP, R9, FLT.to_i64())
     s.leave(CC_E)
     s.j.test(false, R9)
@@ -1835,6 +2306,7 @@ priv fn Gen.call(mut s: Gen, i: u64, a: u64) {
     let b = i_b(i)
     let want = i_c(i).to_i64() - 1
     s.natives(a, b, want, false)
+    if s.sure[s.pc] != NONE { return }
     let native = s.j.label()
     s.callee(a, native)
     s.j.lea(RDI, R14, FRAME_SIZE)
@@ -1865,6 +2337,7 @@ priv fn Gen.guess(s: Gen, a: u64) -> u32 {
         let i = s.code[at]
         if i_a(i).to_u64() != a || !sets_a(i_op(i)) { continue }
         let v = match i_op(i) {
+            OP_GETFIELD | OP_GETTABUP if s.found[at].tag == NAT => return s.found[at].bits.to_u32(),
             OP_GETFIELD | OP_GETTABUP | OP_SELF => return if i_c(i) < s.names.len() { s.names[i_c(i)] } else { NONE },
             OP_MOVE => s.seen[i_rb(i)],
             OP_GETUPVAL => if i_b(i) < s.upvals.len() { s.upvals[i_b(i)] } else { VNIL },
@@ -1878,7 +2351,8 @@ priv fn Gen.guess(s: Gen, a: u64) -> u32 {
 /// Calls of some built-in functions in place, and then the next instruction or, for a tail call, a return.
 /// `b` is as in OP_CALL. Goes on if there is a Lua function in register `a`; leaves for anything else.
 priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
-    let id = s.guess(a)
+    let sure = s.sure[s.pc] != NONE
+    let id = if sure { s.sure[s.pc] } else { s.guess(a) }
     let fits = match id {
         N_SQRT | N_FLOOR | N_CEIL | N_ABS => b == 2 && want == 1,
         N_SIN | N_COS | N_TAN | N_ASIN | N_ACOS | N_EXP | N_LOG => b == 2 && want == 1 && s.libm[s.c_name(id)] != 1,
@@ -1886,7 +2360,11 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
         N_RANDOM => b >= 1 && b <= 3 && want == 1,
         N_YIELD => b != 0 && !tail,
         N_RESUME => b >= 2 && !tail,
-        N_MAX | N_MIN | N_SETMETATABLE => b == 3 && want == 1,
+        N_MAX | N_MIN => b >= 2 && b <= 9 && want == 1,
+        N_FMOD => b == 3 && want == 1 && s.libm[LM_FMOD] != 1,
+        N_TOINT => b == 2 && want == 1,
+        N_MTYPE => b == 2 && want == 1 && sure,
+        N_SETMETATABLE => b == 3 && want == 1,
         N_BYTE => (b == 2 || b == 3) && want == 1,
         N_INSERT => b == 3 && want == 0,
         N_REMOVE => b == 2 && (want == 0 || want == 1),
@@ -1894,11 +2372,13 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
         N_PCALL => b >= 2 && !tail,
         _ => false,
     }
-    if !fits || a + 4 >= 256 { s.need(a, FN); return }
+    if !fits || a + 4 >= 256 { if sure { s.stop() } else { s.need(a, FN) }; return }
     let lua = s.j.label()
-    s.guard(a, NAT, lua)
-    s.j.mi(true, X_CMP, RBP, rb(a), id.to_i64())
-    s.leave(CC_NE)
+    if !sure {
+        s.guard(a, NAT, lua)
+        s.j.mi(true, X_CMP, RBP, rb(a), id.to_i64())
+        s.leave(CC_NE)
+    }
     match id {
         N_SQRT => {
             s.num(0, .Reg(a + 1))
@@ -1968,11 +2448,10 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
         N_FLOOR | N_CEIL => {
             let float = s.j.label(); let done = s.j.label()
             s.guard(a + 1, INT, float)
-            s.get(RAX, a + 1)
-            s.j.jmp(done)
+            if s.may(a + 1, INT) { s.get(RAX, a + 1); s.j.jmp(done) }
             s.j.bind(float)
             s.need(a + 1, FLT)
-            s.j.m(0x66, false, 0x0f3a0b, 0, RBP, rb(a + 1)); s.j.b(if id == N_FLOOR { 9 } else { 10 })
+            s.float_op(0x66, 0x0f3a0b, 0, a + 1); s.j.b(if id == N_FLOOR { 9 } else { 10 })
             s.j.r(0xf2, true, 0x0f2c, RAX, 0)
             // What does not fit comes out as the smallest integer.
             s.j.movi(RCX, 1 << 63)
@@ -1990,51 +2469,126 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.j.rr(true, X_XOR, RAX, RCX)
             s.j.rr(true, X_SUB, RAX, RCX)
             s.put_int(a, RAX)
+            if sure && s.fact(a + 1) == INT { s.j.bind(float); return }
             s.j.jmp(done)
             s.j.bind(float)
             s.need(a + 1, FLT)
             s.get(RAX, a + 1)
             // Clears the sign: btr rax, 63.
             s.j.r(0, true, 0x0fba, 6, RAX); s.j.b(63)
-            s.j.st(RBP, rb(a), RAX)
-            s.tag(a, FLT)
-            s.load_home(a, FLT)
+            s.j.r(0x66, true, 0x0f6e, 0, RAX)
+            s.put_float(a)
             s.j.bind(done)
         }
         N_MAX | N_MIN => {
-            let float = s.j.label(); let first = s.j.label(); let done = s.j.label(); let mixed = s.j.label(); let keep = s.j.label()
+            let float = s.j.label(); let done = s.j.label(); let mixed = s.j.label()
             s.guard(a + 1, INT, float)
-            s.guard(a + 2, INT, mixed)
+            for r in a + 2..a + b { s.guard(r, INT, mixed) }
             s.get(RAX, a + 1)
-            s.get(RCX, a + 2)
-            s.j.rr(true, X_CMP, RAX, RCX)
-            // cmovl or cmovg
-            s.j.r(0, true, if id == N_MAX { 0x0f4c } else { 0x0f4f }, RAX, RCX)
+            for r in a + 2..a + b {
+                s.get(RCX, r)
+                s.j.rr(true, X_CMP, RAX, RCX)
+                // cmovl or cmovg
+                s.j.r(0, true, if id == N_MAX { 0x0f4c } else { 0x0f4f }, RAX, RCX)
+            }
             s.put_int(a, RAX)
+            let ints = sure
+            for r in a + 1..a + b { if s.fact(r) != INT { ints = false } }
+            if ints { s.j.bind(float); s.j.bind(mixed); return }
             s.j.jmp(done)
             s.j.bind(mixed)
-            s.exact(0, a + 1)
-            s.exact(1, a + 2)
-            s.j.ld(RCX, RBP, rb(a + 1))
-            s.j.ldw(RDX, RBP, rt(a + 1))
-            if id == N_MAX { s.j.r(0x66, false, 0x0f2e, 1, 0) } else { s.j.r(0x66, false, 0x0f2e, 0, 1) }
-            s.j.jcc(CC_BE, keep)
-            s.j.ld(RCX, RBP, rb(a + 2))
-            s.j.ldw(RDX, RBP, rt(a + 2))
-            s.j.bind(keep)
-            s.got(a)
-            s.j.jmp(done)
+            if b == 3 {
+                let keep = s.j.label()
+                s.exact(0, a + 1)
+                s.exact(1, a + 2)
+                s.get(RCX, a + 1)
+                s.load_tag(RDX, a + 1)
+                if id == N_MAX { s.j.r(0x66, false, 0x0f2e, 1, 0) } else { s.j.r(0x66, false, 0x0f2e, 0, 1) }
+                s.j.jcc(CC_BE, keep)
+                s.get(RCX, a + 2)
+                s.load_tag(RDX, a + 2)
+                s.j.bind(keep)
+                s.got(a)
+                s.j.jmp(done)
+            } else { s.stop() }
             s.j.bind(float)
-            s.guard(a + 1, FLT, mixed)
-            s.guard(a + 2, FLT, mixed)
+            for r in a + 1..a + b { s.guard(r, FLT, mixed) }
             s.float_op(0xf2, 0x0f10, 0, a + 1)
-            s.float_op(0xf2, 0x0f10, 1, a + 2)
-            if id == N_MAX { s.j.r(0x66, false, 0x0f2e, 1, 0) } else { s.j.r(0x66, false, 0x0f2e, 0, 1) }
-            s.j.jcc(CC_BE, first)
-            s.j.r(0, false, 0x0f28, 0, 1)
-            s.j.bind(first)
+            for r in a + 2..a + b {
+                let first = s.j.label()
+                s.float_op(0xf2, 0x0f10, 1, r)
+                if id == N_MAX { s.j.r(0x66, false, 0x0f2e, 1, 0) } else { s.j.r(0x66, false, 0x0f2e, 0, 1) }
+                s.j.jcc(CC_BE, first)
+                s.j.r(0, false, 0x0f28, 0, 1)
+                s.j.bind(first)
+            }
             s.put_float(a)
             s.j.bind(done)
+        }
+        N_FMOD => {
+            let float = s.j.label(); let wide = s.j.label(); let set = s.j.label(); let done = s.j.label()
+            if s.may(a + 1, INT) && s.may(a + 2, INT) {
+                s.guard(a + 1, INT, float)
+                s.guard(a + 2, INT, float)
+                s.get(RCX, a + 2)
+                // An error for 0, and -1 may overflow.
+                s.j.lea(RDX, RCX, 1)
+                s.j.ri(true, X_CMP, RDX, 1)
+                s.leave(CC_BE)
+                s.get(RAX, a + 1)
+                s.j.mov(RDX, RAX)
+                s.j.rr(true, X_OR, RDX, RCX)
+                s.j.shift(true, 5, RDX, 32)
+                s.j.jcc(CC_NE, wide)
+                s.j.r(0, false, 0xf7, 6, RCX)
+                s.j.jmp(set)
+                s.j.bind(wide)
+                s.j.b(0x48); s.j.b(0x99)
+                s.j.r(0, true, 0xf7, 7, RCX)
+                s.j.bind(set)
+                s.put_int(a, RDX)
+                s.j.jmp(done)
+            }
+            s.j.bind(float)
+            s.num(0, .Reg(a + 1))
+            s.num(1, .Reg(a + 2))
+            s.c_call(LM_FMOD)
+            s.put_float(a)
+            s.j.bind(done)
+        }
+        N_TOINT => {
+            let float = s.j.label(); let not = s.j.label(); let done = s.j.label()
+            s.guard(a + 1, INT, float)
+            s.get(RAX, a + 1)
+            s.put_int(a, RAX)
+            s.j.jmp(done)
+            s.j.bind(float)
+            s.need(a + 1, FLT)
+            s.float_op(0xf2, 0x0f10, 0, a + 1)
+            s.j.r(0xf2, true, 0x0f2c, RAX, 0)
+            s.j.r(0xf2, true, 0x0f2a, 1, RAX)
+            s.j.r(0x66, false, 0x0f2e, 0, 1)
+            s.j.jcc(CC_P, not)
+            s.j.jcc(CC_NE, not)
+            s.put_int(a, RAX)
+            s.j.jmp(done)
+            s.j.bind(not)
+            s.j.movi(RCX, 0)
+            s.j.movi(RDX, NIL.to_u64())
+            s.got(a)
+            s.j.bind(done)
+        }
+        N_MTYPE => {
+            let float = s.j.label(); let set = s.j.label()
+            s.guard(a + 1, INT, float)
+            s.j.movi(RCX, s.g.t_int)
+            s.j.jmp(set)
+            s.j.bind(float)
+            s.need(a + 1, FLT)
+            s.j.movi(RCX, s.g.t_flt)
+            s.j.bind(set)
+            s.j.movi(RDX, STR.to_u64())
+            s.got(a)
         }
         N_SETMETATABLE => {
             // Only when the table has no metatable yet, and the new one is known to have no `__gc`.
@@ -2168,7 +2722,7 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
         s.pc += 1
         s.ret(a, 1)
         s.pc -= 1
-    } else { let next = s.to(s.pc + 1); s.j.jmp(next) }
+    } else if sure { return } else { let next = s.to(s.pc + 1); s.j.jmp(next) }
     s.j.bind(lua)
     s.need(a, FN)
 }
@@ -2179,11 +2733,12 @@ priv fn Gen.c_name(s: Gen, id: u32) -> u64 {
 }
 /// `xmm0` = C function `f` of xmm0 and xmm1.
 priv fn Gen.c_call(mut s: Gen, f: u64) {
+    s.flush(BY_C)
     s.j.movi(RAX, s.libm[f])
     s.j.far(0xe8, s.g.c_call)
     // It keeps none of the homes but r15.
     if s.loops[s.pc] == NONE { return }
-    for r in 0..s.regs { let t = s.fact(r); if t == FLT || (t == INT && s.home(r, INT) != R15) { s.load_home(r, t) } }
+    for r in 0..s.regs { let t = s.fact(r); if !s.is_spent(r) && (t == FLT || (t == INT && s.home(r, INT) != R15)) { s.load_home(r, t) } }
 }
 
 /// Jumps into the other thread: with the function in register `a`, `n` values from register `from` on. For a
@@ -2546,18 +3101,27 @@ priv fn Gen.one(mut s: Gen, i: u64) {
     let kb = if i_b(i) < s.ks.len() { s.ks[i_b(i)] } else { VNIL }
     let v: Src = if i_k(i) { .K(kc) } else { .Reg(c) }
     if a + 4 >= 256 { s.stop(); return }
+    if s.known[s.pc].tag != NIL {
+        for k in 0..s.spans.len() { if s.spans[k].0 == s.pc { return } }
+        s.put_bits(RBP, rb(a), s.known[s.pc].bits)
+        s.tag(a, s.known[s.pc].tag)
+        return
+    }
     match op {
         OP_MOVE => {
             let t = s.fact(b)
-            if t == INT { s.get(RAX, b); s.put_int(a, RAX); return }
-            if t == FLT { s.float_op(0xf2, 0x0f10, 0, b); s.put_float(a); return }
+            if t == INT || t == FLT {
+                let d = s.dest(a, t, .Reg(b), if t == INT { RAX } else { 0 })
+                if t == INT { s.get(d, b); if d == RAX { s.put_int(a, RAX) } } else { s.float_op(0xf2, 0x0f10, d, b); if d == 0 { s.put_float(a) } }
+                return
+            }
             s.get(RAX, b)
             if t < 128 { s.tag(a, t) } else { s.j.ldw(RCX, RBP, rt(b)); s.j.stw(RBP, rt(a), RCX) }
             s.j.st(RBP, rb(a), RAX)
         }
-        OP_LOADI => { s.put_bits(RBP, rb(a), i_sbx(i).to_u64()); s.tag(a, INT); s.load_home(a, INT) }
-        OP_LOADF => { s.put_bits(RBP, rb(a), i_sbx(i).to_f64().to_bits()); s.tag(a, FLT); s.load_home(a, FLT) }
-        OP_LOADK => { let k = s.ks[i_bx(i)]; s.put_bits(RBP, rb(a), k.bits); s.tag(a, k.tag); if k.is_num() { s.load_home(a, k.tag) } }
+        OP_LOADI => s.put_const(a, Value.int(i_sbx(i))),
+        OP_LOADF => s.put_const(a, Value.float(i_sbx(i).to_f64())),
+        OP_LOADK => s.put_const(a, s.ks[i_bx(i)]),
         OP_LOADFALSE => { s.put_bits(RBP, rb(a), 0); s.tag(a, FALSE) }
         OP_LFALSESKIP => { s.put_bits(RBP, rb(a), 0); s.tag(a, FALSE); s.goto(s.pc + 2) }
         OP_LOADTRUE => { s.put_bits(RBP, rb(a), 0); s.tag(a, TRUE) }
@@ -2698,14 +3262,14 @@ priv fn Gen.one(mut s: Gen, i: u64) {
             if kc.tag != INT { s.stop(); return }
             s.need(b, INT)
             s.get(RAX, b)
-            s.int_op(op - OP_BANDK + BAND, .K(kc))
+            s.int_op(RAX, op - OP_BANDK + BAND, .K(kc))
             s.put_int(a, RAX)
         }
         OP_BAND | OP_BOR | OP_BXOR => {
             s.need(b, INT)
             s.need(c, INT)
             s.get(RAX, b)
-            s.int_op(op - OP_BAND + BAND, .Reg(c))
+            s.int_op(RAX, op - OP_BAND + BAND, .Reg(c))
             s.put_int(a, RAX)
         }
         OP_SHRI => {
@@ -2737,15 +3301,16 @@ priv fn Gen.one(mut s: Gen, i: u64) {
                 s.get(RAX, b)
                 s.j.r(0, true, 0xf7, 3, RAX)
                 s.put_int(a, RAX)
+                if s.fact(b) == INT { s.j.bind(float); return }
                 s.j.jmp(next)
             }
             s.j.bind(float)
             s.need(b, FLT)
-            s.j.movi(RAX, 1 << 63)
-            s.j.rm(true, X_XOR, RAX, RBP, rb(b))
-            s.j.st(RBP, rb(a), RAX)
-            s.tag(a, FLT)
-            s.load_home(a, FLT)
+            // btc rax, 63
+            s.get(RAX, b)
+            s.j.r(0, true, 0x0fba, 7, RAX); s.j.b(63)
+            s.j.r(0x66, true, 0x0f6e, 0, RAX)
+            s.put_float(a)
         }
         OP_BNOT => {
             s.need(b, INT)
@@ -2874,9 +3439,9 @@ priv fn Gen.one(mut s: Gen, i: u64) {
                 s.guard(a + 1, INT, float)
                 let count = if s.fact(a) == INT { s.home(a, INT) } else { 0 }
                 let index = if s.fact(a + 2) == INT { s.home(a + 2, INT) } else { 0 }
-                if count != 0 { s.j.ri(true, X_SUB, count, 1); s.j.st(RBP, rb(a), count) } else { s.j.mi(true, X_SUB, RBP, rb(a), 1) }
+                if count != 0 { s.j.ri(true, X_SUB, count, 1); if !s.is_lazy(a, INT) { s.j.st(RBP, rb(a), count) } } else { s.j.mi(true, X_SUB, RBP, rb(a), 1) }
                 s.j.jcc(CC_B, next)
-                if index != 0 { s.int_rm(X_ADD, index, a + 1); s.j.st(RBP, rb(a + 2), index) } else {
+                if index != 0 { s.int_rm(X_ADD, index, a + 1); if !s.is_lazy(a + 2, INT) { s.j.st(RBP, rb(a + 2), index) } } else {
                     s.get(RAX, a + 1)
                     s.j.m(0, true, 0x01, RAX, RBP, rb(a + 2))
                 }
@@ -2899,7 +3464,7 @@ priv fn Gen.one(mut s: Gen, i: u64) {
                 s.j.r(0x66, false, 0x0f2e, 0, 2)
                 s.j.jcc(CC_B, next)
                 s.j.bind(go)
-                s.j.m(0xf2, false, 0x0f11, 0, RBP, rb(a + 2))
+                if !s.is_lazy(a + 2, FLT) { s.j.m(0xf2, false, 0x0f11, 0, RBP, rb(a + 2)) }
                 let h = s.home(a + 2, FLT)
                 if h != 0 { s.j.r(0, false, 0x0f28, h, 0) }
                 s.j.jmp(back)
