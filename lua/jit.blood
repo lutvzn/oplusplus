@@ -99,6 +99,7 @@ priv const T_LIVE: i64 = 66
 // `Thread`, which starts with its `Exec`, and that from its own start.
 priv const TH_STATUS: i64 = 152
 priv const TH_FROM: i64 = 156
+priv const TH_IDLE: i64 = 178
 priv const TH_SIZE: i64 = 184
 priv const VM_X: i64 = 64
 priv const X_FRAMES: i64 = 24
@@ -115,6 +116,8 @@ priv const N_NX: i64 = 24
 /// How much code one state can have, and how often a function or loop runs before it gets any.
 pub const JIT_AREA: u64 = 1 << 25
 pub const JIT_HEAT: u32 = 40
+/// The same once the code area has been full: the program keeps making new functions, few of which are worth it.
+priv const JIT_HEAT_LATER: u32 = 400
 /// How often guesses may be wrong before a function is compiled again without them.
 pub const JIT_MISSES: u32 = 1000
 
@@ -126,8 +129,11 @@ priv const UNSEEN: u8 = 255
 pub struct Jit {
     /// There is no machine code and there will be none.
     pub off: bool
-    /// How much of the code area is used.
+    /// How much of the code area is used, and how much of that by the shared routines.
     pub used: u64
+    pub base: u64
+    /// How often code has to run before it is compiled.
+    pub heat: u32
     /// Offsets of the shared routines.
     pub enter: u64
     pub exit: u64
@@ -154,7 +160,7 @@ pub struct Jit {
     pub t_flt: u64
 }
 
-pub fn Jit.new() -> Jit { Jit { off: false, used: 0, enter: 0, exit: 0, chain: 0, place: 0, done: 0, chain_from: 0, resume: 0, special: 0, close: 0, capture: 0, next: 0, random: 0, resume_co: 0, yield_co: 0, tested: 0, oper: 0, object: 0, t_int: 0, t_flt: 0 } }
+pub fn Jit.new() -> Jit { Jit { off: false, used: 0, base: 0, heat: JIT_HEAT, enter: 0, exit: 0, chain: 0, place: 0, done: 0, chain_from: 0, resume: 0, special: 0, close: 0, capture: 0, next: 0, random: 0, resume_co: 0, yield_co: 0, tested: 0, oper: 0, object: 0, t_int: 0, t_flt: 0 } }
 
 @overflow(wrap)
 priv fn hash32(bits: u64) -> i64 { ((bits * 0x9E3779B97F4A7C15) >> 32).to_i64() }
@@ -807,6 +813,12 @@ priv fn Asm.switch_code(mut j: Asm, g: Jit, resume: bool) {
         j.jcc(CC_NE, no)
         j.mi(false, X_CMP, RBX, VM_DEPTH, (MAX_DEPTH_CALLS - 5).to_i64())
         j.jcc(CC_AE, no)
+        // The collector may have taken the spare slots.
+        j.ld(RDX, RSI, X_TOP)
+        j.rr(true, X_ADD, RDX, RCX)
+        j.ri(true, X_ADD, RDX, (SLACK + 256).to_i64())
+        j.rm(true, X_CMP, RDX, RSI, 8)
+        j.jcc(CC_A, no)
     }
     j.ld(RDX, RSI, X_FRAMES + 8)
     j.ri(true, X_ADD, RDX, PASTE_DEPTH)
@@ -905,7 +917,7 @@ priv fn Asm.switch_code(mut j: Asm, g: Jit, resume: bool) {
 
     j.m(0, false, 0xc6, 0, RDI, TH_STATUS); j.b(if resume { T_NORMAL } else { T_YIELDED })
     j.m(0, false, 0xc6, 0, RSI, TH_STATUS); j.b(T_RUNNING)
-    if resume { j.stw(RSI, TH_FROM, R12) }
+    if resume { j.stw(RSI, TH_FROM, R12); j.m(0, false, 0xc6, 0, RSI, TH_IDLE); j.b(0) }
     j.stw(RBX, VM_CUR, R15)
     j.mi(false, X_ADD, RBX, VM_DEPTH, if resume { 1 } else { -1 })
     // `Vm.switch_to`: the current state goes to its thread, whose empty one goes where the new one was. Fields that
@@ -1489,6 +1501,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         let g = Jit.new()
         let code = shared(mut g, vm.t.ix, vm.mm[M_EQ].to_u64())
         g.used = code.len()
+        g.base = g.used
         vm.jc[0] = Native.install(0, 0, code)
         if vm.jc[0] == 0 { vm.jit.off = true; return }
         let (x, y) = (vm.str(b"integer"), vm.str(b"float"))
@@ -1656,7 +1669,16 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
     for f in 1..gen.stubs.len() { gen.stub(f) }
     gen.j.finish()
     let at = gen.j.at
-    if at + gen.j.buf.len() > JIT_AREA { return }
+    if vm.jit.base + 16 + gen.j.buf.len() > JIT_AREA { return }
+    if at + gen.j.buf.len() > JIT_AREA {
+        // Much of it is from functions that are gone: start over, what still runs gets here again. No machine code is
+        // running now, since it never calls the interpreter.
+        for i in 0..vm.jat.len() { vm.jat[i] = 0 }
+        for i in 0..vm.hot.len() { vm.hot[i].entry = 0; vm.hot[i].heat = 0; vm.hot[i].misses = 0 }
+        vm.jit.used = vm.jit.base
+        vm.jit.heat = JIT_HEAT_LATER
+        return
+    }
     if Native.install(vm.jc[0], at, gen.j.buf) == 0 { vm.jit.off = true; return }
     vm.jit.used = at + gen.j.buf.len()
     vm.hot[p].misses = if gen.guessed { 0 } else { NONE }

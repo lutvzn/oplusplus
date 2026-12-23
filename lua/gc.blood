@@ -21,11 +21,15 @@ pub struct Gc {
     pub params: [i64; 6]
     /// Live bytes after the last cycle.
     pub live: u64
+    /// `live` without what was only kept for its finalizer, which would otherwise make every cycle longer than the last.
+    pub lasting: u64
+    /// Bytes found so far in this cycle, except in small objects of no table.
+    pub found: u64
     pub pins: Vec<Value>
 }
 
 pub fn Gc.new() -> Gc {
-    Gc { mark: 1, gray: [], weak: [], ephemerons: [], fin: [], ready: [], stopped: false, closing: false, busy: false, generational: false, params: [20, 50, 68, 200, 200, 9600], live: 0, pins: [] }
+    Gc { mark: 1, gray: [], weak: [], ephemerons: [], fin: [], ready: [], stopped: false, closing: false, busy: false, generational: false, params: [20, 50, 68, 200, 200, 9600], live: 0, lasting: 0, found: 0, pins: [] }
 }
 
 pub fn Vm.memory(vm: Vm) -> u64 { vm.gc.live + vm.s.fresh + vm.t.fresh }
@@ -42,6 +46,8 @@ pub fn Vm.collect_at(mut vm: Vm, top: u64) needs { Sys } {
     vm.collect(top)
     vm.x.top = top
     vm.finalize()
+    // Allocations in finalizers have moved the limits.
+    vm.pause()
     vm.x.top = old
 }
 
@@ -49,10 +55,11 @@ pub fn Vm.collect_at(mut vm: Vm, top: u64) needs { Sys } {
 fn Vm.mark(mut vm: Vm, v: Value) {
     let m = vm.gc.mark
     match v.tag {
-        STR => { vm.s.ents[v.bits].mark = m }
+        STR => { if vm.s.ents[v.bits].mark != m { vm.s.ents[v.bits].mark = m; vm.gc.found += vm.s.ents[v.bits].len.to_u64() + STR_COST } }
         TAB => {
             if vm.t.v[v.bits].mark == m { return }
             vm.t.v[v.bits].mark = m
+            vm.gc.found += vm.t.v[v.bits].cost()
             // An empty one has nothing to go through.
             if vm.t.v[v.bits].n == 0 && vm.t.v[v.bits].meta == 0 && vm.t.v[v.bits].nodes.len() == 0 { vm.t.v[v.bits].weak = 0 } else { vm.gc.gray.push(v) }
         }
@@ -111,7 +118,18 @@ fn Vm.mark_exec(mut vm: Vm, id: u32, top0: u64) {
         if size > SLACK * 8 && top + SLACK * 2 < size / 4 { vm.x.stk.truncate(size / 2) }
         vm.mark(vm.x.hook)
     } else {
-        for i in top..size { vm.thrs[id].x.stk[i] = VNIL }
+        let st = vm.thrs[id].status
+        if vm.thrs[id].idle && st != T_RUNNING && st != T_NORMAL {
+            // Not used since the last cycle: `Vm.room` gives it its spare slots back.
+            if size > top {
+                let stk = Vec.with_capacity<Value>(top)
+                for i in 0..top { stk.push(vm.thrs[id].x.stk[i]) }
+                vm.thrs[id].x.stk = move stk
+            }
+        } else {
+            for i in top..size { vm.thrs[id].x.stk[i] = VNIL }
+            vm.thrs[id].idle = true
+        }
         vm.mark(vm.thrs[id].x.hook)
         vm.mark(vm.thrs[id].err)
         if id != 0 {
@@ -131,6 +149,7 @@ fn Vm.trace_gray(mut vm: Vm) {
         match v.tag {
             TAB => vm.mark_table(v.bits),
             FN => {
+                vm.gc.found += 64 + vm.clos[v.bits].up.len() * 40
                 let p = vm.clos[v.bits].proto
                 if p < NATIVE { vm.mark_proto(p) }
                 for i in 0..vm.clos[v.bits].up.len() {
@@ -263,7 +282,7 @@ fn Vm.clear_table(mut vm: Vm, id: u64, keys: bool, values: bool) {
 
 /// The next cycle is due when memory is at 250%, as with the reference's `LUAI_GCPAUSE`.
 pub fn Vm.pause(mut vm: Vm) {
-    vm.s.limit = std.num.max(vm.gc.live + vm.gc.live / 2, 1 << 20)
+    vm.s.limit = std.num.max(vm.gc.lasting + vm.gc.lasting / 2, 1 << 20)
     vm.t.limit = vm.s.limit
 }
 
@@ -299,11 +318,15 @@ pub fn Vm.collect(mut vm: Vm, top: u64) {
         if vm.is_dead(v.tag, v.bits) { vm.gc.ready.push(v) } else { vm.gc.fin[keep] = v; keep += 1 }
     }
     vm.gc.fin.truncate(keep)
+    vm.gc.found = 0
     for i in first..vm.gc.ready.len() { vm.mark(vm.gc.ready[i]) }
     vm.trace_gray()
     vm.converge()
+    let kept = vm.gc.found
     vm.clear_weak(true)
     vm.sweep()
+    vm.gc.lasting = vm.gc.live - std.num.min(kept, vm.gc.live)
+    vm.pause()
 }
 
 fn Vm.sweep(mut vm: Vm) {
@@ -337,7 +360,7 @@ fn Vm.sweep(mut vm: Vm) {
                 }
             }
             if vm.thrs[i].mark == m { live += 1000 + (if i.to_u32() == vm.cur { vm.x.stk.len() } else { vm.thrs[i].x.stk.len() }) * VAL_COST } else {
-                vm.thrs[i] = Thread { x: Exec.new(0), status: T_DEAD, from: 0, err: VNIL, mark: 0, live: false }
+                vm.thrs[i] = Thread { x: Exec.new(0), status: T_DEAD, from: 0, err: VNIL, mark: 0, live: false, idle: false }
                 vm.free_thrs.push(i.to_u32())
             }
         }
@@ -377,7 +400,6 @@ fn Vm.sweep(mut vm: Vm) {
     live += vm.s.sweep(m)
     vm.t.fresh = 0
     vm.gc.live = live
-    vm.pause()
 }
 
 /// Runs the finalizers that are due, above `x.top`.

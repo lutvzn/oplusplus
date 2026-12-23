@@ -1,14 +1,16 @@
 #!/bin/bash
 # Every check: tests/run.sh LUA_SOURCE_DIR (a clone of https://github.com/lua/lua at febad3d2).
 # Needs blood, clang, make, git and python3. Uses out/opp if it is there, so a PGO build gets tested too.
-# Everything also runs on out/opp-eager, a build that compiles all code to machine code the first time it runs.
+# Everything also runs on out/opp-eager, a build that compiles all code to machine code the first time it runs, and
+# whose small area for that is often full.
 cd "$(dirname "$0")/.."; root=$PWD; src=$(realpath "${1:?usage: tests/run.sh LUA_SOURCE_DIR}"); bad=0
 export root W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 mkdir -p out "$W/eager"
 [ -x out/opp ] || blood build cli -o out/opp || exit 1
 cp -r lua native cli cabi workspace.blood "$W/eager"
-sed -i 's/^pub const JIT_HEAT: u32 = 40$/pub const JIT_HEAT: u32 = 1/' "$W/eager/lua/jit.blood"
-grep -q '^pub const JIT_HEAT: u32 = 1$' "$W/eager/lua/jit.blood" || { echo "FAIL: no JIT_HEAT to change"; exit 1; }
+sed -i -E 's/^(p[a-z]+ const JIT_HEAT[A-Z_]*: u32) = [0-9]+$/\1 = 1/' "$W/eager/lua/jit.blood"
+sed -i 's/^pub const JIT_AREA: u64 = 1 << 25$/pub const JIT_AREA: u64 = 1 << 18/' "$W/eager/lua/jit.blood"
+[ "$(grep -cE '^p[a-z]+ const (JIT_HEAT(_LATER)?: u32 = 1|JIT_AREA: u64 = 1 << 18)$' "$W/eager/lua/jit.blood")" = 3 ] || { echo "FAIL: no JIT_HEAT or JIT_AREA to change"; exit 1; }
 (cd "$W/eager" && blood build cli -o "$root/out/opp-eager") || exit 1
 blood build cabi --emit cdylib --emit-header out/opp.h -o out/libopp.so || exit 1
 git -C "$src" archive HEAD | (mkdir "$W/ref" && tar x -C "$W/ref") && make -s -C "$W/ref" CC=clang CWARNS= MYCFLAGS='-std=c99 -DLUA_USE_LINUX' MYLIBS=-ldl MYLDFLAGS=-Wl,-E lua >/dev/null || exit 1
@@ -25,6 +27,7 @@ for b in opp opp-eager; do for t in "$W"/src/*.lua; do t=$(basename "$t" .lua); 
 echo "Lua's own tests, twice: $(grep -c ^pass "$W/results") pass"; grep -v ^pass "$W/results" && bad=1
 for b in "$W/ref/lua" out/opp out/opp-eager; do timeout 60 "$b" tests/jit.lua || bad=1; done
 tests/interrupt.sh out/opp out/opp-eager || bad=1
+for b in out/opp out/opp-eager; do timeout 60 $b tests/memory.lua || bad=1; done
 for f in bench/*.lua; do
   "$W/ref/lua" $f > "$W/want"
   for b in out/opp out/opp-eager; do timeout 60 $b $f 2>&1 | cmp -s - "$W/want" || { echo "FAIL $f with $b"; bad=1; }; done

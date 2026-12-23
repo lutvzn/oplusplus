@@ -157,8 +157,9 @@ pub const T_DEAD: u8 = 4
 /// Dead by an error, which is in `err`.
 pub const T_FAILED: u8 = 5
 
+/// `idle`: not resumed since the last collection.
 @repr(C)
-pub struct Thread { pub x: Exec, pub status: u8, pub from: u32, pub err: Value, pub mark: u8, pub live: bool }
+pub struct Thread { pub x: Exec, pub status: u8, pub from: u32, pub err: Value, pub mark: u8, pub live: bool, pub idle: bool }
 
 @repr(C)
 pub struct Closure { pub up: Vec<u32>, pub proto: u32, pub mark: u8, pub live: bool }
@@ -298,7 +299,7 @@ pub fn Vm.new() -> Vm {
         i += 1
     }
     vm.t.ix = vm.mm[M_INDEX].to_u64()
-    vm.thrs.push(Thread { x: Exec.new(0), status: T_RUNNING, from: 0, err: VNIL, mark: 0, live: true })
+    vm.thrs.push(Thread { x: Exec.new(0), status: T_RUNNING, from: 0, err: VNIL, mark: 0, live: true, idle: false })
     // The main thread never yields.
     vm.x.nested = 1
     vm.x.top = 1
@@ -866,7 +867,8 @@ pub fn Vm.set_own(mut vm: Vm, i: u64, v: Value) {
 // Coroutines.
 
 pub fn Vm.new_thread(mut vm: Vm, f: Value) -> u32 {
-    let x = Exec.new(SLACK + 64)
+    // The first resume makes room.
+    let x = Exec.new(2)
     // Slot 0 stays unused, as `nat` 0 means no native.
     x.stk[1] = f
     x.top = 2
@@ -874,8 +876,8 @@ pub fn Vm.new_thread(mut vm: Vm, f: Value) -> u32 {
     x.hmask = vm.x.hmask
     x.hcount = vm.x.hcount
     x.hleft = vm.x.hcount
-    vm.t.fresh += 1000 + (SLACK + 64) * VAL_COST
-    let th = Thread { x: move x, status: T_NEW, from: 0, err: VNIL, mark: 0, live: true }
+    vm.t.fresh += 1000 + SLACK * 2 * VAL_COST
+    let th = Thread { x: move x, status: T_NEW, from: 0, err: VNIL, mark: 0, live: true, idle: false }
     let n = vm.free_thrs.len()
     if n > 0 {
         let id = vm.free_thrs[n - 1]
@@ -915,6 +917,17 @@ fn Vm.switch_to(mut vm: Vm, to: u32) {
     vm.cur = to
 }
 
+/// Gives thread `co`, which is not running, a stack with room for `n` more values and what runs on it then.
+fn Vm.room(mut vm: Vm, co: u32, n: u64) {
+    let size = vm.thrs[co].x.stk.len()
+    let top = vm.thrs[co].x.top + n
+    // Machine code checks for the same.
+    if size >= top + SLACK + 256 { return }
+    let stk = Vec.filled<Value>(top + SLACK * 2, VNIL)
+    for i in 0..size { stk[i] = vm.thrs[co].x.stk[i] }
+    vm.thrs[co].x.stk = move stk
+}
+
 /// Starts or continues thread `co` with the `n` values from slot `from` on. `kind` says who asks:
 /// `K_RESUME` or `K_WRAP`. A refusal is a message, for the caller to deliver.
 pub fn Vm.resume(mut vm: Vm, co: u32, from: u64, n: u64, kind: u8) -> Option<str> needs { Sys } fails { Throw } {
@@ -924,8 +937,8 @@ pub fn Vm.resume(mut vm: Vm, co: u32, from: u64, n: u64, kind: u8) -> Option<str
     if vm.depth >= MAX_DEPTH_CALLS - 5 { return .Some("C stack overflow") }
     // The arguments cross into the other stack.
     let at = vm.thrs[co].x.top
-    let size = vm.thrs[co].x.stk.len()
-    while size < at + n + SLACK { vm.thrs[co].x.stk.push(VNIL); size += 1 }
+    vm.room(co, n)
+    vm.thrs[co].idle = false
     for i in 0..n { vm.thrs[co].x.stk[at + i] = vm.x.stk[from + i] }
     vm.thrs[co].x.top = at + n
     vm.stand_in(kind)
@@ -1030,6 +1043,7 @@ pub fn Vm.close_thread(mut vm: Vm, co: u32) -> Value needs { Sys } {
     let nat = vm.nat
     let pend = vm.pend
     vm.nat = 0
+    vm.room(co, 0)
     vm.thrs[me].status = T_NORMAL
     vm.thrs[co].from = me
     vm.switch_to(co)

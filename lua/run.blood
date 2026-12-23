@@ -106,9 +106,9 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
         if jt {
             if vm.jat[pc] == 0 {
                 let p = vm.clos[cl].proto.to_u64()
-                if (warm || pc == vm.hot[p].code.to_u64()) && vm.hot[p].heat < JIT_HEAT {
+                if (warm || pc == vm.hot[p].code.to_u64()) && vm.hot[p].heat < vm.jit.heat {
                     vm.hot[p].heat += 1
-                    if vm.hot[p].heat == JIT_HEAT { vm.jit_compile(p, base, cl, true) }
+                    if vm.hot[p].heat == vm.jit.heat { vm.jit_compile(p, base, cl, true) }
                 }
             }
             warm = false
