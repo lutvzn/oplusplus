@@ -337,3 +337,33 @@ do
   function B:m(p) self.x = p return 2 end
   assert(not changes(setmetatable({}, A), setmetatable({}, B)))
 end
+
+-- A number that starts as an integer and goes on as a float, around an `if` that sets it or only calls something.
+do
+  local function nothing() end
+  local function calls(x, stop)
+    local y = 2.5
+    for i = 1, 90 do
+      if i > stop then nothing(i) end
+      x = 3.75 - x
+      y = x
+      x = i - 1.0
+    end
+    return x, y
+  end
+  local function sets(x, stop)
+    local y = 2.5
+    for i = 1, 90 do
+      if i > stop then x = 2.5 end
+      y = x
+      x = i - 1.0
+    end
+    return x, y
+  end
+  for _ = 1, 3 do
+    local x, y = calls(1, 100) assert(x == 89 and y == -84.25)
+    x, y = calls(1, 50) assert(x == 89 and y == -84.25)
+    x, y = sets(1, 100) assert(x == 89 and y == 88)
+    x, y = sets(1, 89) assert(x == 89 and y == 2.5)
+  end
+end

@@ -7,10 +7,19 @@
 </p>
 
 <p align="center">
-  <a href="#build">Build</a> · <a href="#use-from-blood">Use from Blood</a> · <a href="#use-from-c-python-and-others">Use from C &amp; Python</a> · <a href="#speed">Speed</a> · <a href="#test">Test</a>
+  <a href="#download">Download</a> · <a href="#build">Build</a> · <a href="#use-from-blood">Use from Blood</a> · <a href="#use-from-c-python-and-others">Use from C &amp; Python</a> · <a href="#speed">Speed</a> · <a href="#test">Test</a>
 </p>
 
 Embed O++ as a Blood package or load it as a C library from other languages. Code, commands, and file names spell it `opp`, since Blood and C names cannot contain `+`.
+
+## Download
+
+[Releases](https://github.com/lutvzn/opp/releases) have the `opp` command and the C library for Linux on x86-64. They need glibc 2.34 (Ubuntu 22.04, Debian 12 or newer) and a CPU with AVX2.
+
+```sh
+tar xf opp-0.1-linux-x86_64.tar.gz
+opp-0.1-linux-x86_64/opp script.lua
+```
 
 ## Build
 

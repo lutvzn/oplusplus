@@ -2362,14 +2362,16 @@ priv fn Gen.needed(s: Gen, jumps: Vec<(u64, u64)>, from: u64, to: u64) -> Vec<bo
         let i = to + 1
         while i > from {
             i -= 1
-            if s.facts[i * n] == UNSEEN { continue }
             let c = s.code[i]
             let op = i_op(c)
+            // `infer` goes past the jump after a test, straight to where it leads.
+            if s.facts[i * n] == UNSEEN && op != OP_JMP { continue }
             let a = i_a(c).to_u64(); let b = i_rb(c).to_u64(); let cc = i_rc(c).to_u64()
             for r in 0..n { now[r] = false }
             for half in 0..2 {
                 let at = if half == 0 { i + 1 } else { jump[i - from] }
-                if half == 0 && op == OP_JMP || at == s.code.len() { continue }
+                // A jump to the next instruction is not in `jumps`.
+                if half == 0 && op == OP_JMP && jump[i - from] != s.code.len() || at == s.code.len() { continue }
                 for r in 0..n { if ((at < from || at > to) && r < s.temps) || (at >= from && at <= to && live[(at - from) * n + r]) { now[r] = true } }
             }
             // First what it writes, then what it reads.
