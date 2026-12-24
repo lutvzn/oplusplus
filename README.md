@@ -17,8 +17,8 @@ Embed O++ as a Blood package or load it as a C library from other languages. Cod
 [Releases](https://github.com/lutvzn/opp/releases) have the `opp` command and the C library for Linux on x86-64. They need glibc 2.34 (Ubuntu 22.04, Debian 12 or newer) and a CPU with AVX2.
 
 ```sh
-tar xf opp-0.1-linux-x86_64.tar.gz
-opp-0.1-linux-x86_64/opp script.lua
+tar xf opp-0.1.1-linux-x86_64.tar.gz
+opp-0.1.1-linux-x86_64/opp script.lua
 ```
 
 ## Build
