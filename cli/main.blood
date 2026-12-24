@@ -66,7 +66,9 @@ priv fn report(mut vm: opp.Vm, prog: str) -> bool needs { opp.Sys } {
 }
 
 priv fn run_text(mut vm: opp.Vm, prog: str, src: [u8], name: str) -> bool needs { opp.Sys } {
-    let ok = try { let f = vm.load(src, name, true, false)?; let _ = call(mut vm, f, [])?; true } catch { opp.Throw { .. } => false }
+    let text = std.bytes.Bytes.new()
+    text.push_bytes(src)
+    let ok = try { let f = vm.load(move text, name, true, false)?; let _ = call(mut vm, f, [])?; true } catch { opp.Throw { .. } => false }
     if ok { true } else { report(mut vm, prog) }
 }
 
@@ -79,7 +81,7 @@ priv fn run_file(mut vm: opp.Vm, prog: str, path: str, stdin: bool, args: bool, 
             vm.use_lua51()?
             if env { vm.use_env() }
         }
-        let f = vm.load(src, if stdin { "=stdin" } else { "@$path" }, true, true)?
+        let f = vm.load(move src, if stdin { "=stdin" } else { "@$path" }, true, true)?
         let list: Vec<opp.Value> = []
         if args {
             let t = vm.get_global("arg")
@@ -136,7 +138,7 @@ priv fn repl(mut vm: opp.Vm) needs { opp.Sys } {
         as_expr.push_str("return ")
         as_expr.push_bytes(src)
         as_expr.push_byte(';')
-        let f = try { vm.load(as_expr, "=stdin", true, false)? } catch { opp.Throw { .. } => opp.VNIL }
+        let f = try { vm.load(move as_expr, "=stdin", true, false)? } catch { opp.Throw { .. } => opp.VNIL }
         if f.is_nil() {
             let line = vm.text(vm.s.intern(src)).trim_start()
             if std.text.starts_with(line, "local ") || std.text.starts_with(line, "local\t") {
@@ -144,7 +146,7 @@ priv fn repl(mut vm: opp.Vm) needs { opp.Sys } {
             }
         }
         while f.is_nil() {
-            f = try { vm.load(src, "=stdin", true, false)? } catch { opp.Throw { .. } => opp.VNIL }
+            f = try { vm.load(src.clone(), "=stdin", true, false)? } catch { opp.Throw { .. } => opp.VNIL }
             if !f.is_nil() || !std.text.ends_with(vm.to_text(vm.err), "<eof>") { break }
             let .Some(more) = read_prompt(mut vm, false) else { break }
             src.push_byte('\n')

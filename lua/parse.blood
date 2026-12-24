@@ -8,27 +8,25 @@ priv fn Func.new(source: u32, line: u32, first_var: i64, first_label: u64, seria
     Func { p: Proto.new(source, line), blocks: [], nact: 0, first_var, first_label, last_target: 0, free: 0, needs_close: false, serial }
 }
 
-/// Compiles `src`. The result's last function is the main one; `kids` index into the list.
+/// Compiles `src`, and leaves it empty. The result's last function is the main one; `kids` index into the list.
 /// With `old` as Lua 5.1: functions with `...` have `arg`, and loop variables can be assigned to. Few programs do that,
 /// so only those are compiled `again`, with `copies` of such variables.
-pub fn compile(mut s: Strs, src: [u8], source: u32, depth: u32, old: bool, mut msg: std.bytes.Bytes) -> Vec<Proto> fails { Refused } {
+pub fn compile(mut s: Strs, mut src: std.bytes.Bytes, source: u32, depth: u32, old: bool, mut msg: std.bytes.Bytes) -> Vec<Proto> fails { Refused } {
     let again = false
-    try { compile_as(mut s, src, source, depth, old, false, mut again, mut msg)? } catch { Refused { line } => {
+    try { compile_as(mut s, mut src, source, depth, old, false, mut again, mut msg)? } catch { Refused { line } => {
         if !again { fail Refused { line } }
-        compile_as(mut s, src, source, depth, old, true, mut again, mut msg)?
+        compile_as(mut s, mut src, source, depth, old, true, mut again, mut msg)?
     } }
 }
 
-priv fn compile_as(mut s: Strs, src: [u8], source: u32, depth: u32, old: bool, copies: bool, mut again: bool, mut msg: std.bytes.Bytes) -> Vec<Proto> fails { Refused } {
+priv fn compile_as(mut s: Strs, mut src: std.bytes.Bytes, source: u32, depth: u32, old: bool, copies: bool, mut again: bool, mut msg: std.bytes.Bytes) -> Vec<Proto> fails { Refused } {
     let env = s.intern(b"_ENV")
     let brk = s.intern(b"break")
     let glb = s.intern(b"global")
-    let text = std.bytes.Bytes.with_capacity(src.len())
-    text.push_bytes(src)
     let c = Comp {
         env_set: false,
         s: std.mem.replace(mut s, Strs.empty())
-        src: move text
+        src: std.mem.replace(mut src, std.bytes.Bytes.new())
         pos: 0
         buf: std.bytes.Bytes.new()
         msg: std.bytes.Bytes.new()
@@ -49,7 +47,8 @@ priv fn compile_as(mut s: Strs, src: [u8], source: u32, depth: u32, old: bool, c
         env, brk, glb, old, copies, again: false
     }
     let r = try c.main_func()
-    let Comp { s: pool, msg: text2, out, again: retry, .. } = move c
+    let Comp { s: pool, msg: text2, out, again: retry, src: text, .. } = move c
+    if retry { src = move text }
     s = move pool
     match r {
         .Ok(_) => move out,

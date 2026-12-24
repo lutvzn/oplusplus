@@ -657,7 +657,7 @@ fn Vm.sweep(mut vm: Vm, most: u64) -> bool {
             5 => for i in from..to {
                 if vm.protos[i].live {
                     let h = vm.hot[i]
-                    if vm.protos[i].mark == m { live += (h.ncode * 12 + h.nk * 16 + 200).to_u64() } else {
+                    if vm.protos[i].mark == m { live += vm.proto_size(i) } else {
                         vm.forget_loops(i.to_u32())
                         if h.ncode > 0 { vm.free_code.push((h.code, h.ncode)) }
                         if h.nk > 0 { vm.free_k.push((h.k, h.nk)) }

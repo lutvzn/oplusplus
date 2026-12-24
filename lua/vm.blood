@@ -28,6 +28,8 @@ pub service Native {
     fn math(f: u64) -> u64;
     fn call(at: u64, x: f64, y: f64) -> f64;
     fn free(base: u64);
+    /// Gives memory that is free back to the system.
+    fn trim();
     /// Microseconds of processor time, or -1 if unknown.
     fn clock() -> i64;
     /// Starts a shell command: a handle for `pclose`, or 0, and the descriptor to read or write.
@@ -63,6 +65,7 @@ pub layer Native.Off: Native {
     fn math(f: u64) -> u64 { 0 }
     fn call(at: u64, x: f64, y: f64) -> f64 { 0.0 }
     fn free(base: u64) {}
+    fn trim() {}
     fn clock() -> i64 { -1 }
     fn popen(cmd: str, write: bool) -> (u64, i32) { (0, -1) }
     fn pclose(p: u64) -> i32 { 0 }
@@ -89,6 +92,8 @@ pub struct Args { pub base: u64, pub n: u64 }
 
 /// What a native returns when it changed the frames instead of returning values.
 pub const SWITCH: u64 = 0xffffffffffffffff
+/// Compiling this many bytes of source leaves enough free memory behind to be worth giving back.
+priv const LOAD_BIG: u64 = 262144
 /// `Closure.proto` for a native with upvalues.
 pub const NATIVE: u32 = 0x80000000
 /// Native ids from here on are the host's.
@@ -1273,13 +1278,13 @@ pub fn Vm.install(mut vm: Vm, move list: Vec<Proto>) -> Value {
             let at = k.to_u64() + j
             if at < vm.k.len() { vm.k[at] = p.k[j] } else { vm.k.push(p.k[j]) }
         }
-        vm.t.fresh += (nc * 12 + nk * 16 + 200).to_u64()
         vm.hot[id] = Hot { code, ncode: nc, k, nk, entry: 0, heat: 0, misses: 0, params: p.params, stack: p.stack, flags: p.flags }
         nups = p.ups.len()
         p.mark = vm.t.born
         p.code = []
         p.k = []
         vm.protos[id] = move p
+        vm.t.fresh += vm.proto_size(id.to_u64())
         main = id
     }
     let c = vm.new_closure(main)
@@ -1289,6 +1294,13 @@ pub fn Vm.install(mut vm: Vm, move list: Vec<Proto>) -> Value {
         vm.clos[c].up.push(u)
     }
     Value.obj(FN, c)
+}
+
+/// The bytes that function `p` takes, without its machine code.
+pub fn Vm.proto_size(vm: Vm, p: u64) -> u64 {
+    let h = vm.hot[p]
+    // The 12 are an instruction and the place of its machine code.
+    280 + (h.ncode * 12 + h.nk * 16).to_u64() + vm.protos[p].lines.len() * 4 + vm.protos[p].locs.len() * 12 + vm.protos[p].ups.len() * 8 + vm.protos[p].kids.len() * 4
 }
 
 /// First fit from the freed ranges, else at the end.
@@ -1307,8 +1319,9 @@ priv fn take_range(mut list: Vec<(u32, u32)>, n: u32, end: u32) -> u32 {
 
 /// Compiles source text, or loads a binary chunk. On a refusal the message is in `vm.err`.
 /// `mode` holds `t`, `b` or both.
-pub fn Vm.load(mut vm: Vm, src: [u8], name: [u8], text: bool, binary: bool) -> Value fails { Throw } {
-    let is_bin = src.len() > 0 && src[0] == 27
+pub fn Vm.load(mut vm: Vm, move src: std.bytes.Bytes, name: [u8], text: bool, binary: bool) -> Value needs { Native } fails { Throw } {
+    let size = src.len()
+    let is_bin = size > 0 && src.byte(0) == 27
     if (is_bin && !binary) || (!is_bin && !text) {
         let what = if is_bin { "binary" } else { "text" }
         let mode = if text { "t" } else if binary { "b" } else { "" }
@@ -1326,10 +1339,12 @@ pub fn Vm.load(mut vm: Vm, src: [u8], name: [u8], text: bool, binary: bool) -> V
         } }
     } else {
         let msg = std.bytes.Bytes.new()
-        list = compile(mut vm.s, src, source, vm.depth, vm.old, mut msg) catch { Refused { .. } => {
+        list = compile(mut vm.s, mut src, source, vm.depth, vm.old, mut msg) catch { Refused { .. } => {
             let v = vm.str(msg)
             fail vm.throw(v)
         } }
     }
-    vm.install(move list)
+    let f = vm.install(move list)
+    if size >= LOAD_BIG { Native.trim() }
+    f
 }

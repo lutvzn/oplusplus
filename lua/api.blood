@@ -32,7 +32,9 @@ fn Vm.check_run(mut vm: Vm, p: u64, f: Value, args: [Value]) -> u64 needs { Sys 
 
 /// Compiles and runs `src`. `name` is what error messages call it: `@file`, `=label` or the text itself.
 pub fn Vm.eval(mut vm: Vm, src: [u8], name: str) -> Vec<Value> needs { Sys } fails { Throw } {
-    let f = vm.load(src, name, true, false)?
+    let text = std.bytes.Bytes.with_capacity(src.len())
+    text.push_bytes(src)
+    let f = vm.load(move text, name, true, false)?
     vm.call(f, [])?
 }
 

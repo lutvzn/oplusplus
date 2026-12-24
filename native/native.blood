@@ -10,6 +10,7 @@ pub extern service Sys {
     priv fn find(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym";
     /// Unlike `std.sys.Process.exit`, runs what C modules registered with `atexit`.
     fn exit(code: i32) = "exit";
+    priv fn trim(pad: u64) -> i32 = "malloc_trim";
     priv fn clock() -> i64 = "clock";
     priv fn popen(@ptr cmd: [u8], mode: std.ffi.CStr) -> u64 = "popen";
     priv fn pclose(p: u64) -> i32 = "pclose";
@@ -145,4 +146,5 @@ pub layer X64: opp.Native needs { Sys } {
         std.text.from_utf8_lossy(out[0..n])
     }
     fn free(base: u64) { if base != 0 { let _ = Sys.unmap(base, opp.JIT_AREA) } }
+    fn trim() { let _ = Sys.trim(0) }
 }

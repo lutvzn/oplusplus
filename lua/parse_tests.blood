@@ -5,7 +5,9 @@ priv fn refusal(src: str) -> str {
     intern_words(mut s)
     let name = s.intern(b"=t")
     let msg = std.bytes.Bytes.new()
-    try { let _ = compile(mut s, src, name, 0, false, mut msg)?; "" } catch { Refused { .. } => msg.to_str() ?? "?" }
+    let text = std.bytes.Bytes.new()
+    text.push_str(src)
+    try { let _ = compile(mut s, mut text, name, 0, false, mut msg)?; "" } catch { Refused { .. } => msg.to_str() ?? "?" }
 }
 
 test "accepts Lua" {

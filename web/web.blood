@@ -42,7 +42,7 @@ pub fn opp_run(source: [u8]) -> i32 {
         let vm = opp.Vm.new()
         // Before the page itself runs out.
         vm.limit_memory(512 << 20)
-        let ok = try { let f = vm.load(source, "=playground", true, false)?; let _ = vm.call(f, [])?; true } catch { opp.Throw { .. } => false }
+        let ok = try { let _ = vm.eval(source, "=playground")?; true } catch { opp.Throw { .. } => false }
         vm.flush_all()
         if !ok {
             let msg = std.bytes.Bytes.new()
