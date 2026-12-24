@@ -2,13 +2,13 @@
 namespace opp.cli
 
 priv const VERSION: str = "Lua 5.5.1  O++ 0.3, compatible with Lua.org, PUC-Rio"
-priv const USAGE: str = "Available options are:\n  -e stat   execute string 'stat'\n  -i        enter interactive mode after executing 'script'\n  -l mod    require library 'mod' into global 'mod'\n  -l g=mod  require library 'mod' into global 'g'\n  -m size   let scripts use about 'size' megabytes of memory\n  -v        show version information\n  -E        ignore environment variables\n  --lua51   run programs written for Lua 5.1\n  -W        turn warnings on\n  --        stop handling options\n  -         stop handling options and execute stdin"
+priv const USAGE: str = "Available options are:\n  -e stat   execute string 'stat'\n  -i        enter interactive mode after executing 'script'\n  -l mod    require library 'mod' into global 'mod'\n  -l g=mod  require library 'mod' into global 'g'\n  -m size   let scripts use about 'size' megabytes of memory\n  --res size  reserve about 'size' megabytes of addresses, instead of 240\n  --no-res  reserve none\n  -v        show version information\n  -E        ignore environment variables\n  --lua51   run programs written for Lua 5.1\n  -W        turn warnings on\n  --        stop handling options\n  -         stop handling options and execute stdin"
 
 /// What the arguments ask for; `script` is the script's index, or 0.
-priv struct Options { script: u64, bad: bool, i: bool, v: bool, e: bool, no_env: bool, exec: bool, memory: u64, old: bool }
+priv struct Options { script: u64, bad: bool, i: bool, v: bool, e: bool, no_env: bool, exec: bool, memory: u64, reserve: u64, old: bool }
 
 priv fn read_options(argv: Vec<str>) -> Options {
-    let o = Options { script: 0, bad: false, i: false, v: false, e: false, no_env: false, exec: false, memory: 0, old: false }
+    let o = Options { script: 0, bad: false, i: false, v: false, e: false, no_env: false, exec: false, memory: 0, reserve: opp.RESERVE, old: false }
     let i: u64 = 1
     while i < argv.len() {
         let a = std.bytes.of_str(argv[i])
@@ -18,6 +18,14 @@ priv fn read_options(argv: Vec<str>) -> Options {
         match a[1] {
             '-' => {
                 if argv[i] == "--lua51" { o.old = true; i += 1; continue }
+                if argv[i] == "--no-res" { o.reserve = 0; i += 1; continue }
+                if argv[i] == "--res" {
+                    let size = if i + 1 < argv.len() { std.num.parse_u64(argv[i + 1]) ?? 0 } else { 0 }
+                    if size == 0 || size > 1 << 40 { o.bad = true; return o }
+                    o.reserve = size << 20
+                    i += 2
+                    continue
+                }
                 if more { o.bad = true } else { o.script = if i + 1 < argv.len() { i + 1 } else { 0 } }
                 return o
             }
@@ -199,7 +207,7 @@ priv fn session(mut vm: opp.Vm, argv: Vec<str>, o: Options) -> bool needs { opp.
     while i < end {
         let a = std.bytes.of_str(argv[i])
         if a.len() > 1 && a[1] == 'W' { vm.lib.warn_on = true }
-        if a == b"-m" { i += 1 }
+        if a == b"-m" || a == b"--res" { i += 1 }
         if a.len() > 1 && (a[1] == 'e' || a[1] == 'l') {
             let what = std.bytes.Bytes.new()
             if a.len() > 2 { what.push_bytes(a[2..a.len()]) } else { i += 1; what.push_str(argv[i]) }
@@ -231,12 +239,12 @@ pub fn main() -> u8 needs { std.sys.Host } {
         if opp.names_51(parts[parts.len() - 1]) { o.old = true }
         if o.bad {
             let a = argv[o.script]
-            let need = std.text.starts_with(a, "-e") || std.text.starts_with(a, "-l") || a == "-m"
+            let need = std.text.starts_with(a, "-e") || std.text.starts_with(a, "-l") || a == "-m" || a == "--res"
             std.sys.Stdio.eprintln(if need { "$prog: '$a' needs argument" } else { "$prog: unrecognized option '$a'" })
             std.sys.Stdio.eprintln("usage: $prog [options] [script [args]]\n$USAGE")
             return 1
         }
-        let vm = opp.Vm.new()
+        let vm = opp.Vm.with_reserve(o.reserve)
         vm.limit_memory(o.memory << 20)
         if std.sys.Stdio.is_tty(1) { vm.lib.files[1].how = 2 }
         let ok = session(mut vm, argv, o)

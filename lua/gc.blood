@@ -209,12 +209,15 @@ pub fn Vm.mark_proto(mut vm: Vm, p: u32) {
     if vm.protos[p].source != 0 { vm.mark(Value.string(vm.protos[p].source)) }
     let h = vm.hot[p]
     for i in h.k..h.k + h.nk { if vm.k[i].tag == STR { vm.mark(vm.k[i]) } }
-    for i in 0..vm.protos[p].ups.len() { vm.mark(Value.string(vm.protos[p].ups[i].name)) }
-    for i in 0..vm.protos[p].locs.len() { vm.mark(Value.string(vm.protos[p].locs[i].name)) }
-    for i in 0..vm.protos[p].kids.len() { let kid = vm.protos[p].kids[i]; vm.mark_proto(kid) }
-    for i in 0..vm.protos[p].held.len() { vm.mark(Value.string(vm.protos[p].held[i])) }
-    for i in 0..vm.protos[p].fixed.len() { let u = vm.protos[p].fixed[i]; vm.mark_up(u) }
-    for i in 0..vm.protos[p].pasted.len() { let one = vm.protos[p].pasted[i]; vm.mark_proto(one) }
+    let f = vm.protos[p]
+    for i in 0..f.nups.to_u64() { vm.mark(Value.string(vm.desc(f, i).name)) }
+    for i in 0..f.nlocs.to_u64() { vm.mark(Value.string(vm.loc(f, i).name)) }
+    for i in 0..f.nkids.to_u64() { vm.mark_proto(vm.kid(f, i)) }
+    if f.ties == 0 { return }
+    let t = f.ties - 1
+    for i in 0..vm.ties[t].held.len() { vm.mark(Value.string(vm.ties[t].held[i])) }
+    for i in 0..vm.ties[t].fixed.len() { let u = vm.ties[t].fixed[i]; vm.mark_up(u) }
+    for i in 0..vm.ties[t].pasted.len() { let one = vm.ties[t].pasted[i]; vm.mark_proto(one) }
 }
 
 /// Marks a thread's stack up to what its frames use and clears the rest.
@@ -654,20 +657,23 @@ fn Vm.sweep(mut vm: Vm, most: u64) -> bool {
                     }
                 }
             },
-            5 => for i in from..to {
+            5 => { for i in from..to {
                 if vm.protos[i].live {
                     let h = vm.hot[i]
                     if vm.protos[i].mark == m { live += vm.proto_size(i) } else {
                         vm.forget_loops(i.to_u32())
-                        if h.ncode > 0 { vm.free_code.push((h.code, h.ncode)) }
-                        if h.nk > 0 { vm.free_k.push((h.k, h.nk)) }
-                        vm.protos[i] = Proto.new(0, 0)
-                        vm.protos[i].live = false
-                        vm.hot[i] = Hot { code: 0, ncode: 0, k: 0, nk: 0, entry: 0, heat: 0, misses: 0, params: 0, stack: 0, flags: 0 }
+                        let f = vm.protos[i]
+                        give_range(mut vm.free_code, h.code, h.ncode)
+                        give_range(mut vm.free_k, h.k, h.nk)
+                        give_range(mut vm.free_info, f.info, f.ninfo)
+                        if f.ties != 0 { vm.ties[f.ties - 1] = Ties { pasted: [], held: [], fixed: [] }; vm.free_ties.push(f.ties) }
+                        vm.protos[i] = NO_PROTO
+                        vm.hot[i] = NO_HOT
                         vm.free_protos.push(i.to_u32())
                     }
                 }
-            },
+            }
+            if to == size { merge_ranges(mut vm.free_code); merge_ranges(mut vm.free_k); merge_ranges(mut vm.free_info) } },
             _ => {
                 if from == 0 && most == GC_ALL { live = vm.s.sweep(m) } else {
                     live = vm.s.sweep_some(m, std.num.max(from, 1), to)

@@ -26,6 +26,8 @@ Only in O++:
 | Option | What it does |
 |---|---|
 | `-m size` | lets scripts use about `size` megabytes of memory |
+| `--res size` | reserves about `size` megabytes of addresses, instead of 240 |
+| `--no-res` | reserves none at the start |
 | `--lua51` | runs [programs written for Lua 5.1](/docs/guides/lua-51/) |
 
 ## Limit memory
@@ -37,3 +39,17 @@ opp -m 64 script.lua
 A script that needs more gets the error `not enough memory`. It can catch that with `pcall` and carry on. There is no limit unless you set one.
 
 The limit counts what scripts hold, so the process as a whole takes somewhat more.
+
+## Reserve addresses
+
+O++ reserves 240 MB of addresses when it starts, so that its lists of objects can grow without being copied. This isn't memory in use: the system only hands out memory that is written to.
+
+```sh
+opp --no-res script.lua
+opp --res 480 script.lua
+```
+
+- **`--no-res`** is for systems that limit addresses, such as with `ulimit -v`. Some programs run a few percent slower. Machine code still gets an area of 32 MB, once there is any.
+- **`--res 480`** also covers loaded code. That lowers the highest point while loading more than about 1 MB of Lua code by a few megabytes. More than 480 rarely helps, and a size that the system can't give stops O++ at the start.
+
+These options are newer than release 0.3.

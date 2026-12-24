@@ -109,32 +109,20 @@ pub const UNDECIDED: u8 = 2
 @derive(Copy)
 pub struct LocVar { pub name: u32, pub from: u32, pub to: u32 }
 
-/// A compiled function. Code, lines and constants move into the state's flat arrays on load.
-pub struct Proto {
+/// A function that is being compiled, or comes from a binary chunk. `Store.place` makes a `Proto` of it.
+pub struct Body {
     pub code: Vec<u64>
     pub lines: Vec<u32>
     pub k: Vec<Value>
     pub kids: Vec<u32>
-    /// The functions whose code this one's machine code contains.
-    pub pasted: Vec<u32>
-    /// The strings that its loops have as constants.
-    pub held: Vec<u32>
-    /// The upvalues whose values are constants in its machine code.
-    pub fixed: Vec<u32>
     pub ups: Vec<UpDesc>
     pub locs: Vec<LocVar>
-    /// The chunk name's string id, or 0 when stripped.
     pub source: u32
     pub line: u32
     pub last_line: u32
     pub params: u8
     pub stack: u8
     pub flags: u8
-    pub mark: u8
-    pub live: bool
-    /// The interpreter has made more than one closure of it.
-    pub many: bool
-    pub made: bool
 }
 
 pub const F_VARARG: u8 = 1
@@ -144,7 +132,9 @@ pub const F_VATAB: u8 = 2
 pub const F_SPLIT: u8 = 4
 
 pub struct Func {
-    pub p: Proto
+    pub p: Body
+    /// Where each constant is in `p.k`.
+    pub ks: Map<KKey, u32>
     pub blocks: Vec<Block>
     pub nact: i64
     pub first_var: i64
@@ -152,11 +142,10 @@ pub struct Func {
     pub last_target: i64
     pub free: i64
     pub needs_close: bool
-    pub serial: u32
 }
 
 @derive(Copy, Eq, Hash)
-pub struct KKey { pub func: u32, pub tag: u32, pub bits: u64 }
+pub struct KKey { pub tag: u32, pub bits: u64 }
 
 pub struct Comp {
     pub s: Strs
@@ -177,10 +166,10 @@ pub struct Comp {
     pub vars: Vec<Var>
     pub gotos: Vec<Label>
     pub labels: Vec<Label>
-    pub ks: Map<KKey, u32>
-    pub out: Vec<Proto>
+    /// Functions that are done, for their lists to be used again.
+    pub spare: Vec<Func>
+    pub st: Store
     pub depth: u32
-    pub serial: u32
     pub env: u32
     pub brk: u32
     pub glb: u32
@@ -190,8 +179,8 @@ pub struct Comp {
     pub again: bool
 }
 
-pub fn Proto.new(source: u32, line: u32) -> Proto {
-    Proto { code: [], lines: [], k: [], kids: [], pasted: [], held: [], fixed: [], ups: [], locs: [], source, line, last_line: 0, params: 0, stack: 2, flags: 0, mark: 0, live: true, many: false, made: false }
+pub fn Body.new(source: u32, line: u32) -> Body {
+    Body { code: [], lines: [], k: [], kids: [], ups: [], locs: [], source, line, last_line: 0, params: 0, stack: 2, flags: 0 }
 }
 
 pub fn Comp.pc(c: Comp) -> i64 { c.f.p.code.len().to_i64() }
@@ -327,11 +316,11 @@ priv fn Comp.free_exps(mut c: Comp, a: Exp, b: Exp) {
 }
 
 priv fn Comp.add_k(mut c: Comp, v: Value) -> i64 {
-    let key = KKey { func: c.f.serial, tag: v.tag, bits: v.bits }
-    if c.ks.lookup(key) is .Some(i) { return i.to_i64() }
+    let key = KKey { tag: v.tag, bits: v.bits }
+    if c.f.ks.lookup(key) is .Some(i) { return i.to_i64() }
     let i = c.f.p.k.len()
     c.f.p.k.push(v)
-    c.ks.insert(key, i.to_u32())
+    c.f.ks.insert(key, i.to_u32())
     i.to_i64()
 }
 

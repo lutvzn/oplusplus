@@ -1214,7 +1214,7 @@ fn Vm.rec_enter(mut vm: Vm, fun: Value, r: u32, args: Vec<u32>, level: Level) {
     let p = vm.clos[fun.bits].proto
     vm.tr.protos.push(p)
     if vm.tr.levels.len() >= 8 { vm.tr.stop("deep calls"); return }
-    if vm.protos[p].ups.len() > 0 {
+    if vm.protos[p].nups > 0 {
         let c = vm.tr.k(fun)
         let _ = vm.tr.emit(IR_EQ, 0, r, c, 0)
         let _ = vm.tr.emit(IR_PROTO, 0, c, 0, p.to_u64())

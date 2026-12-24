@@ -971,7 +971,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     break
                 }
                 OP_CLOSURE => {
-                    let p = vm.protos[vm.clos[cl].proto].kids[i_bx(i)]
+                    let p = vm.kid(vm.protos[vm.clos[cl].proto], i_bx(i))
                     let c = vm.make_closure(p, cl, base)
                     vm.x.stk[base + a].tag = FN
                     vm.x.stk[base + a].bits = c.to_u64()

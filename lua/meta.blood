@@ -424,8 +424,8 @@ pub fn Vm.make_closure(mut vm: Vm, p: u32, outer: u64, base: u64) -> u32 {
     let c = vm.new_closure(p)
     vm.protos[p].many = vm.protos[p].made
     vm.protos[p].made = true
-    for i in 0..vm.protos[p].ups.len() {
-        let d = vm.protos[p].ups[i]
+    for i in 0..vm.protos[p].nups.to_u64() {
+        let d = vm.desc(vm.protos[p], i)
         let u = if d.in_stack { vm.find_upval(base.to_u32() + d.idx.to_u32()) } else { vm.clos[outer].up[d.idx] }
         if d.fixed == 1 { vm.ups[u].fixed = true }
         vm.clos[c].up.push(u)

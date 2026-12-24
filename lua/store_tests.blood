@@ -1,0 +1,20 @@
+namespace opp
+
+test "free ranges that touch become one" {
+    let list: Vec<(u32, u32)> = [(10, 5), (0, 4), (15, 1), (4, 2), (30, 3)]
+    merge_ranges(mut list)
+    assert list == [(0, 6), (10, 6), (30, 3)]
+}
+
+test "lines come back, near and far apart" {
+    for far in [1u32, 90, 5000] {
+        let d = Body.new(0, 0)
+        for i in 0..100u32 { d.lines.push(1000 + i * i % 7 * far) }
+        let vm = Vm.blank(0)
+        let st = Store.new()
+        let id = st.place(d)
+        vm.swap_store(mut st)
+        for i in 0..100 { assert vm.line_at(vm.protos[id], i) == d.lines[i].to_i64() }
+        assert vm.line_at(vm.protos[id], 100) == -1
+    }
+}

@@ -4,22 +4,22 @@ namespace opp
 
 priv const MAX_DEPTH: u32 = 200
 
-priv fn Func.new(source: u32, line: u32, first_var: i64, first_label: u64, serial: u32) -> Func {
-    Func { p: Proto.new(source, line), blocks: [], nact: 0, first_var, first_label, last_target: 0, free: 0, needs_close: false, serial }
+priv fn Func.new(source: u32) -> Func {
+    Func { p: Body.new(source, 0), ks: Map.new(), blocks: [], nact: 0, first_var: 0, first_label: 0, last_target: 0, free: 0, needs_close: false }
 }
 
-/// Compiles `src`, and leaves it empty. The result's last function is the main one; `kids` index into the list.
+/// Compiles `src`, and leaves it empty. The functions go into `st`, the main one last, or none if it is refused.
 /// With `old` as Lua 5.1: functions with `...` have `arg`, and loop variables can be assigned to. Few programs do that,
 /// so only those are compiled `again`, with `copies` of such variables.
-pub fn compile(mut s: Strs, mut src: std.bytes.Bytes, source: u32, depth: u32, old: bool, mut msg: std.bytes.Bytes) -> Vec<Proto> fails { Refused } {
+pub fn compile(mut s: Strs, mut st: Store, mut src: std.bytes.Bytes, source: u32, depth: u32, old: bool, mut msg: std.bytes.Bytes) fails { Refused } {
     let again = false
-    try { compile_as(mut s, mut src, source, depth, old, false, mut again, mut msg)? } catch { Refused { line } => {
+    try { compile_as(mut s, mut st, mut src, source, depth, old, false, mut again, mut msg)? } catch { Refused { line } => {
         if !again { fail Refused { line } }
-        compile_as(mut s, mut src, source, depth, old, true, mut again, mut msg)?
+        compile_as(mut s, mut st, mut src, source, depth, old, true, mut again, mut msg)?
     } }
 }
 
-priv fn compile_as(mut s: Strs, mut src: std.bytes.Bytes, source: u32, depth: u32, old: bool, copies: bool, mut again: bool, mut msg: std.bytes.Bytes) -> Vec<Proto> fails { Refused } {
+priv fn compile_as(mut s: Strs, mut st: Store, mut src: std.bytes.Bytes, source: u32, depth: u32, old: bool, copies: bool, mut again: bool, mut msg: std.bytes.Bytes) fails { Refused } {
     let env = s.intern(b"_ENV")
     let brk = s.intern(b"break")
     let glb = s.intern(b"global")
@@ -35,24 +35,24 @@ priv fn compile_as(mut s: Strs, mut src: std.bytes.Bytes, source: u32, depth: u3
         t: Token { t: 0, v: VNIL }
         ahead: Token { t: TK_EOS, v: VNIL }
         source
-        f: Func.new(source, 0, 0, 0, 0)
+        f: Func.new(source)
         outer: []
         vars: []
         gotos: []
         labels: []
-        ks: Map.new()
-        out: []
+        spare: []
+        st: std.mem.replace(mut st, Store.new())
         depth
-        serial: 0
         env, brk, glb, old, copies, again: false
     }
     let r = try c.main_func()
-    let Comp { s: pool, msg: text2, out, again: retry, src: text, .. } = move c
+    let Comp { s: pool, msg: text2, st: into, again: retry, src: text, .. } = move c
     if retry { src = move text }
     s = move pool
+    st = move into
     match r {
-        .Ok(_) => move out,
-        .Err(e) => { again = retry; msg = move text2; fail e }
+        .Ok(_) => (),
+        .Err(e) => { st.undo(); again = retry; msg = move text2; fail e }
     }
 }
 
@@ -64,7 +64,7 @@ priv fn Comp.main_func(mut c: Comp) fails { Refused } {
     c.stat_list()?
     c.check(TK_EOS)?
     let main = c.close_func()?
-    if !c.env_set { c.out[main].ups[0].fixed = 1 }
+    if !c.env_set { c.st.fix(main, 0, true) }
 }
 
 priv fn Comp.enter(mut c: Comp) fails { Refused } {
@@ -150,10 +150,7 @@ priv fn Comp.remove_vars(mut c: Comp, level: i64) {
 priv fn Comp.decide(mut c: Comp, v: Var) {
     for k in 0..c.f.p.kids.len() {
         let kid = c.f.p.kids[k]
-        for u in 0..c.out[kid].ups.len() {
-            let d = c.out[kid].ups[u]
-            if d.in_stack && d.fixed == UNDECIDED && d.idx.to_i64() == v.reg { c.out[kid].ups[u].fixed = if v.set { 0 } else { 1 } }
-        }
+        c.st.decide(kid, v.reg, v.set)
     }
 }
 /// The variable of an enclosing function that is upvalue `n` here gets assigned to.
@@ -385,22 +382,28 @@ priv fn Comp.leave_block(mut c: Comp) fails { Refused } {
 }
 
 priv fn Comp.open_func(mut c: Comp, line: i64) {
-    c.serial += 1
-    let f = Func.new(c.source, line.to_u32(), c.vars.len().to_i64(), c.labels.len(), c.serial)
+    let f = c.spare.pop() ?? Func.new(c.source)
+    f.p.line = line.to_u32()
+    f.first_var = c.vars.len().to_i64()
+    f.first_label = c.labels.len()
     c.outer.push(std.mem.replace(mut c.f, move f))
     c.enter_block(0)
 }
 
-/// Ends the current function and returns its index in `out`.
+/// Ends the current function and returns its number.
 priv fn Comp.close_func(mut c: Comp) -> u32 fails { Refused } {
     c.ret(c.vars_top(), 0)
     c.leave_block()?
     c.finish_code()
-    let up = c.outer.pop() ?? Func.new(0, 0, 0, 0, 0)
+    let up = c.outer.pop() ?? Func.new(c.source)
     let done = std.mem.replace(mut c.f, move up)
-    let Func { p, .. } = move done
-    c.out.push(move p)
-    (c.out.len() - 1).to_u32()
+    let id = c.st.place(done.p)
+    done.p.code.clear(); done.p.lines.clear(); done.p.k.clear(); done.p.kids.clear(); done.p.ups.clear(); done.p.locs.clear()
+    done.p.params = 0; done.p.stack = 2; done.p.flags = 0
+    done.ks.clear(); done.blocks.clear()
+    done.nact = 0; done.last_target = 0; done.free = 0; done.needs_close = false
+    c.spare.push(move done)
+    id
 }
 
 // Expressions.

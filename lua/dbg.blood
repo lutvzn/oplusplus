@@ -31,8 +31,8 @@ fn Vm.rel_pc(vm: Vm, f: Frame) -> u64 { let c = vm.hot[vm.proto_of(f)].code; if 
 /// The name of local `reg` (0-based, counting live ones) at `pc`; 0 if it has none.
 pub fn Vm.local_at(vm: Vm, p: u32, reg0: u64, pc: u64) -> u32 {
     let reg = reg0
-    for i in 0..vm.protos[p].locs.len() {
-        let l = vm.protos[p].locs[i]
+    for i in 0..vm.protos[p].nlocs.to_u64() {
+        let l = vm.loc(vm.protos[p], i)
         if l.from.to_u64() > pc { return 0 }
         if pc < l.to.to_u64() {
             if reg == 0 { return l.name }
@@ -74,7 +74,7 @@ fn Vm.find_set(vm: Vm, p: u32, last: u64, reg: u64) -> i64 {
     found
 }
 
-fn Vm.up_name(vm: Vm, p: u32, i: u64) -> u32 { if i < vm.protos[p].ups.len() { vm.protos[p].ups[i].name } else { 0 } }
+fn Vm.up_name(vm: Vm, p: u32, i: u64) -> u32 { if i < vm.protos[p].nups.to_u64() { vm.desc(vm.protos[p], i).name } else { 0 } }
 fn Vm.const_name(vm: Vm, p: u32, i: u64) -> u32 { let v = vm.k[vm.hot[p].k.to_u64() + i]; if v.tag == STR { v.bits.to_u32() } else { 0 } }
 
 /// The variable or constant in register `reg` at `pc`, and the instruction that set it.
@@ -244,7 +244,7 @@ pub fn Vm.trace(mut vm: Vm, fi: u64) needs { Sys } fails { Throw } {
         let old = if vm.x.hpc >= h.code && vm.x.hpc < h.code + h.ncode { vm.x.hpc } else { h.code }
         let line = vm.line_of(vm.x.frames[fi])
         let changed = pc <= old || pc == h.code
-        if !changed && vm.protos[p].lines.len() > 0 { changed = vm.protos[p].lines[old - h.code].to_i64() != line }
+        if !changed && vm.protos[p].nlines > 0 { changed = vm.line_at(vm.protos[p], (old - h.code).to_u64()) != line }
         vm.x.hpc = pc
         if changed { vm.call_hook(b"line", line, vm.x.top)? }
     }

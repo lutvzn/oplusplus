@@ -13,7 +13,7 @@ priv const HEAD: [u8; 40] = [
 priv struct Dumper { ids: std.Map<u32, u32>, strs: Vec<u32>, protos: Vec<u32> }
 
 fn Vm.gather(vm: Vm, mut d: Dumper, p: u32) {
-    for i in 0..vm.protos[p].kids.len() { vm.gather(mut d, vm.protos[p].kids[i]) }
+    for i in 0..vm.protos[p].nkids.to_u64() { vm.gather(mut d, vm.kid(vm.protos[p], i)) }
     d.protos.push(p)
 }
 
@@ -37,13 +37,14 @@ pub fn Vm.dump(vm: Vm, main: u32, strip: bool, mut out: std.bytes.Bytes) {
     for n in 0..d.protos.len() {
         let id = d.protos[n]
         let h = vm.hot[id]
+        let p = vm.protos[id]
         place.insert(id, n.to_u32())
         b.push_byte(h.params)
         b.push_byte(h.stack)
         b.push_byte(h.flags)
-        b.push_u32_le(vm.protos[id].line)
-        b.push_u32_le(vm.protos[id].last_line)
-        b.push_u32_le(if strip { 0 } else { d.str(vm.protos[id].source) })
+        b.push_u32_le(p.line)
+        b.push_u32_le(p.last_line)
+        b.push_u32_le(if strip { 0 } else { d.str(p.source) })
         b.push_u32_le(h.ncode)
         for i in 0..h.ncode { b.push_u64_le(vm.code[h.code + i]) }
         b.push_u32_le(h.nk)
@@ -52,22 +53,22 @@ pub fn Vm.dump(vm: Vm, main: u32, strip: bool, mut out: std.bytes.Bytes) {
             b.push_byte(v.tag.to_u8())
             if v.tag == STR { b.push_u32_le(d.str(v.bits.to_u32())) } else if v.is_num() { b.push_u64_le(v.bits) }
         }
-        b.push_u32_le(vm.protos[id].kids.len().to_u32())
-        for i in 0..vm.protos[id].kids.len() { b.push_u32_le(place.get(vm.protos[id].kids[i]) ?? 0) }
-        b.push_u32_le(vm.protos[id].ups.len().to_u32())
-        for i in 0..vm.protos[id].ups.len() {
-            let u = vm.protos[id].ups[i]
+        b.push_u32_le(p.nkids)
+        for i in 0..p.nkids.to_u64() { b.push_u32_le(place.get(vm.kid(p, i)) ?? 0) }
+        b.push_u32_le(p.nups)
+        for i in 0..p.nups.to_u64() {
+            let u = vm.desc(p, i)
             b.push_u32_le(if strip { 0 } else { d.str(u.name) })
             b.push_byte(if u.in_stack { 1 } else { 0 })
             b.push_byte(u.idx)
             b.push_byte(u.kind)
         }
         if strip { b.push_u32_le(0); b.push_u32_le(0); continue }
-        b.push_u32_le(vm.protos[id].lines.len().to_u32())
-        for i in 0..vm.protos[id].lines.len() { b.push_u32_le(vm.protos[id].lines[i]) }
-        b.push_u32_le(vm.protos[id].locs.len().to_u32())
-        for i in 0..vm.protos[id].locs.len() {
-            let l = vm.protos[id].locs[i]
+        b.push_u32_le(p.nlines)
+        for i in 0..p.nlines.to_u64() { b.push_u32_le(vm.line_at(p, i).to_u32()) }
+        b.push_u32_le(p.nlocs)
+        for i in 0..p.nlocs.to_u64() {
+            let l = vm.loc(p, i)
             b.push_u32_le(d.str(l.name))
             b.push_u32_le(l.from)
             b.push_u32_le(l.to)
@@ -110,7 +111,8 @@ priv fn Cut.str(mut c: Cut, s: [u8], names: Vec<u32>) -> u32 fails { std.Malform
     if i == 0 { 0 } else { names[i - 1] }
 }
 
-pub fn undump(mut strs: Strs, s: [u8], _source: u32) -> Vec<Proto> fails { std.Malformed } {
+/// The functions of a chunk, the main one last; `kids` index into the list.
+pub fn undump(mut strs: Strs, s: [u8]) -> Vec<Body> fails { std.Malformed } {
     if s.len() < HEAD.len() || !std.bytes.eq(s[0..HEAD.len()], HEAD) { fail std.Malformed { at: 0 } }
     let c = Cut { at: HEAD.len() }
     let names: Vec<u32> = []
@@ -119,11 +121,11 @@ pub fn undump(mut strs: Strs, s: [u8], _source: u32) -> Vec<Proto> fails { std.M
         names.push(strs.intern(s[c.at..c.at + n]))
         c.at += n
     }
-    let list: Vec<Proto> = []
+    let list: Vec<Body> = []
     let total = c.count(s, 30)?
     if total == 0 { fail std.Malformed { at: c.at } }
     for n in 0..total {
-        let p = Proto.new(0, 0)
+        let p = Body.new(0, 0)
         p.params = c.byte(s)?
         p.stack = c.byte(s)?
         p.flags = c.byte(s)?

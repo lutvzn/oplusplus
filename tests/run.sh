@@ -47,6 +47,11 @@ for b in out/opp out/opp-eager; do timeout 60 $b tests/cmod.lua 2>&1 | cmp - "$W
 unset LUA_CPATH
 tests/interrupt.sh out/opp out/opp-eager || bad=1
 for b in out/opp out/opp-eager; do for t in memory gc; do timeout 60 $b tests/$t.lua || bad=1; done; timeout 60 $b -m 64 tests/limit.lua || bad=1; done
+# Address space: none reserved, more than usual, and much code where little can be had.
+for b in out/opp out/opp-eager; do
+  echo 'assert(...) local f = assert(load(("local t = { a = 1, 2.5 } t.a = t.a + 1\n"):rep(150):gsub("^", "return function() ") .. " end")) for i = 1, 400 do f = assert(load(("function f(a) return { a, a + 1.5 } end\n"):rep(400))) end print("ok")' > "$W/res.lua"
+  (ulimit -v 150000; timeout 60 $b --no-res "$W/res.lua" 1) && (ulimit -v 400000; timeout 60 $b "$W/res.lua" 1) && timeout 60 $b --res 600 "$W/res.lua" 1 || { echo "FAIL address space with $b"; bad=1; }
+done
 for f in bench/*.lua; do
   "$W/ref/lua" $f > "$W/want"
   for b in out/opp out/opp-eager; do timeout 60 $b $f 2>&1 | cmp -s - "$W/want" || { echo "FAIL $f with $b"; bad=1; }; done

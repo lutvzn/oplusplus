@@ -1302,16 +1302,17 @@ pub fn Vm.forget_loops(mut vm: Vm, p: u32) {
 /// The functions whose code is in the loops of `p` live as long as that does.
 pub fn Vm.keep_traced(mut vm: Vm, p: u64) {
     let h = vm.hot[p]
-    vm.protos[p].held = []
-    vm.protos[p].fixed = []
+    let ties = vm.ties_of(p)
+    vm.ties[ties].held = []
+    vm.ties[ties].fixed = []
     for i in 0..vm.traces.len() {
         if vm.traces[i].head < h.code || vm.traces[i].head >= h.code + h.ncode { continue }
         for j in 1..vm.traces[i].ir.len() {
             let x = vm.traces[i].ir[j]
-            if x.op == IR_K && x.t.to_u32() == STR { vm.protos[p].held.push(x.k.to_u32()); if vm.t.phase == GC_MARK { vm.mark(Value.string(x.k.to_u32())) } }
+            if x.op == IR_K && x.t.to_u32() == STR { vm.ties[ties].held.push(x.k.to_u32()); if vm.t.phase == GC_MARK { vm.mark(Value.string(x.k.to_u32())) } }
         }
-        for j in 0..vm.traces[i].fixed.len() { let u = vm.traces[i].fixed[j]; vm.protos[p].fixed.push(u); if vm.t.phase == GC_MARK { vm.mark_up(u) } }
-        for j in 0..vm.traces[i].protos.len() { let one = vm.traces[i].protos[j]; vm.protos[p].pasted.push(one); if vm.t.phase == GC_MARK { vm.mark_proto(one) } }
+        for j in 0..vm.traces[i].fixed.len() { let u = vm.traces[i].fixed[j]; vm.ties[ties].fixed.push(u); if vm.t.phase == GC_MARK { vm.mark_up(u) } }
+        for j in 0..vm.traces[i].protos.len() { let one = vm.traces[i].protos[j]; vm.ties[ties].pasted.push(one); if vm.t.phase == GC_MARK { vm.mark_proto(one) } }
     }
 }
 

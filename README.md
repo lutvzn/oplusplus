@@ -161,7 +161,7 @@ The values are the CPU cycles used by PUC Lua 5.5.1 (`-O2`) or LuaJIT 2.1 divide
 - When the system itself runs out of memory, the process ends. Lua can only catch a limit that you set (`-m`, `Vm.limit_memory`, `opp_limit_memory`). It counts what scripts hold, so the process takes somewhat more.
 - The collector works in small steps, but some parts still happen in one go: weak tables, finalizers and long texts. With
   hundreds of thousands of those, a program can pause for tens of milliseconds.
-- Each interpreter reserves about 240 MB of address space, not memory. It does not start under a lower `ulimit -v`.
+- Each interpreter reserves about 240 MB of address space, not memory, so it does not start under a lower `ulimit -v`. `--no-res` reserves none, except 32 MB once there is machine code, and `--res size` another amount in megabytes; in Blood that is `Vm.with_reserve(bytes)`.
 - `%Z` in `os.date` prints an offset.
 
 ## License

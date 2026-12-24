@@ -25,15 +25,17 @@ do
   check(300, function(i) local t = {} for k = 1, 10 do t[k] = i end return t end)
 end
 
--- Loaded functions count in full, and the space that loading a large source took goes back to the system.
+-- Loaded functions are small and count in full, and loading a large source takes no memory for long.
 do
-  local before = used()
-  local fs = assert(load("return {" .. ("function() end,"):rep(4000) .. "}"))()
-  assert(used() - before > 4000 * 350 / 2^20)
+  local before, at = used(), rss()
+  local f = assert(load("return {" .. ("function() end,"):rep(20000) .. "}"))
+  local counted = (used() - before) * 2^20
+  assert(counted < 20000 * 160, counted)
+  assert(rss() - at < counted * 1.6, rss() - at)
   local n, piece = 0, "function f() local a = 1 return a end --" .. ("x"):rep(200) .. "\n"
-  local at = rss()
-  local f = assert(load(function() n = n + 1 return n <= 20000 and piece or nil end))
-  assert(rss() - at < 16e6, rss() - at)
+  at = rss()
+  f = assert(load(function() n = n + 1 return n <= 20000 and piece or nil end))
+  assert(rss() - at < 6e6, rss() - at)
 end
 
 -- Waiting coroutines are small from the start, not only after a collection.

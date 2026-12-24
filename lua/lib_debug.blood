@@ -41,7 +41,7 @@ fn Vm.find_local(mut vm: Vm, thr: u32, i: u64, n: i64) -> Option<(u32, u64)> {
 fn Vm.find_up(vm: Vm, f: Value, n: i64) -> Option<(u32, u32)> {
     if f.tag != FN || n < 1 || n.to_u64() > vm.clos[f.bits].up.len() { return .None }
     let p = vm.clos[f.bits].proto
-    let name: u32 = if p >= NATIVE { 0 } else { vm.protos[p].ups[(n - 1).to_u64()].name }
+    let name: u32 = if p >= NATIVE { 0 } else { vm.desc(vm.protos[p], (n - 1).to_u64()).name }
     .Some((name, vm.clos[f.bits].up[(n - 1).to_u64()]))
 }
 
@@ -119,7 +119,7 @@ fn Vm.getinfo(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
                 if lua {
                     let t = vm.t.alloc()
                     let from: u64 = if vm.hot[p].flags & F_VARARG != 0 { 1 } else { 0 }
-                    for i in from..vm.protos[p].lines.len() { vm.t.fresh += vm.t.v[t].set_int(vm.protos[p].lines[i].to_i64(), Value.bool(true)) }
+                    for i in from..vm.protos[p].nlines.to_u64() { vm.t.fresh += vm.t.v[t].set_int(vm.line_at(vm.protos[p], i), Value.bool(true)) }
                     vm.set_field(r, "activelines", Value.obj(TAB, t))
                 }
             }

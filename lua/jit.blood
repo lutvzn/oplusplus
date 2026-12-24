@@ -1484,7 +1484,8 @@ priv fn Vm.paste_call(mut vm: Vm, mut s: Gen, mut d: Draft, f: Value, c: u64, a:
         x = s.inl[x].up
     }
     if depth > PASTE_DEPTH { return false }
-    let (size, count, marks) = (d.code.len(), s.inl.len(), vm.protos[s.proto].pasted.len())
+    let ties = vm.ties_of(s.proto)
+    let (size, count, marks) = (d.code.len(), s.inl.len(), vm.ties[ties].pasted.len())
     let ks: Vec<Value> = []
     for k in 0..h.nk.to_u64() { let v = vm.k[h.k.to_u64() + k]; ks.push(v); s.ks.push(v) }
     let ups: Vec<Value> = []
@@ -1501,7 +1502,7 @@ priv fn Vm.paste_call(mut vm: Vm, mut s: Gen, mut d: Draft, f: Value, c: u64, a:
     if tail { one.up = s.inl[up].up; one.at = s.inl[up].at; one.want = s.inl[up].want }
     let want = one.want
     s.inl.push(move one)
-    vm.protos[s.proto].pasted.push(which.to_u32())
+    vm.ties[ties].pasted.push(which.to_u32())
     if vm.t.phase == GC_MARK { vm.mark_proto(which.to_u32()) }
     d.push(mkx(OP_SAME, a.to_i64(), id.to_i64()), orig, up == 0, up, no, NO_VALUES)
     if tail {
@@ -1562,7 +1563,7 @@ priv fn Vm.paste_call(mut vm: Vm, mut s: Gen, mut d: Draft, f: Value, c: u64, a:
         d.cut(size)
         s.inl.truncate(count)
         s.ks.truncate(nk)
-        vm.protos[s.proto].pasted.truncate(marks)
+        vm.ties[ties].pasted.truncate(marks)
         return false
     }
     for j in 0..jumps.len() { let (x, y) = jumps[j]; d.aim[x] = at[y] }
@@ -1818,7 +1819,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         code: [], ks: [], first: h.code.to_u64(), pc: 0, regs, orig: [], way_in: [], call: [], inl: [], was: [], temps: regs, odd: [], stubs: [], deep: [], via: [], proto: p, redone: [], place: [], mm: vm.mm, traced: [], counts: []
         facts: [], shared: Vec.filled<bool>(256, false), seen: [], upvals: [], names: [], count: NONE.to_u64()
         params: h.params.to_u64(), flags: h.flags
-        body: [], out: [], nups: vm.protos[p].ups.len(), kids: [], bad: false
+        body: [], out: [], nups: vm.protos[p].nups.to_u64(), kids: [], bad: false
         guessing: guess, guessed: false, loops: [], homes: [], lead: [], libm: [1; 12]
         found: [], known: [], checks: [], sure: [], steady: [], env: [], globals: vm.globals.to_i64(), spans: [], ix: vm.t.ix.to_u64()
         lazy: [], made: [], lost: [], final: false, edges: [], raw: [], stops: [], early: false, cold: [], misses: []
@@ -1830,7 +1831,8 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
     for i in 0..h.nk.to_u64() { gen.ks.push(vm.k[h.k.to_u64() + i]) }
     for i in 0..256 { gen.seen.push(vm.x.stk[base + i]) }
     for i in 0..vm.clos[cl].up.len() { let u = vm.clos[cl].up[i]; gen.upvals.push(vm.get_up(u)) }
-    vm.protos[p].pasted = []
+    let ties = vm.ties_of(p)
+    vm.ties[ties].pasted = []
     vm.keep_traced(p)
     if guess && h.flags & F_SPLIT == 0 { vm.paste(mut gen) }
     for i in 0..gen.ks.len() {
@@ -1838,10 +1840,11 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         gen.names.push(if k.tag == STR { inline_id(vm.s.view(k.bits)) } else { NONE })
         if k.tag == STR && vm.s.view(k.bits) == b"#" { gen.count = k.bits }
     }
-    for i in 0..vm.protos[p].kids.len() {
-        let kid = vm.protos[p].kids[i]
-        for u in 0..vm.protos[kid].ups.len() { let d = vm.protos[kid].ups[u]; if d.in_stack { gen.shared[d.idx] = true } }
-        gen.kids.push(Kid { id: kid, ups: vm.protos[kid].ups.clone() })
+    for i in 0..vm.protos[p].nkids.to_u64() {
+        let kid = vm.kid(vm.protos[p], i)
+        let ups: Vec<UpDesc> = []
+        for u in 0..vm.protos[kid].nups.to_u64() { let d = vm.desc(vm.protos[kid], u); ups.push(d); if d.in_stack { gen.shared[d.idx] = true } }
+        gen.kids.push(Kid { id: kid, ups: move ups })
     }
     gen.clear()
     vm.find(mut gen)
@@ -2019,8 +2022,8 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
     }
     if Native.install(vm.jc[0], at, gen.j.buf) == 0 { vm.jit.off = true; return }
     vm.jit.used = at + gen.j.buf.len()
-    for i in 0..n { if gen.env[i] != 0 { let u = gen.env[i] - 1; vm.protos[p].fixed.push(u); if vm.t.phase == GC_MARK { vm.mark_up(u) } } }
-    for i in 0..n { if gen.steady[i] != 0 { let u = gen.steady[i] - 1; vm.protos[p].fixed.push(u); if vm.t.phase == GC_MARK { vm.mark_up(u) } } }
+    for i in 0..n { if gen.env[i] != 0 { let u = gen.env[i] - 1; vm.ties[ties].fixed.push(u); if vm.t.phase == GC_MARK { vm.mark_up(u) } } }
+    for i in 0..n { if gen.steady[i] != 0 { let u = gen.steady[i] - 1; vm.ties[ties].fixed.push(u); if vm.t.phase == GC_MARK { vm.mark_up(u) } } }
     vm.hot[p].misses = if gen.guessed { 0 } else { NONE }
     vm.hot[p].entry = at.to_u32() + gen.j.labels[entry]
     for k in 0..conts.len() {
