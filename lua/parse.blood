@@ -26,6 +26,7 @@ priv fn compile_as(mut s: Strs, src: [u8], source: u32, depth: u32, old: bool, c
     let text = std.bytes.Bytes.with_capacity(src.len())
     text.push_bytes(src)
     let c = Comp {
+        env_set: false,
         s: std.mem.replace(mut s, Strs.empty())
         src: move text
         pos: 0
@@ -59,11 +60,12 @@ priv fn compile_as(mut s: Strs, src: [u8], source: u32, depth: u32, old: bool, c
 priv fn Comp.main_func(mut c: Comp) fails { Refused } {
     c.enter_block(0)
     c.set_vararg()
-    c.f.p.ups.push(UpDesc { name: c.env, in_stack: true, idx: 0, kind: VAR_REG })
+    c.f.p.ups.push(UpDesc { name: c.env, in_stack: true, idx: 0, kind: VAR_REG, fixed: 0 })
     c.next()?
     c.stat_list()?
     c.check(TK_EOS)?
-    let _ = c.close_func()?
+    let main = c.close_func()?
+    if !c.env_set { c.out[main].ups[0].fixed = 1 }
 }
 
 priv fn Comp.enter(mut c: Comp) fails { Refused } {
@@ -101,7 +103,7 @@ priv fn Comp.show(c: Comp, id: u32) -> str { std.text.from_utf8_lossy(c.s.view(i
 // Variables and scopes.
 
 priv fn Comp.new_var(mut c: Comp, name: u32, kind: u8) -> i64 {
-    c.vars.push(Var { name, kind, reg: 0, info: 0, v: VNIL })
+    c.vars.push(Var { name, kind, reg: 0, info: 0, v: VNIL, set: false, taken: false })
     c.vars.len().to_i64() - 1 - c.f.first_var
 }
 
@@ -140,8 +142,33 @@ priv fn Comp.remove_vars(mut c: Comp, level: i64) {
         let at = (c.f.first_var + c.f.nact).to_u64()
         let v = c.vars[at]
         if v.kind <= VAR_CLOSE { c.f.p.locs[v.info.to_u64()].to = c.pc().to_u32() }
+        if v.taken { c.decide(v) }
         c.vars.truncate(at)
     }
+}
+
+/// The scope of `v`, which inner functions use, ends here: whether it was ever assigned to is known now.
+priv fn Comp.decide(mut c: Comp, v: Var) {
+    for k in 0..c.f.p.kids.len() {
+        let kid = c.f.p.kids[k]
+        for u in 0..c.out[kid].ups.len() {
+            let d = c.out[kid].ups[u]
+            if d.in_stack && d.fixed == UNDECIDED && d.idx.to_i64() == v.reg { c.out[kid].ups[u].fixed = if v.set { 0 } else { 1 } }
+        }
+    }
+}
+/// The variable of an enclosing function that is upvalue `n` here gets assigned to.
+priv fn Comp.set_outer(mut c: Comp, n: u64) {
+    let level = c.outer.len()
+    let d = c.f.p.ups[n]
+    while level > 0 {
+        level -= 1
+        if !d.in_stack { d = c.outer[level].p.ups[d.idx]; continue }
+        let first = c.outer[level].first_var
+        for i in first..first + c.outer[level].nact { let at = i.to_u64(); if c.vars[at].kind <= VAR_CLOSE && c.vars[at].reg == d.idx.to_i64() { c.vars[at].set = true } }
+        return
+    }
+    c.env_set = true
 }
 
 /// Looks for `n` among the variables of the function `level` levels in. Until something is
@@ -212,9 +239,10 @@ priv fn Comp.find_name(mut c: Comp, level: u64, n: u32, mut var: Exp, base: bool
         if var.k != V_LOCAL && var.k != V_UPVAL { return }
         let d = if var.k == V_LOCAL {
             let at = (c.outer[level - 1].first_var + var.info).to_u64()
-            UpDesc { name: n, in_stack: true, idx: var.tab.to_u8(), kind: c.vars[at].kind }
+            c.vars[at].taken = true
+            UpDesc { name: n, in_stack: true, idx: var.tab.to_u8(), kind: c.vars[at].kind, fixed: UNDECIDED }
         } else {
-            UpDesc { name: n, in_stack: false, idx: var.info.to_u8(), kind: c.outer[level - 1].p.ups[var.info.to_u64()].kind }
+            UpDesc { name: n, in_stack: false, idx: var.info.to_u8(), kind: c.outer[level - 1].p.ups[var.info.to_u64()].kind, fixed: 0 }
         }
         if is_top {
             c.limit(c.f.p.ups.len().to_i64() + 1, 255, "upvalues")?
@@ -255,10 +283,12 @@ priv fn Comp.check_writable(mut c: Comp, e: Exp) fails { Refused } {
         V_CONST => c.vars[e.info.to_u64()].name,
         V_LOCAL | V_VARARG_VAR => {
             let v = c.vars[(c.f.first_var + e.info).to_u64()]
+            c.vars[(c.f.first_var + e.info).to_u64()].set = true
             if v.kind != VAR_REG { v.name } else { 0 }
         }
         V_UPVAL => {
             let u = c.f.p.ups[e.info.to_u64()]
+            c.set_outer(e.info.to_u64())
             if u.kind != VAR_REG { u.name } else { 0 }
         }
         _ => if e.ro { c.f.p.k[e.key_str.to_u64()].bits.to_u32() } else { 0 },

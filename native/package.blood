@@ -4,5 +4,5 @@
 Package {
     name: "opp.native"
     deps: [Dep { name: "opp", source: .Path { path: "../lua" } }]
-    ffi: Ffi { symbols: ["mmap", "mprotect", "munmap", "memcpy", "dlopen", "dlsym", "clock", "popen", "pclose", "fileno", "sigaction", "memmove", "opp_c_*", "@indirect"], common: Link { c_sources: ["capi.c", "lua/lauxlib.c"], c_flags: ["-std=gnu11", "-Wall"] } }
+    ffi: Ffi { symbols: ["mmap", "mprotect", "munmap", "memcpy", "dlopen", "dlsym", "clock", "exit", "popen", "pclose", "fileno", "sigaction", "memmove", "opp_c_*", "@indirect"], common: Link { c_sources: ["capi.c", "lua/lauxlib.c"], c_flags: ["-std=gnu11", "-Wall"] } }
 }

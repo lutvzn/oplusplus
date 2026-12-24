@@ -44,6 +44,9 @@ pub struct Gc {
     pub kind: u8
     pub at: u64
     pub sum: u64
+    /// Bytes of the tables this collection has found, and what `Tabs.fresh` was when it began.
+    pub tabs: u64
+    pub was: u64
     pub kept: u64
     pub checking: bool
     pub weak: Vec<u32>
@@ -70,7 +73,7 @@ pub struct Gc {
 }
 
 pub fn Gc.new() -> Gc {
-    Gc { mark: 1, gray: [], big: [], again: [], held: [], rounds: 0, work: 0, seen: 0, kind: 0, at: 0, sum: 0, kept: 0, checking: false, weak: [], ephemerons: [], fin: [], ready: [], stopped: false, closing: false, busy: false, generational: false, params: [20, 50, 68, 200, 200, 9600], live: 0, lasting: 0, found: 0, max: NO_LIMIT, pins: [] }
+    Gc { mark: 1, gray: [], big: [], again: [], held: [], rounds: 0, work: 0, seen: 0, kind: 0, at: 0, sum: 0, tabs: 0, was: 0, kept: 0, checking: false, weak: [], ephemerons: [], fin: [], ready: [], stopped: false, closing: false, busy: false, generational: false, params: [20, 50, 68, 200, 200, 9600], live: 0, lasting: 0, found: 0, max: NO_LIMIT, pins: [] }
 }
 
 pub fn Vm.memory(vm: Vm) -> u64 { vm.gc.live + vm.s.fresh + vm.t.fresh }
@@ -174,9 +177,11 @@ fn Vm.mark(mut vm: Vm, v: Value) {
             if vm.t.v[v.bits].mark == m || vm.t.v[v.bits].mark == AGAIN { return }
             vm.check(vm.t.v[v.bits].mark)
             vm.t.v[v.bits].mark = m
-            vm.gc.found += vm.t.v[v.bits].cost()
-            // An empty one has nothing to go through.
-            if vm.t.v[v.bits].n == 0 && vm.t.v[v.bits].meta == 0 && vm.t.v[v.bits].nodes.len() == 0 {} else { vm.gc.gray.push(v) }
+            // Counted here so that the sweep has less to do.
+            let cost = vm.t.v[v.bits].cost()
+            vm.gc.found += cost
+            vm.gc.tabs += cost
+            if !vm.t.v[v.bits].is_plain() { vm.gc.gray.push(v) }
         }
         FN => { if vm.clos[v.bits].mark != m { vm.check(vm.clos[v.bits].mark); vm.clos[v.bits].mark = m; vm.gc.gray.push(v) } }
         UDATA => { if vm.uds[v.bits].mark != m { vm.check(vm.uds[v.bits].mark); vm.uds[v.bits].mark = m; vm.gc.gray.push(v) } }
@@ -207,6 +212,8 @@ pub fn Vm.mark_proto(mut vm: Vm, p: u32) {
     for i in 0..vm.protos[p].ups.len() { vm.mark(Value.string(vm.protos[p].ups[i].name)) }
     for i in 0..vm.protos[p].locs.len() { vm.mark(Value.string(vm.protos[p].locs[i].name)) }
     for i in 0..vm.protos[p].kids.len() { let kid = vm.protos[p].kids[i]; vm.mark_proto(kid) }
+    for i in 0..vm.protos[p].held.len() { vm.mark(Value.string(vm.protos[p].held[i])) }
+    for i in 0..vm.protos[p].fixed.len() { let u = vm.protos[p].fixed[i]; vm.mark_up(u) }
     for i in 0..vm.protos[p].pasted.len() { let one = vm.protos[p].pasted[i]; vm.mark_proto(one) }
 }
 
@@ -317,9 +324,20 @@ fn Vm.mark_slots(mut vm: Vm, id: u64, from: u64, to: u64) -> bool {
         }
     }
     if end > nn {
-        for i in std.num.max(from, nn) - nn..end - nn {
-            let v = vm.t.v[id].arr[i]
-            if v.tag >= STR { vm.mark(v) }
+        let (a, b) = (std.num.max(from, nn) - nn, end - nn)
+        if vm.t.v[id].bits & T_PACKED != 0 {
+            // Whole cells: a neighbour that is marked early does no harm.
+            for i in a / 2..(b + 1) / 2 {
+                let c = vm.t.v[id].arr[i]
+                if is_object(c.a) { vm.mark(unpack(c.a)) }
+                if is_object(c.b) { vm.mark(unpack(c.b)) }
+            }
+        } else {
+            for i in a..b {
+                let c = vm.t.v[id].arr[i]
+                let tag = (c.b & 0xffffffff).to_u32()
+                if tag >= STR { vm.mark(Value { bits: c.a, tag }) }
+            }
         }
     }
     end < all
@@ -365,8 +383,8 @@ fn Vm.converge(mut vm: Vm) {
         while k < vm.gc.ephemerons.len() {
             let id = vm.gc.ephemerons[k].to_u64()
             k += 1
-            for i in 0..vm.t.v[id].arr.len() {
-                let v = vm.t.v[id].arr[i]
+            for i in 0..vm.t.v[id].slots() {
+                let v = vm.t.v[id].at(i)
                 if vm.is_dead(v.tag, v.bits) { changed = true }
                 vm.mark(v)
             }
@@ -396,11 +414,11 @@ fn Vm.clear_weak(mut vm: Vm, keys: bool) {
 
 fn Vm.clear_table(mut vm: Vm, id: u64, keys: bool, values: bool) {
     if values {
-        for i in 0..vm.t.v[id].arr.len() {
-            let v = vm.t.v[id].arr[i]
-            if vm.is_dead(v.tag, v.bits) { vm.t.v[id].arr[i] = VNIL } else if v.tag == STR { vm.mark(v) }
+        for i in 0..vm.t.v[id].slots() {
+            let v = vm.t.v[id].at(i)
+            if vm.is_dead(v.tag, v.bits) { vm.t.v[id].put(i, VNIL) } else if v.tag == STR { vm.mark(v) }
         }
-        while vm.t.v[id].n > 0 && vm.t.v[id].arr[vm.t.v[id].n - 1].tag == NIL { vm.t.v[id].n -= 1 }
+        while vm.t.v[id].n > 0 && vm.t.v[id].at(vm.t.v[id].n.to_u64() - 1).tag == NIL { vm.t.v[id].n -= 1 }
     }
     for i in 0..vm.t.v[id].nodes.len() {
         let nd = vm.t.v[id].nodes[i]
@@ -465,6 +483,8 @@ fn Vm.begin(mut vm: Vm) {
     vm.gc.ephemerons.clear()
     vm.gc.rounds = GC_ROUNDS
     vm.t.phase = GC_MARK
+    vm.gc.tabs = 0
+    vm.gc.was = vm.t.fresh
     vm.t.black = vm.gc.mark
 }
 
@@ -479,6 +499,7 @@ fn Vm.mark_roots(mut vm: Vm, top: u64) {
     vm.mark(vm.lib.input)
     vm.mark(vm.lib.output)
     vm.mark(vm.err)
+    if vm.tr.on { for i in 1..vm.tr.ir.len() { if vm.tr.ir[i].op == IR_K && vm.tr.ir[i].t.to_u32() == STR { vm.mark(Value.string(vm.tr.ir[i].k.to_u32())) } } }
     vm.thrs[vm.cur].mark = m
     vm.mark(Value.obj(THR, 0))
     if vm.cur != 0 { vm.mark(Value.obj(THR, vm.thrs[vm.cur].from)) }
@@ -533,13 +554,13 @@ fn Vm.atomic(mut vm: Vm, top: u64) {
     vm.t.black = NO_MARK
     vm.t.born = vm.gc.mark
     vm.s.born = vm.gc.mark
+    vm.gc.sum = vm.gc.tabs + vm.t.fresh - vm.gc.was
     if GC_CHECK { vm.mark_twice(top) }
     vm.gc.live += vm.s.fresh + vm.t.fresh
     vm.s.fresh = 0
     vm.t.fresh = 0
     vm.gc.kind = 0
     vm.gc.at = 0
-    vm.gc.sum = 0
 }
 
 fn Vm.mark_twice(mut vm: Vm, top: u64) {
@@ -587,7 +608,7 @@ fn Vm.sweep(mut vm: Vm, most: u64) -> bool {
         match vm.gc.kind {
             0 => for i in std.num.max(from, 1)..to {
                 if vm.t.v[i].live {
-                    if vm.t.v[i].mark == m { live += vm.t.v[i].cost() } else {
+                    if vm.t.v[i].mark != m {
                         vm.t.v[i].reset()
                         vm.t.free.push(i.to_u32())
                     }
@@ -637,6 +658,7 @@ fn Vm.sweep(mut vm: Vm, most: u64) -> bool {
                 if vm.protos[i].live {
                     let h = vm.hot[i]
                     if vm.protos[i].mark == m { live += (h.ncode * 12 + h.nk * 16 + 200).to_u64() } else {
+                        vm.forget_loops(i.to_u32())
                         if h.ncode > 0 { vm.free_code.push((h.code, h.ncode)) }
                         if h.nk > 0 { vm.free_k.push((h.k, h.nk)) }
                         vm.protos[i] = Proto.new(0, 0)
@@ -669,7 +691,7 @@ pub fn Vm.finalize(mut vm: Vm) needs { Sys } {
     vm.x.hmask = 0
     while vm.gc.ready.len() > 0 {
         let v = vm.gc.ready.pop() ?? VNIL
-        if v.tag == TAB { vm.t.v[v.bits].fin = false } else { vm.uds[v.bits].fin = false }
+        if v.tag == TAB { vm.t.v[v.bits].bits &= ~T_FIN } else { vm.uds[v.bits].fin = false }
         let f = vm.metamethod(v, M_GC)
         if !f.is_func() { continue }
         let p = vm.x.top
@@ -709,8 +731,8 @@ pub fn Vm.watch_gc(mut vm: Vm, v: Value, m: u32) {
     if m == 0 || (vm.in_meta(m, M_GC).is_nil() && !(vm.old && v.tag == UDATA)) { return }
     if vm.gc.closing { return }
     if v.tag == TAB {
-        if vm.t.v[v.bits].fin { return }
-        vm.t.v[v.bits].fin = true
+        if vm.t.v[v.bits].bits & T_FIN != 0 { return }
+        vm.t.v[v.bits].bits |= T_FIN
     } else {
         if vm.uds[v.bits].fin { return }
         vm.uds[v.bits].fin = true

@@ -9,6 +9,7 @@ mkdir -p out "$W/eager"
 [ -x out/opp ] || blood build cli --export-rt -o out/opp || exit 1
 cp -r lua native cli cabi web workspace.blood "$W/eager"
 sed -i -E 's/^(p[a-z]+ const JIT_HEAT[A-Z_]*: u32) = [0-9]+$/\1 = 1/' "$W/eager/lua/jit.blood"
+sed -i -E 's/^(p[a-z]+ const (MORE_ROUNDS: u64|HOT_EXIT: u32)) = [0-9]+$/\1 = 3/' "$W/eager/lua/tcode.blood"
 sed -i 's/^pub const JIT_AREA: u64 = 1 << 25$/pub const JIT_AREA: u64 = 1 << 18/' "$W/eager/lua/jit.blood"
 [ "$(grep -cE '^p[a-z]+ const (JIT_HEAT(_LATER)?: u32 = 1|JIT_AREA: u64 = 1 << 18)$' "$W/eager/lua/jit.blood")" = 3 ] || { echo "FAIL: no JIT_HEAT or JIT_AREA to change"; exit 1; }
 sed -i -E 's/^(priv const GC_SMALL: u64) = .*/\1 = 0/; s/^(priv const GC_MIN: u64) = .*/\1 = 1 << 14/; s/^(priv const GC_STEP: u64) = .*/\1 = 1 << 9/; s/^(pub const GC_PIECE: u64) = .*/\1 = 8/; s/^(priv const GC_CHECK: bool) = .*/\1 = true/' "$W/eager/lua/gc.blood"
@@ -32,6 +33,9 @@ ln -s "$root/out/opp" "$W/lua5.1"
 for b in "out/opp --lua51" "out/opp-eager --lua51" "$W/lua5.1"; do timeout 60 $b tests/lua51.lua 2>&1 | cmp - tests/lua51.txt && echo "Lua 5.1 mode is as Lua 5.1" || { echo "FAIL lua51.lua with $b"; bad=1; }; done
 # What LuaJIT 2.1 prints for bit.lua is in bit.txt.
 for b in out/opp out/opp-eager; do timeout 60 $b --lua51 tests/bit.lua 2>&1 | cmp - tests/bit.txt && echo "bit is as in LuaJIT" || { echo "FAIL bit.lua with $b"; bad=1; }; done
+for b in out/opp out/opp-eager; do timeout 60 $b --lua51 tests/lists51.lua || { echo "FAIL lists51.lua with $b"; bad=1; }; done
+"$W/ref/lua" tests/loops.lua > "$W/want" 2>&1 || bad=1
+for b in out/opp out/opp-eager; do timeout 60 $b tests/loops.lua 2>&1 | cmp - "$W/want" && echo "hot loops are as in C Lua" || { echo "FAIL loops.lua with $b"; bad=1; }; done
 for b in "$W/ref/lua" out/opp out/opp-eager; do for t in jit calls; do timeout 60 "$b" tests/$t.lua || { echo "FAIL $t.lua with $b"; bad=1; }; done; done
 # A module written in C, built for standard Lua.
 clang -O1 -Wall -shared -fPIC -Inative/lua tests/cmod.c -o "$W/cmod.so" || bad=1

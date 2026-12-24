@@ -42,7 +42,7 @@ LUA_CPATH="./?.so" opp script.lua
 
 Not supported yet:
 
-- Coroutines that C creates or resumes (`lua_newthread`, `lua_resume`), and yielding across C calls (`lua_callk`, `lua_pcallk` and `lua_yieldk` with a continuation).
+- Yielding across C calls (`lua_callk`, `lua_pcallk` and `lua_yieldk` with a continuation). Creating and resuming coroutines from C works.
 - `io` files as C's `FILE*`, which `lfs.lock` and `lfs.setmode` want.
 - Hooks set from C.
 
@@ -60,7 +60,7 @@ The mode brings back what later versions dropped, such as `setfenv`, `module`, `
 
 Newer features stay available. What differs from Lua 5.1:
 
-- Whole numbers are 64-bit integers. They are exact beyond 2^53, but wrap around at 2^63.
+- Whole numbers are 64-bit integers. They are exact beyond 2^53, but wrap around at 2^63. In lists, those from 2^46 on become floats.
 - `setfenv(0, t)` is for the whole program, not for one coroutine, and coroutines have no environment of their own.
 - `goto` can't be used as a name, and some error messages are worded differently.
 - LuaJIT's `bit` library is there, its `ffi` is not.

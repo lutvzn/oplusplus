@@ -8,6 +8,8 @@ pub extern service Sys {
     priv fn copy(dst: u64, src: [u8]) -> u64 = "memcpy";
     priv fn open(name: std.ffi.CStr, flags: i32) -> u64 = "dlopen";
     priv fn find(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym";
+    /// Unlike `std.sys.Process.exit`, runs what C modules registered with `atexit`.
+    fn exit(code: i32) = "exit";
     priv fn clock() -> i64 = "clock";
     priv fn popen(@ptr cmd: [u8], mode: std.ffi.CStr) -> u64 = "popen";
     priv fn pclose(p: u64) -> i32 = "pclose";
@@ -15,7 +17,8 @@ pub extern service Sys {
     priv fn action(sig: i32, @ptr act: [u64], old: u64) -> i32 = "sigaction";
     /// Copies nothing; the address of `at`.
     priv fn address(@ptr mut at: [u64], src: u64, n: u64) -> u64 = "memmove";
-    priv fn c_state() -> u64 = "opp_c_state";
+    priv fn c_state(id: u64) -> u64 = "opp_c_state";
+    priv fn c_view(state: u64, @ptr mut stk: [opp.Value], base: u64, n: u64) = "opp_c_view";
     priv fn c_unstate(state: u64) = "opp_c_unstate";
     priv fn c_start(state: u64, f: u64) -> u64 = "opp_c_start";
     priv fn c_run(ctx: u64, @ptr mut stk: [opp.Value], base: u64, @ptr mut r: [u64]) = "opp_c_run";
@@ -115,7 +118,8 @@ pub layer X64: opp.Native needs { Sys } {
         }
         let _ = Sys.action(SIGINT, act, 0)
     }
-    fn c_state() -> u64 { Sys.c_state() }
+    fn c_state(id: u64) -> u64 { Sys.c_state(id) }
+    fn c_view(state: u64, mut vm: opp.Vm, co: u32, base: u64, n: u64) { Sys.c_view(state, mut vm.thrs[co].x.stk, base, n) }
     fn c_unstate(state: u64) { Sys.c_unstate(state) }
     fn c_start(state: u64, f: u64) -> u64 { Sys.c_start(state, f) }
     fn c_run(ctx: u64, mut vm: opp.Vm, base: u64, mut r: [u64]) { Sys.c_run(ctx, mut vm.x.stk, base, mut r) }

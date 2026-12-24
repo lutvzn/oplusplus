@@ -16,8 +16,10 @@ pub struct Capi {
     ids: Map<u64, u32>
     /// The `lua_State` of each coroutine that ran one, or 0.
     states: Vec<u64>
+    /// Where the error is that ended a coroutine which C resumed, or 0.
+    failed: Vec<u64>
 }
-pub fn Capi.new() -> Capi { Capi { fns: [], ids: Map.new(), states: [] } }
+pub fn Capi.new() -> Capi { Capi { fns: [], ids: Map.new(), states: [], failed: [] } }
 
 fn Vm.c_id(mut vm: Vm, f: u64) -> u32 {
     let known = vm.capi.ids.get(f) ?? NONE
@@ -29,30 +31,158 @@ fn Vm.c_id(mut vm: Vm, f: u64) -> u32 {
 }
 
 fn Vm.run_c(mut vm: Vm, a: Args, id: u32) -> u64 needs { Sys } fails { Throw } {
-    let cur = vm.cur.to_u64()
-    while vm.capi.states.len() <= cur { vm.capi.states.push(0) }
-    if vm.capi.states[cur] == 0 { vm.capi.states[cur] = Native.c_state() }
-    if vm.capi.states[cur] == 0 || id.to_u64() >= vm.capi.fns.len() { fail vm.error("C modules are not supported here") }
-    let ctx = Native.c_start(vm.capi.states[cur], vm.capi.fns[id])
+    let state = vm.c_state(vm.cur)
+    if state == 0 || id.to_u64() >= vm.capi.fns.len() { fail vm.error("C modules are not supported here") }
+    let ctx = Native.c_start(state, vm.capi.fns[id])
     if ctx == 0 { fail vm.error("no memory for a C function's stack") }
     vm.ensure(a.base + a.n)?
-    let r: [u64; 8] = [0; 8]
+    // The last three: a waiting coroutine whose view C changed, plus one; its new size; and whether the request is for it.
+    let r: [u64; 11] = [0; 11]
     r[7] = a.n
     let ok = try { loop {
         Native.c_run(ctx, mut vm, a.base, mut r)
         vm.x.top = a.base + r[7]
+        let co: u32 = if r[8] != 0 { (r[8] - 1).to_u32() } else { NONE }
+        if co != NONE { let b = vm.view_base(co); vm.set_view(co, b, r[9]) }
         if r[0] == 0 || r[0] == C_YIELD { break }
         if vm.s.fresh > vm.s.limit || vm.t.fresh > vm.t.limit { vm.collect_at(vm.x.top)? }
-        vm.c_answer(a.base, mut r)?
+        if r[10] != 0 { vm.c_answer_on(co, mut r)? } else { vm.c_answer(a.base, mut r)? }
         r[7] = vm.x.top - a.base
     }; true } catch { Throw { .. } => false }
     Native.c_end(ctx, !ok || r[0] == C_YIELD)
     if !ok { fail Throw {} }
-    if r[0] == C_YIELD { return vm.co(5, Args { base: vm.x.top - r[1], n: r[1] })? }
+    if r[0] == C_YIELD {
+        // From the first argument on, as `view_base` expects.
+        let from = vm.x.top - r[1]
+        for i in 0..r[1] { let v = vm.at(from + i); vm.put(a.base + i, v) }
+        return vm.co(5, Args { base: a.base, n: r[1] })?
+    }
     let n = std.num.min(r[1], r[7])
     let from = a.base + r[7] - n
     for i in 0..n { let v = vm.at(from + i); vm.put(a.base - 1 + i, v) }
     n
+}
+
+/// The `lua_State` of coroutine `co`, or 0.
+fn Vm.c_state(mut vm: Vm, co: u32) -> u64 needs { Sys } {
+    while vm.capi.states.len() <= co.to_u64() { vm.capi.states.push(0); vm.capi.failed.push(0) }
+    if vm.capi.states[co] == 0 { vm.capi.states[co] = Native.c_state(co.to_u64()) }
+    vm.capi.states[co]
+}
+
+/// The first slot that C sees of waiting coroutine `co`: after what is in use, where a yield or an error left its values.
+fn Vm.view_base(vm: Vm, co: u32) -> u64 {
+    let x = vm.thrs[co]
+    match x.status {
+        T_YIELDED => x.x.frames[x.x.frames.len() - 1].func.to_u64() + 1
+        T_FAILED => if co.to_u64() < vm.capi.failed.len() && vm.capi.failed[co] != 0 { std.num.min(vm.capi.failed[co], x.x.top) } else { x.x.top }
+        _ => 1
+    }
+}
+
+/// C has `n` values on the stack of waiting coroutine `co`. One without a call starts what is on it, or is dead.
+fn Vm.set_view(mut vm: Vm, co: u32, base: u64, n: u64) {
+    vm.thrs[co].x.top = base + n
+    for i in base..base + n { let v = vm.thrs[co].x.stk[i]; vm.shade(v) }
+    let st = vm.thrs[co].status
+    if st == T_NEW || st == T_DEAD { vm.thrs[co].status = if n > 0 { T_NEW } else { T_DEAD } }
+}
+
+/// Answers on the stack of waiting coroutine `co`.
+fn Vm.c_answer_on(mut vm: Vm, co: u32, mut r: [u64]) needs { Sys } fails { Throw } {
+    let me = vm.cur
+    let nat = vm.nat
+    let pend = vm.pend
+    let st = vm.thrs[co].status
+    let from = vm.thrs[co].from
+    let base = vm.view_base(co)
+    vm.room(co, 0)
+    vm.nat = 0
+    vm.thrs[me].status = T_NORMAL
+    vm.thrs[co].from = me
+    vm.switch_to(co)
+    vm.thrs[co].status = T_RUNNING
+    let ok = try { vm.c_answer(base, mut r)?; true } catch { Throw { .. } => false }
+    let top = vm.x.top
+    vm.thrs[co].status = st
+    vm.switch_to(me)
+    vm.thrs[me].status = T_RUNNING
+    vm.thrs[co].from = from
+    vm.nat = nat
+    vm.pend = pend
+    if !ok { fail Throw {} }
+    vm.set_view(co, base, top - base)
+    vm.room(co, 0)
+    Native.c_view(vm.capi.states[co], mut vm, co, base, top - base)
+}
+
+/// `lua_resume`: runs `co` with the `n` values on top of its stack until it yields (1), returns (0) or fails (2). What it
+/// gave is on its stack then; `r[1]` is how much.
+fn Vm.c_resume(mut vm: Vm, co: u32, n: u64, mut r: [u64]) needs { Sys } fails { Throw } {
+    let st = vm.thrs[co].status
+    r[1] = 1
+    let base = if st == T_RUNNING || st == T_NORMAL { 0 } else { vm.view_base(co) }
+    let top = vm.thrs[co].x.top
+    let why = if base == 0 { "cannot resume non-suspended coroutine" }
+        else if st == T_DEAD || st == T_FAILED || top < base + n + (if st == T_NEW { 1 } else { 0 }) { "cannot resume dead coroutine" } else { "" }
+    if why != "" {
+        let m = vm.str(why)
+        if base == 0 { vm.ensure(vm.x.top)?; let t = vm.x.top; vm.put(t, m); vm.x.top += 1 } else {
+            vm.room(co, 1)
+            vm.thrs[co].x.stk[top] = m
+            vm.set_view(co, base, top + 1 - base)
+        }
+        r[0] = 2
+        return
+    }
+    // Through `coroutine.resume`, on this stack.
+    let p = vm.x.top
+    vm.ensure(p + n + 2)?
+    vm.put(p, Value.obj(NAT, N_RESUME))
+    vm.put(p + 1, Value.obj(THR, co))
+    for i in 0..n { let v = vm.thrs[co].x.stk[top - n + i]; vm.put(p + 2 + i, v) }
+    // Results go where the function was.
+    let first = if st == T_NEW { top - n - 1 } else { vm.thrs[co].x.frames[0].func.to_u64() }
+    vm.thrs[co].x.top = if st == T_NEW { first + 1 } else { base }
+    vm.x.top = p + 2 + n
+    let count = vm.call_at(p, n + 1, -1)? - 1
+    let end = vm.thrs[co].status
+    let to = if end == T_YIELDED { vm.view_base(co) } else if end == T_FAILED { vm.thrs[co].x.top } else { first }
+    let _ = vm.c_state(co)
+    vm.capi.failed[co] = if end == T_FAILED { to } else { 0 }
+    vm.thrs[co].x.top = to
+    vm.room(co, count)
+    for i in 0..count { let v = vm.at(p + 1 + i); vm.thrs[co].x.stk[to + i] = v }
+    let b = vm.view_base(co)
+    vm.set_view(co, b, to + count - b)
+    vm.x.top = p
+    r[0] = if end == T_YIELDED { 1 } else if end == T_FAILED { 2 } else { 0 }
+    r[1] = count
+}
+
+/// Moves the top `n` values from one coroutine's stack to another's. One of them may be running.
+fn Vm.c_move(mut vm: Vm, from: u32, to: u32, n: u64) needs { Sys } fails { Throw } {
+    let list: Vec<Value> = []
+    if from == vm.cur {
+        for i in vm.x.top - n..vm.x.top { list.push(vm.at(i)) }
+        vm.x.top -= n
+    } else {
+        let top = vm.thrs[from].x.top
+        for i in top - n..top { list.push(vm.thrs[from].x.stk[i]) }
+        let b = vm.view_base(from)
+        vm.set_view(from, b, top - n - b)
+    }
+    if to == vm.cur {
+        vm.ensure(vm.x.top + n)?
+        for i in 0..n { let at = vm.x.top + i; vm.put(at, list[i]) }
+        vm.x.top += n
+    } else {
+        let b = vm.view_base(to)
+        let top = vm.thrs[to].x.top
+        vm.room(to, n)
+        for i in 0..n { vm.thrs[to].x.stk[top + i] = list[i] }
+        vm.set_view(to, b, top + n - b)
+    }
 }
 
 @inline
@@ -243,6 +373,42 @@ fn Vm.c_answer(mut vm: Vm, base: u64, mut r: [u64]) needs { Sys } fails { Throw 
             r[0] = if ok { 1 } else { 0 }
         }
         32 => c_give(mut r, 0, vm.to_num(v)),
+        35 => {
+            // One that waits for this one, or this one itself, has no view of its own.
+            let co = r[1].to_u32()
+            let st = vm.thrs[co].status
+            r[0] = if co == vm.cur || st == T_NORMAL || st == T_RUNNING { 0 } else { 1 }
+            if r[0] != 0 {
+                let _ = vm.c_state(co)
+                if st == T_FAILED && vm.capi.failed[co] == 0 { vm.capi.failed[co] = vm.thrs[co].x.top }
+                let b = vm.view_base(co)
+                let top = vm.thrs[co].x.top
+                vm.room(co, 0)
+                Native.c_view(vm.c_state(co), mut vm, co, b, top - b)
+            }
+        }
+        36 => {
+            let co = vm.new_thread(VNIL)
+            vm.thrs[co].x.top = 1
+            vm.thrs[co].status = T_DEAD
+            r[0] = co.to_u64()
+            r[1] = vm.c_state(co)
+        }
+        37 => vm.c_resume(r[1].to_u32(), r[2], mut r)?,
+        38 => vm.c_move(r[1].to_u32(), r[2].to_u32(), r[3])?,
+        39 => r[0] = match vm.thrs[r[1]].status { T_YIELDED => 1, T_FAILED => 2, _ => 0 },
+        40 => {
+            let co = r[1].to_u32()
+            let st = vm.thrs[co].status
+            if st == T_RUNNING || st == T_NORMAL { fail vm.error("cannot close a ${vm.status_of(co)} coroutine") }
+            let e = vm.close_thread(co)
+            let bad = st == T_FAILED || !e.is_nil()
+            vm.room(co, 1)
+            if bad { vm.thrs[co].x.stk[1] = e }
+            vm.set_view(co, 1, if bad { 1 } else { 0 })
+            r[0] = if bad { 2 } else { 0 }
+        }
+        41 => r[0] = vm.c_state(r[1].to_u32()),
         _ => r[0] = match r[1] { 1 => vm.cur.to_u64(), 2 => if vm.x.nested == 0 { 1 } else { 0 }, _ => vm.registry.to_u64() },
     }
 }

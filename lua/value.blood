@@ -21,10 +21,42 @@ pub const LIGHT: u32 = 11
 @repr(C) @derive(Copy, Eq, Hash)
 pub struct Value { pub bits: u64, pub tag: u32 }
 
+/// Two list elements in 8 bytes each (Lua 5.1 mode), or one with its bits in `a` and its tag in the low half of `b`.
+@repr(C) @derive(Copy)
+pub struct Cell { pub a: u64, pub b: u64 }
+
+/// Packed values from here on are no floats: 13 bits set, the tag in 4 and 47 of payload. nil, false and true are ~0 to ~2.
+pub const FLOATS: u64 = 0xfff8800000000000
+/// The smallest whole number that is too big, which becomes a float as it would be in Lua 5.1.
+priv const INT_END: i64 = 1 << 46
+
+@inline @overflow(wrap)
+pub fn Value.pack(v: Value) -> u64 {
+    if v.tag == FLT { return v.bits }
+    if v.tag <= TRUE { return ~v.tag.to_u64() }
+    if v.tag == INT && (v.as_int() >= INT_END || v.as_int() < 0 - INT_END) { return v.as_int().to_f64().to_bits() }
+    // shortcut: a light userdata keeps 47 bits and a sign, enough for every address; needs an error once C code puts others in.
+    (0xfff0 | v.tag.to_u64()) << 47 | (v.bits & 0x7fffffffffff) | 1 << 63
+}
+
+/// Whether packed value `q` is an object: a string or one of the tags after it.
+@inline(always) pub fn is_object(q: u64) -> bool { q >= 0xfff8 << 48 | STR.to_u64() << 47 && q < ~TRUE.to_u64() }
+
+@inline @overflow(wrap)
+pub fn unpack(q: u64) -> Value {
+    if q < FLOATS { return Value { bits: q, tag: FLT } }
+    let tag = (q >> 47 & 15).to_u32()
+    if tag == 15 { return Value { bits: 0, tag: (~q & 3).to_u32() } }
+    let bits = (q << 17).to_i64()
+    Value { bits: if tag == INT || tag == LIGHT { (bits >> 17).to_u64() } else { bits.to_u64() >> 17 }, tag }
+}
+
 pub const VNIL: Value = Value { bits: 0, tag: NIL }
 
 @inline(always) pub fn Value.nil() -> Value { Value { bits: 0, tag: NIL } }
 @inline(always) pub fn Value.int(i: i64) -> Value { Value { bits: i.to_u64(), tag: INT } }
+/// A float from outside. The NaNs that packed lists have no room for become the usual one.
+pub fn Value.foreign(bits: u64) -> Value { Value { bits: if bits < FLOATS { bits } else { 0xfff8 << 48 }, tag: FLT } }
 @inline(always) pub fn Value.float(x: f64) -> Value { Value { bits: x.to_bits(), tag: FLT } }
 @inline(always) pub fn Value.bool(b: bool) -> Value { Value { bits: 0, tag: if b { TRUE } else { FALSE } } }
 @inline(always) pub fn Value.obj(tag: u32, id: u32) -> Value { Value { bits: id.to_u64(), tag } }

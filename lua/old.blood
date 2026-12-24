@@ -9,6 +9,13 @@ namespace opp
 pub fn Vm.use_lua51(mut vm: Vm) needs { Sys } fails { Throw } {
     if vm.old { return }
     vm.old = true
+    // Lists take half the memory with values of 8 bytes, which cannot hold every whole number of 5.5. Code that was
+    // compiled for the others would not work with them.
+    if vm.jit.used == 0 {
+        vm.t.packed = true
+        vm.area[111] = FLOATS
+        for i in 0..vm.t.v.len() { vm.t.v[i].repack() }
+    }
     vm.set_global("newproxy", Value.obj(NAT, N_PROXY))
     let b = vm.make_lib(BIT, N_BIT)
     vm.add_lib("bit", b)

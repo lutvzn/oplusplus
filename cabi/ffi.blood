@@ -249,7 +249,7 @@ pub fn opp_push_boolean(h: u64, v: i32) -> i32 { on(h, |mut s: State| -> i32 { s
 @export("opp_push_integer")
 pub fn opp_push_integer(h: u64, v: i64) -> i32 { on(h, |mut s: State| -> i32 { s.push(opp.Value.int(v)); 0 }) }
 @export("opp_push_number")
-pub fn opp_push_number(h: u64, v: f64) -> i32 { on(h, |mut s: State| -> i32 { s.push(opp.Value.float(v)); 0 }) }
+pub fn opp_push_number(h: u64, v: f64) -> i32 { on(h, |mut s: State| -> i32 { s.push(opp.Value.foreign(v.to_bits())); 0 }) }
 @export("opp_push_string")
 pub fn opp_push_string(h: u64, v: [u8]) -> i32 { on(h, |mut s: State| -> i32 { let x = s.vm.str(v); s.push(x); 0 }) }
 /// Pushes a copy of the value at index `i`.

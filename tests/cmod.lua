@@ -43,6 +43,33 @@ show(c.keep("precious " .. 1))
 collectgarbage("generational") show(c.keep("precious " .. 2)) collectgarbage("incremental")
 show(pcall(string.rep)) show(table.unpack(table.pack(c.sum(table.unpack({ 1, 2, 3.5 })))))
 
+-- Coroutines from C.
+local function drive(...) local t, th = c.drive(...) for i = 1, #t do show(t[i]) end show(type(th), coroutine.status(th)) return th end
+drive(function(...) show("started", ...) local a, b = coroutine.yield(1, 2.5) show("got", a, b) show(coroutine.yield("s", a + b)) return "end", nil, 3 end, 10, nil, 20)
+drive(function() return end) drive(print, "native", 1) drive(c.sum, 1, 2) drive(c.yield, 5, "x")
+drive(function() local x <close> = closer("x") for i = 1, 100 do coroutine.yield(i) end end)
+drive(function(a) local function inner(v) error("oops " .. v) end coroutine.yield() inner(a) end, 5)
+drive(function() local x <close> = closer("y") error("in y", 0) end)
+drive(function() for i = 1, 3 do local t, th = c.drive(function(v) coroutine.yield(v) return v * 2 end, i) show(#t, t[1], t[3], coroutine.yield(i)) end end)
+drive(function() show(pcall(coroutine.yield, "in pcall")) show(select(2, pcall(error, "e"))) show(c.sum(coroutine.yield(4), 1)) end)
+drive(coroutine.wrap(function() coroutine.yield(1) return 2 end)) drive("not a function") drive(setmetatable({}, { __call = function(self, a) return a, coroutine.yield(a) end }), 9)
+show(c.again(function(i) local s = 0 for k = 1, i % 7 do s = s + k end return s end, 5000)) show(c.again(c.sum, 100)) show(pcall(c.again, function(i) if i == 50 then error("at 50") end return i end, 99))
+show(c.spare(function() return "called" end)) show(c.spare(function() error("bad", 0) end))
+local waiting = coroutine.create(function(p) local q = 5 coroutine.yield(p, q) error("later") end)
+show(c.look(waiting)) show(c.resume(waiting, "arg")) show(c.look(waiting)) show(pcall(c.look, 1)) show(c.look((coroutine.running())))
+show(coroutine.resume(waiting)) show(c.look(waiting)) show(c.resume(waiting)) show(coroutine.resume(waiting))
+local gen = coroutine.create(function(n) for i = 1, n do n = n + coroutine.yield(i) end return "over", n end)
+for i = 1, 6 do show((i % 2 == 0 and c.resume or coroutine.resume)(gen, 3)) end
+show(c.resume(coroutine.create(function() return c.resume(coroutine.running()) end)))
+local self self = coroutine.create(function() local ok = c.resume(coroutine.create(function() return c.resume(self) end)) return ok end) show(c.resume(self))
+do -- many at once, with garbage in between
+  local list, total = {}, 0
+  for i = 1, 300 do list[i] = coroutine.create(function(a) local t = { a } while true do t[#t + 1] = coroutine.yield(#t + t[1]) end end) end
+  for r = 1, 30 do for i = 1, 300 do local _, v = (r % 3 == 0 and coroutine.resume or c.resume)(list[i], i) total = total + v end end
+  show(total)
+  for i = 1, 3000 do c.drive(function(v) coroutine.yield({ v }) return { v } end, i) end
+end
+
 -- A callback in a loop that gets compiled.
 local s = 0
 for i = 1, 200000 do s = s + c.sum(i, 1) end

@@ -109,22 +109,34 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
             fail vm.throw_str("interrupted!")
         }
         let one: u64 = 0
-        let jt = !vm.jit.off && !hk
+        if vm.tr.on {
+            vm.x.frames[fi].pc = pc.to_u32()
+            vm.record(fi)
+            if !vm.tr.on { vm.trace_end() }
+            one = vm.code[pc]
+        }
+        let jt = !vm.jit.off && !hk && !vm.tr.on
         if jt {
             if vm.jat[pc] == 0 {
                 let p = vm.clos[cl].proto.to_u64()
                 if (warm || pc == vm.hot[p].code.to_u64()) && vm.hot[p].heat < vm.jit.heat {
                     vm.hot[p].heat += 1
-                    if vm.hot[p].heat == vm.jit.heat { vm.jit_compile(p, base, cl, true) }
+                    if vm.hot[p].heat == vm.jit.heat {
+                        if pc != vm.hot[p].code.to_u64() && vm.record_first(p, pc) {
+                            vm.hot[p].heat -= 1
+                            vm.x.frames[fi].pc = pc.to_u32()
+                            vm.trace_start(pc, fi)
+                            if vm.tr.on { continue }
+                        }
+                        vm.jit_compile(p, base, cl, true)
+                    }
                 }
             }
             warm = false
             let at = vm.jat[pc]
             let from = pc
             if at != 0 {
-                vm.x.frames.reserve(8)
-                Native.enter(mut vm, vm.jc[0] + at.to_u64())
-                if vm.jc[4] != 0 { vm.jc[4] = 0; return }
+                match vm.machine(at.to_u64()) { 1 => return, 2 => continue, _ => () }
                 fi = vm.x.frames.len() - 1
                 base = vm.x.frames[fi].base.to_u64()
                 pc = vm.x.frames[fi].pc.to_u64()
@@ -152,6 +164,12 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
             vm.x.frames[fi].pc = pc.to_u32()
             vm.trace(fi)?
             one = vm.code[pc]
+        }
+        // Machine code that left inside a pasted call made a frame that no call has looked for room for.
+        if base + SLACK > vm.x.stk.len() {
+            vm.x.frames[fi].pc = pc.to_u32() + 1
+            vm.ensure(base)?
+            vm.x.frames[fi].pc = pc.to_u32()
         }
         // These views live until an instruction needs `vm` itself, which then has to `break`.
         let r = vm.x.stk.items.slice_mut(base, base + 256)
@@ -232,8 +250,8 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                         let t = vm.t.v[r[b].bits]
                         if r[c].tag == INT {
                             let k = r[c].bits - 1
-                            if k < t.arr.len() {
-                                let v = t.arr[k]
+                            if k < t.slots() {
+                                let v = t.at(k)
                                 if v.tag != NIL || t.meta == 0 { put(mut r, a, v.tag, v.bits); done = true }
                             } else if t.meta == 0 {
                                 let v = t.get_node(INT, k + 1)

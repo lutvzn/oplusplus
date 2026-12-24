@@ -21,7 +21,8 @@ one() { # kind, number, interpreters
 export -f one
 echo "random programs from seed $seed"
 export ref=$1; shift; export builds="$*"
-results=$(for kind in general coroutines numbers inline methods format changes; do for ((i = 0; i < count; i++)); do echo $kind $((seed + i)); done; done |
+kinds=(general coroutines numbers inline methods format changes loops walks)
+results=$(for kind in "${kinds[@]}"; do for ((i = 0; i < count; i++)); do echo $kind $((seed + i)); done; done |
   xargs -P 6 -L 1 bash -c 'one "$0" "$1" "$ref" $builds' | sort | uniq -c)
 echo "$results"
-[ "$(grep -oE '[0-9]+ [a-z]+ (same|slow)$' <<<"$results" | awk '{n += $1} END {print n + 0}')" = $((count * 7)) ]
+[ "$(grep -oE '[0-9]+ [a-z]+ (same|slow)$' <<<"$results" | awk '{n += $1} END {print n + 0}')" = $((count * ${#kinds[@]})) ]

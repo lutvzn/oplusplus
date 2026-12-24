@@ -26,3 +26,14 @@ for i = 1, 200000 do
   h = bit.tobit(h + bit.lshift(h, 1) + bit.lshift(h, 4) + bit.lshift(h, 7) + bit.lshift(h, 8) + bit.lshift(h, 24))
 end
 print(bit.tohex(h))
+
+-- Each function in a loop, with shifts by a constant and by what changes.
+do
+  local b, s = bit, 0
+  local x, y, z, w, v, u = 1, 2, 3, 4, 5, 6
+  for i = 1, 30000 do
+    x = b.bxor(x, i, b.lshift(x, 5)) y = b.tobit(y * 33 + b.rshift(x, i)) z = b.rol(z + y, i % 40) w = b.ror(b.bnot(w), 7)
+    v = b.bor(b.band(v, x), b.arshift(y, i - 9)) u = b.bswap(u + v) s = (s + b.lshift(x, y % 64) + b.rol(z, 0) + b.arshift(w, 33) + b.rshift(y, 0)) % 1e9
+    if i % 5000 == 0 then print(x, y, z, w, v, u, s) end
+  end
+end

@@ -39,7 +39,9 @@ pub service Native {
     fn watch(mut vm: Vm, on: bool);
     /// For modules written in C, see `capi.blood`. A new `lua_State`, or 0 without support; the start of C function `f`
     /// with one; running it to its next request; and its end, in the middle if it `failed`.
-    fn c_state() -> u64;
+    fn c_state(id: u64) -> u64;
+    /// What C sees of waiting coroutine `co`: `n` values from slot `base` on.
+    fn c_view(state: u64, mut vm: Vm, co: u32, base: u64, n: u64);
     fn c_unstate(state: u64);
     fn c_start(state: u64, f: u64) -> u64;
     fn c_run(ctx: u64, mut vm: Vm, base: u64, mut r: [u64]);
@@ -65,7 +67,8 @@ pub layer Native.Off: Native {
     fn popen(cmd: str, write: bool) -> (u64, i32) { (0, -1) }
     fn pclose(p: u64) -> i32 { 0 }
     fn watch(mut vm: Vm, on: bool) {}
-    fn c_state() -> u64 { 0 }
+    fn c_state(id: u64) -> u64 { 0 }
+    fn c_view(state: u64, mut vm: Vm, co: u32, base: u64, n: u64) {}
     fn c_unstate(state: u64) {}
     fn c_start(state: u64, f: u64) -> u64 { 0 }
     fn c_run(ctx: u64, mut vm: Vm, base: u64, mut r: [u64]) {}
@@ -194,7 +197,8 @@ pub struct Closure { pub up: Vec<u32>, pub proto: u32, pub mark: u8, pub live: b
 
 /// An upvalue: open while `thr` names the thread whose stack slot `idx` holds it.
 @repr(C) @derive(Copy)
-pub struct Upval { pub v: Value, pub idx: u32, pub thr: u32, pub mark: u8, pub live: bool }
+/// `fixed`: nothing assigns to it, so that machine code may have its value as a constant.
+pub struct Upval { pub v: Value, pub idx: u32, pub thr: u32, pub mark: u8, pub live: bool, pub fixed: bool }
 
 pub struct Udata { pub kind: u32, pub data: u64, pub size: u64, pub meta: u32, pub user: Vec<Value>, pub mark: u8, pub live: bool, pub fin: bool }
 
@@ -227,6 +231,16 @@ pub struct Vm {
     pub thrs: Vec<Thread>
     /// The state of `math.random`.
     pub rng: [u64; 4]
+    /// The loop and guard at which `trace.blood`'s code left, plus one, the registers then, and values that found none.
+    /// From 96 on it is `Asm.switch_code`'s.
+    pub area: [u64; 112]
+    /// For each of `traces`, where the function's own code for that loop is, after the jump to the loop's; or 0.
+    pub cont: Vec<u32>
+    /// How often each way out of each of `traces` was taken, from `Done.hits` on.
+    pub hits: Vec<u32>
+    /// For each of those, where the code is that goes on from there, or 0; and how often making that failed.
+    pub side: Vec<u32>
+    pub side_tries: Vec<u8>
     pub s: Strs
     /// Where the C library's math functions are. 1 stands for none, 0 for not looked up yet.
     pub libm: [u64; 12]
@@ -264,6 +278,10 @@ pub struct Vm {
     /// Lua 5.1 mode: see `old.blood`.
     pub old: bool
     pub capi: Capi
+    pub tr: Trace
+    pub traces: Vec<Done>
+    /// The loops that recording has given up on, or not yet: where they start, and how often.
+    pub tried: Vec<(u32, u32)>
 }
 
 // Metamethod numbers; the first six can be known absent (`Table.absent`).
@@ -304,7 +322,7 @@ pub fn Vm.blank(stack: u64) -> Vm {
     Vm {
         jc: [0; 8]
         jat: [], jit: Jit.new()
-        rng: [1, 2, 3, 4], libm: [0; 12]
+        rng: [1, 2, 3, 4], area: [0; 112], cont: [], hits: [], side: [], side_tries: [], libm: [0; 12]
         x: Exec.new(stack)
         code: [], k: [], hot: []
         clos: []
@@ -322,7 +340,7 @@ pub fn Vm.blank(stack: u64) -> Vm {
         globals: 0, registry: 0, loaded: 0
         gc: Gc.new()
         lib: Lib.new()
-        hosts: 0, old: false, capi: Capi.new()
+        hosts: 0, old: false, capi: Capi.new(), tr: Trace.new(), traces: [], tried: []
     }
 }
 
@@ -389,8 +407,12 @@ fn Vm.grow_stack(mut vm: Vm, n: u64) needs { Sys } fails { Throw } {
         vm.overflow = true
         fail vm.rt_error("stack overflow")
     }
-    let want = std.num.min(vm.x.stk.len() * 2, limit + SLACK)
-    if want < n + SLACK { want = n + SLACK }
+    vm.stretch(n)
+}
+/// Makes the stack at least `n` slots and some more.
+pub fn Vm.stretch(mut vm: Vm, n: u64) {
+    if n + SLACK <= vm.x.stk.len() { return }
+    let want = std.num.max(n + SLACK, std.num.min(vm.x.stk.len() * 2, MAX_STACK + SLACK))
     vm.x.stk.reserve(want - vm.x.stk.len())
     while vm.x.stk.len() < want { vm.x.stk.push(VNIL) }
 }
@@ -624,9 +646,24 @@ fn Vm.call_nested(mut vm: Vm, func: u64, n: u64, want: i32) needs { Sys } fails 
         let f = vm.x.frames[vm.x.frames.len() - 1]
         let at: u32 = if vm.jit.off || vm.x.hmask != 0 || f.kind != K_LUA { 0 } else { vm.jat[f.pc] }
         // Straight into machine code; if that leaves early the interpreter goes on from there.
-        if at != 0 { vm.x.frames.reserve(8); Native.enter(mut vm, vm.jc[0] + at.to_u64()) }
-        if vm.jc[4] != 0 { vm.jc[4] = 0 } else { vm.exec(me, floor)? }
+        if at == 0 || vm.machine(at.to_u64()) != 1 { vm.exec(me, floor)? }
     }
+}
+
+/// Runs the machine code at `at` for the newest frame. 1 if a `C_FRESH` call returned, 2 if a loop is about to be
+/// recorded; otherwise the interpreter goes on with the newest frame.
+pub fn Vm.machine(mut vm: Vm, at: u64) -> u32 needs { Sys } {
+    vm.x.frames.reserve(8)
+    Native.enter(mut vm, vm.jc[0] + at)
+    if vm.jc[4] != 0 { vm.jc[4] = 0; return 1 }
+    if vm.area[0] == 0 { return 0 }
+    let out = vm.area[0] - 1
+    vm.area[0] = 0
+    if out >> 40 == 0 { vm.trace_exit(out); return 0 }
+    // A hot loop, about to go round.
+    let top = vm.x.frames.len() - 1
+    if out >> 40 == 1 { vm.trace_start(out & 0xffffffff, top) } else { vm.trace_side((out & 0xffffffff).to_u32(), top) }
+    2
 }
 
 /// Whether `f(x, y)` is true, between `nest` and `unnest`; the call uses the stack from `x.top` on.
@@ -644,9 +681,7 @@ fn Vm.test_nested(mut vm: Vm, f: Value, x: Value, y: Value) -> bool needs { Sys 
         let floor = vm.x.frames.len()
         vm.x.frames.push(Frame { func: p.to_u32(), base: p.to_u32() + 1, pc: h.code, cl: f.bits.to_u32(), kb: h.k, nvar: 2, want: 1, cdst: 0, saved: 0, nret: 0, kind: K_LUA, cont: C_FRESH, flags: 0, ext: 0 })
         let me = vm.cur
-        vm.x.frames.reserve(8)
-        Native.enter(mut vm, vm.jc[0] + h.entry.to_u64())
-        if vm.jc[4] != 0 { vm.jc[4] = 0 } else { vm.exec(me, floor)? }
+        if vm.machine(h.entry.to_u64()) != 1 { vm.exec(me, floor)? }
     } else { vm.call_nested(p, 2, 1)? }
     vm.x.top = p
     !vm.at(p).falsy()
@@ -689,7 +724,7 @@ fn Vm.exec(mut vm: Vm, owner: u32, floor: u64) needs { Sys } fails { Throw } {
 fn Vm.recover(mut vm: Vm, owner: u32, floor: u64) needs { Sys } fails { Throw } {
     loop {
         let running = vm.nat != 0
-        let nat = vm.frame(vm.cur, vm.x.frames.len() - (if running { 0 } else { 1 }))
+        let nat = if running { vm.frame(vm.cur, vm.x.frames.len()) } else { vm.pend }
         vm.handle()
         vm.nat = 0
         let i = vm.x.frames.len()
@@ -850,7 +885,7 @@ pub fn Vm.find_upval(mut vm: Vm, idx: u32) -> u32 {
         if at < idx { break }
         i -= 1
     }
-    let u = vm.new_upval(Upval { v: VNIL, idx, thr: vm.cur, mark: vm.t.born, live: true })
+    let u = vm.new_upval(Upval { v: VNIL, idx, thr: vm.cur, mark: vm.t.born, live: true, fixed: false })
     if i == vm.x.open.len() { vm.x.open.push(u) } else { vm.x.open.insert_copy(i, u) ?? () }
     u
 }
@@ -870,7 +905,7 @@ pub fn Vm.new_upval(mut vm: Vm, u: Upval) -> u32 {
 }
 
 /// A closed upvalue that holds `v`.
-pub fn Vm.cell(mut vm: Vm, v: Value) -> u32 { vm.new_upval(Upval { v, idx: 0, thr: NONE, mark: vm.t.born, live: true }) }
+pub fn Vm.cell(mut vm: Vm, v: Value) -> u32 { vm.new_upval(Upval { v, idx: 0, thr: NONE, mark: vm.t.born, live: true, fixed: false }) }
 
 @inline
 pub fn Vm.close_ups(mut vm: Vm, level: u64) {
@@ -894,8 +929,13 @@ pub fn Vm.get_up(vm: Vm, u: u32) -> Value {
     if e.thr == NONE { e.v } else if e.thr == vm.cur { vm.x.stk[e.idx] } else { vm.thrs[e.thr].x.stk[e.idx] }
 }
 
+/// Upvalue `u` changes after all.
+@inline(never)
+pub fn Vm.unfix(mut vm: Vm, u: u32) { if vm.ups[u].fixed { vm.ups[u].fixed = false; vm.drop_code() } }
+
 @inline(always)
 pub fn Vm.set_up(mut vm: Vm, u: u32, v: Value) {
+    if vm.ups[u].fixed { vm.unfix(u) }
     vm.shade(v)
     let thr = vm.ups[u].thr
     let idx = vm.ups[u].idx
@@ -956,6 +996,7 @@ pub fn Vm.new_thread(mut vm: Vm, f: Value) -> u32 {
         let id = vm.free_thrs[n - 1]
         vm.free_thrs.truncate(n - 1)
         vm.thrs[id] = move th
+        if id.to_u64() < vm.capi.failed.len() { vm.capi.failed[id] = 0 }
         id
     } else {
         vm.thrs.push(move th)
@@ -1060,7 +1101,8 @@ pub fn Vm.resume(mut vm: Vm, co: u32, from: u64, n: u64, kind: u8) -> Option<str
     vm.switch_to(co)
     vm.depth += 1
     if st == T_NEW {
-        vm.precall(1, n, -1, C_BODY, 0, 0)?
+        // C may have left values below the function.
+        vm.precall(at - 1, n, -1, C_BODY, 0, 0)?
     } else {
         // `yield` returns what it was resumed with.
         let y = vm.pop_frame()
@@ -1243,6 +1285,7 @@ pub fn Vm.install(mut vm: Vm, move list: Vec<Proto>) -> Value {
     let c = vm.new_closure(main)
     for i in 0..nups {
         let u = vm.cell(if i == 0 { Value.obj(TAB, vm.globals) } else { VNIL })
+        vm.ups[u].fixed = i == 0 && vm.protos[main].ups[0].fixed == 1
         vm.clos[c].up.push(u)
     }
     Value.obj(FN, c)

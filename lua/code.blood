@@ -82,6 +82,9 @@ pub struct Var {
     pub reg: i64
     pub info: i64
     pub v: Value
+    /// It is assigned to after its declaration; an inner function uses it.
+    pub set: bool
+    pub taken: bool
 }
 
 @derive(Copy)
@@ -100,7 +103,9 @@ pub struct Block {
 }
 
 @derive(Copy)
-pub struct UpDesc { pub name: u32, pub in_stack: bool, pub idx: u8, pub kind: u8 }
+/// `fixed`: whether the variable keeps the value from its declaration, or `UNDECIDED` until its scope ends.
+pub struct UpDesc { pub name: u32, pub in_stack: bool, pub idx: u8, pub kind: u8, pub fixed: u8 }
+pub const UNDECIDED: u8 = 2
 @derive(Copy)
 pub struct LocVar { pub name: u32, pub from: u32, pub to: u32 }
 
@@ -112,6 +117,10 @@ pub struct Proto {
     pub kids: Vec<u32>
     /// The functions whose code this one's machine code contains.
     pub pasted: Vec<u32>
+    /// The strings that its loops have as constants.
+    pub held: Vec<u32>
+    /// The upvalues whose values are constants in its machine code.
+    pub fixed: Vec<u32>
     pub ups: Vec<UpDesc>
     pub locs: Vec<LocVar>
     /// The chunk name's string id, or 0 when stripped.
@@ -123,6 +132,9 @@ pub struct Proto {
     pub flags: u8
     pub mark: u8
     pub live: bool
+    /// The interpreter has made more than one closure of it.
+    pub many: bool
+    pub made: bool
 }
 
 pub const F_VARARG: u8 = 1
@@ -148,6 +160,8 @@ pub struct KKey { pub func: u32, pub tag: u32, pub bits: u64 }
 
 pub struct Comp {
     pub s: Strs
+    /// Something assigns to the chunk's `_ENV`.
+    pub env_set: bool
     pub src: std.bytes.Bytes
     pub pos: u64
     pub buf: std.bytes.Bytes
@@ -177,7 +191,7 @@ pub struct Comp {
 }
 
 pub fn Proto.new(source: u32, line: u32) -> Proto {
-    Proto { code: [], lines: [], k: [], kids: [], pasted: [], ups: [], locs: [], source, line, last_line: 0, params: 0, stack: 2, flags: 0, mark: 0, live: true }
+    Proto { code: [], lines: [], k: [], kids: [], pasted: [], held: [], fixed: [], ups: [], locs: [], source, line, last_line: 0, params: 0, stack: 2, flags: 0, mark: 0, live: true, many: false, made: false }
 }
 
 pub fn Comp.pc(c: Comp) -> i64 { c.f.p.code.len().to_i64() }

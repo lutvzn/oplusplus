@@ -1,0 +1,1303 @@
+/// The second stage of the compiler: one round of a hot loop, recorded through the calls that it makes, and optimized as
+/// a whole. After LuaJIT's design: the recorded round goes through `Trace.emit` a second time with what the first one
+/// left, so that everything which stays the same is done once, before the loop.
+namespace opp
+
+pub const IR_NONE: u8 = 0
+/// A constant: `t` and `k` are its tag and bits.
+pub const IR_K: u8 = 1
+/// Stack slot `k`, counted from the loop's frame; leaves unless it has tag `t`.
+pub const IR_SLOT: u8 = 2
+pub const IR_ADD: u8 = 3
+pub const IR_SUB: u8 = 4
+pub const IR_MUL: u8 = 5
+pub const IR_DIV: u8 = 6
+/// An integer modulo a positive constant.
+pub const IR_MOD: u8 = 7
+pub const IR_FLOAT: u8 = 8
+/// Guards: `a` op `b`.
+pub const IR_LT: u8 = 9
+pub const IR_LE: u8 = 10
+pub const IR_GE: u8 = 11
+pub const IR_GT: u8 = 12
+pub const IR_EQ: u8 = 13
+pub const IR_NE: u8 = 14
+/// Node number `b` of table `a`, which has to have string `k` as its key.
+pub const IR_NODE: u8 = 15
+/// The table has no value for string `k`.
+pub const IR_LACKS: u8 = 16
+/// The table's metatable is number `k`.
+pub const IR_META: u8 = 17
+pub const IR_LOAD: u8 = 18
+pub const IR_STORE: u8 = 19
+/// A new table with room for `a` and `b`; a new key `k` in one; its metatable.
+pub const IR_NEW: u8 = 20
+pub const IR_NEWKEY: u8 = 21
+pub const IR_SETMETA: u8 = 22
+/// Upvalue number `k`, known by its id; above 32 bits its place on the stack, plus one, if it is still a variable.
+pub const IR_UP: u8 = 23
+pub const IR_SETUP: u8 = 24
+/// Closure `a` runs prototype `k`.
+pub const IR_PROTO: u8 = 25
+/// From here on is what repeats; `a` becomes `b` each round.
+pub const IR_LOOP: u8 = 26
+pub const IR_PHI: u8 = 27
+/// Upvalue `b` - 1 of closure `a`, or of the loop's function, is number `k`.
+pub const IR_CAP: u8 = 28
+/// The element of array part `a` that is `b` bytes from its start.
+pub const IR_ELEM: u8 = 29
+pub const IR_LEN: u8 = 30
+pub const IR_SQRT: u8 = 31
+pub const IR_FLOOR: u8 = 32
+pub const IR_CEIL: u8 = 33
+pub const IR_ABS: u8 = 34
+pub const IR_NEG: u8 = 35
+pub const IR_MAX: u8 = 36
+pub const IR_MIN: u8 = 37
+pub const IR_AND: u8 = 38
+pub const IR_OR: u8 = 39
+pub const IR_XOR: u8 = 40
+/// An integer divided by a positive constant.
+pub const IR_IDIV: u8 = 41
+/// On to the loop that starts here.
+pub const IR_LINK: u8 = 42
+/// A new element `b` right after the last one of table `a`, which has room. The store comes next.
+pub const IR_PUSH: u8 = 43
+/// Table `a`'s array part: where it is, and how many bytes it has. Nothing in a loop moves it.
+pub const IR_ARR: u8 = 44
+pub const IR_ALEN: u8 = 45
+/// Offset `b` is within `a`. With `k` = 1 it was looked at before the loop, for all rounds: see `Vm.rec_spans`.
+pub const IR_BOUND: u8 = 46
+/// How far into the array part index `a` is.
+pub const IR_OFS: u8 = 47
+/// Element `a` is not nil.
+pub const IR_THERE: u8 = 48
+/// Where table `a`'s `k` nodes are.
+pub const IR_NODES: u8 = 49
+/// How long string `a` is, and where its text is.
+pub const IR_SLEN: u8 = 50
+pub const IR_STEXT: u8 = 51
+/// Index `b` is one of the first `a`. `k` is as in `IR_BOUND`.
+pub const IR_WITHIN: u8 = 52
+/// The byte at index `b` of text `a`.
+pub const IR_BYTE: u8 = 53
+/// A part of string `a`, `b` says which: from index `a` on, `b` bytes. It is only made when the loop is left.
+pub const IR_SPAN: u8 = 54
+pub const IR_SNEW: u8 = 55
+/// The metatable of the values with type `k >> 32` is number `k`.
+pub const IR_BASE: u8 = 56
+/// There is room for one more `pcall` when there are `k` of the loop's own.
+pub const IR_DEPTH: u8 = 57
+/// Where table `a`'s node with key `b` is, whose type is `k`; the place before its first node, and the one after its last.
+pub const IR_FIND: u8 = 58
+pub const IR_FIRST: u8 = 59
+pub const IR_LAST: u8 = 60
+/// The next node after `a` with a value, when `b` is where they end; there is none.
+pub const IR_STEP: u8 = 61
+pub const IR_NOMORE: u8 = 62
+/// The key of the node at `a`, and a reference to its value.
+pub const IR_KEY: u8 = 63
+pub const IR_HERE: u8 = 64
+/// The C library's function at address `k`, of the floats `a` and, if it takes two, `b`.
+pub const IR_CMATH: u8 = 65
+/// Only in snapshots: the index whose offset in a list is `a`, plus `b` if there is one.
+pub const IR_BACK: u8 = 66
+/// Function `k` of the `bit` library on the low 32 bits of `a`, for a shift by `b`; the result has a sign.
+pub const IR_BIT: u8 = 67
+/// Index `b`, which is 1 or more, is within table `a`'s array part.
+pub const IR_AMONG: u8 = 68
+
+@derive(Copy)
+pub struct Ins { pub op: u8, pub t: u8, pub a: u32, pub b: u32, pub k: u64, pub snap: u32 }
+
+/// What to put back when a guard fails: the frames' and slots' values, and where to go on.
+/// `at` is the guard.
+pub struct Snap { pub pc: u32, pub at: u32, pub slots: Vec<(u32, u32)>, pub levels: Vec<Level>, pub open: u32 }
+
+/// A loop with fewer rounds than this is recorded as part of the one around it.
+priv const SHORT_LOOP: u64 = 9
+
+/// A function that the loop has called: its first register, and the call's results.
+@derive(Copy)
+pub struct Level {
+    pub base: u32, pub want: i32, pub pc: u32, pub cl: u32, pub n: u32, pub tail: bool
+    /// Where the results go, as in `Frame`; `C_PCALL` stands for the frame of the `pcall` below it too.
+    pub cont: u8, pub cdst: u32, pub ext: u8
+}
+
+pub struct Trace {
+    pub on: bool
+    pub head: u32
+    pub base: u64
+    pub depth: u64
+    pub ir: Vec<Ins>
+    pub snaps: Vec<Snap>
+    /// The value that each slot has now, or 0 if the loop has not touched it.
+    pub now: Vec<u32>
+    pub levels: Vec<Level>
+    pub pc: u32
+    /// The slot after the last of an open list of values, or 0.
+    pub open: u32
+    /// 1 more than the slot that gets a constant from the instruction that ran last, or 0; and how many results that has.
+    pub wait: u32
+    pub want: i32
+    /// Why it was given up.
+    pub why: str
+    pub loop_at: u32
+    /// 1 more than the way out, by its place in `hits`, that this goes on from, or 0; and whether it is a loop of its own.
+    pub from: u32
+    pub own: bool
+    /// The functions it goes through.
+    pub protos: Vec<u32>
+    /// Where the short loops inside that it is in start, all rounds of which are recorded; the guards that these go the same way
+    /// each time; and where the instructions of the last choice in one of them start, or 0.
+    pub inner: Vec<u32>
+    pub rounds: Vec<u32>
+    pub choice: u32
+    /// The bounds that need no look in the loop.
+    pub sure: Vec<u32>
+    /// Where the instructions that make sure of that start and end.
+    pub ahead: (u64, u64)
+    /// The upvalues whose values are constants in it.
+    pub fixed: Vec<u32>
+    /// How many bytes a list element takes: 16, or 8 when packed.
+    pub unit: u64
+}
+
+pub fn Trace.new() -> Trace { Trace { on: false, head: 0, base: 0, depth: 0, ir: [], snaps: [], now: [], levels: [], pc: 0, open: 0, wait: 0, want: 0, why: "", loop_at: 0, from: 0, own: true, protos: [], inner: [], sure: [], ahead: (0, 0), rounds: [], choice: 0, fixed: [], unit: 16 } }
+
+priv fn guards(op: u8) -> bool { op == IR_SLOT || (op >= IR_LT && op <= IR_META) || op == IR_LOAD || op == IR_UP || op == IR_PROTO || op == IR_LOOP || op == IR_LINK || op == IR_PUSH || op == IR_CAP || op == IR_BOUND || op == IR_AMONG || op == IR_OFS || op == IR_THERE || op == IR_NODES || op == IR_WITHIN || op == IR_BASE || op == IR_DEPTH || op == IR_LEN || op == IR_SETUP || op == IR_FLOOR || op == IR_CEIL || op == IR_FIND || (op >= IR_STEP && op <= IR_KEY) }
+
+fn Trace.stop(mut t: Trace, why: str) { if t.on { t.on = false; t.why = why.clone() } }
+
+fn Trace.raw(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
+    let snap: u32 = NONE
+    if guards(op) {
+        let s = Snap { pc: t.pc, at: t.ir.len().to_u32(), slots: [], levels: t.levels.clone(), open: t.open }
+        for i in 0..t.now.len() { if t.now[i] != 0 { s.slots.push((i.to_u32(), t.now[i])) } }
+        t.snaps.push(move s)
+        snap = (t.snaps.len() - 1).to_u32()
+    }
+    t.ir.push(Ins { op, t: ty.to_u8(), a, b, k, snap })
+    if t.ir.len() > 2000 { t.stop("too long") }
+    (t.ir.len() - 1).to_u32()
+}
+
+/// Function `op` of the `bit` library, for whole numbers; 0 if there are too few.
+fn Trace.bit(mut t: Trace, op: u32, args: Vec<u32>) -> u32 {
+    let x = args[0]
+    if op == 1 { let ones = t.k(Value.int(-1)); x = t.emit(IR_XOR, INT, x, ones, 0) }
+    if op >= 2 && op <= 4 { for i in 1..args.len() { x = t.emit(if op == 2 { IR_AND } else if op == 3 { IR_OR } else { IR_XOR }, INT, x, args[i], 0) } }
+    if op >= 5 && op <= 9 { if args.len() < 2 { return 0 }; return t.emit(IR_BIT, INT, x, args[1], op.to_u64()) }
+    t.emit(IR_BIT, INT, x, 0, if op == 10 { 10 } else { 0 })
+}
+
+fn Trace.k(mut t: Trace, v: Value) -> u32 {
+    for i in 1..t.ir.len() { let x = t.ir[i]; if x.op == IR_K && x.t.to_u32() == v.tag && x.k == v.bits { return i.to_u32() } }
+    t.raw(IR_K, v.tag, 0, 0, v.bits)
+}
+
+/// The comparisons from `at` on say which way an inner loop goes.
+fn Trace.same_way(mut t: Trace, at: u64) {
+    if t.from != 0 || t.inner.len() == 0 { return }
+    for g in at..t.ir.len() { if t.ir[g].op >= IR_LT && t.ir[g].op <= IR_NE { t.rounds.push(g.to_u32()) } }
+}
+
+fn Trace.leave_inner(mut t: Trace) { if t.inner.len() > 0 { t.inner.truncate(t.inner.len() - 1) } }
+
+/// The key that a node reference is for.
+priv fn Trace.new_table(t: Trace, r: u32) -> bool { t.ir[r].op == IR_NEW }
+
+/// How far into its array element `r` is, or 1 if that is no constant.
+@overflow(wrap)
+priv fn Trace.offset(t: Trace, r: u32) -> u64 {
+    let y = t.ir[t.ir[r].b]
+    if y.op != IR_K { 1 } else if t.ir[r].op == IR_PUSH { y.k * t.unit - t.unit } else { y.k }
+}
+
+/// The one way for instructions to get in: whatever is known already gives that instead. 0 stands for nothing.
+@overflow(wrap)
+fn Trace.emit(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
+    let x = t.ir[a]
+    // Some have a plain number there.
+    let y = if op == IR_NODE || op == IR_CAP { t.ir[0] } else { t.ir[b] }
+    match op {
+        IR_ADD | IR_SUB | IR_MUL if ty == INT && x.op == IR_K && y.op == IR_K => {
+            return t.k(Value { tag: INT, bits: if op == IR_ADD { x.k + y.k } else if op == IR_SUB { x.k - y.k } else { x.k * y.k } })
+        }
+        // In the next round, `a` from the first one is a value that goes round.
+        IR_ADD if ty == INT && y.op == IR_K && x.op == IR_ADD && t.ir[x.b].op == IR_K && (t.loop_at == 0 || a > t.loop_at) => {
+            let c = t.k(Value { tag: INT, bits: y.k + t.ir[x.b].k })
+            return t.emit(IR_ADD, INT, x.a, c, 0)
+        }
+        IR_SUB if ty == INT && y.op == IR_K => { let c = t.k(Value { tag: INT, bits: 0 - y.k }); return t.emit(IR_ADD, INT, a, c, 0) }
+        // x + x is as exact, and faster.
+        IR_MUL if ty == FLT && y.op == IR_K && y.k == 0x4000000000000000 => return t.emit(IR_ADD, FLT, a, a, 0),
+        IR_MUL if ty == FLT && x.op == IR_K && x.k == 0x4000000000000000 => return t.emit(IR_ADD, FLT, b, b, 0),
+        IR_BIT if k == 0 && x.op == IR_BIT => return a,
+        IR_FLOAT if x.op == IR_K => return t.k(Value.float(x.k.to_i64().to_f64())),
+        IR_LT | IR_LE | IR_GE | IR_GT if ty == INT && x.op == IR_K && y.op == IR_K => {
+            let (p, q) = (x.k.to_i64(), y.k.to_i64())
+            if !(match op { IR_LT => p < q, IR_LE => p <= q, IR_GE => p >= q, _ => p > q }) { t.stop("never so") }
+            return 0
+        }
+        IR_SLEN if x.op == IR_SNEW => return t.ir[x.b].b,
+        // A new table is not any that was there before.
+        IR_NE if ty == 0 && a != b && (x.op == IR_NEW || y.op == IR_NEW) => return 0,
+        IR_EQ if a == b => return 0,
+        IR_EQ | IR_PROTO if op == IR_EQ && x.op == IR_K && y.op == IR_K => { t.stop("never equal"); return 0 }
+        IR_NODE | IR_LACKS if x.op == IR_NEW => {
+            let i = t.ir.len()
+            while i > a.to_u64() { i -= 1; if t.ir[i].op == IR_NEWKEY && t.ir[i].a == a && t.ir[i].k == k && t.ir[i].t.to_u32() == STR { if op == IR_LACKS { t.stop("key appeared") }; return i.to_u32() } }
+            if op == IR_NODE { t.stop("key missing") }
+            return 0
+        }
+        IR_NODES | IR_ARR if x.op == IR_NEW => return a,
+        IR_ALEN if x.op == IR_NEW => return 0,
+        IR_BOUND if a == 0 => return 0,
+        IR_OFS if x.op == IR_K => return t.k(Value { tag: INT, bits: x.k * t.unit - t.unit }),
+        // From the place next to it, which was looked at already: if this one is too far, `IR_BOUND` notices.
+        IR_OFS if x.op == IR_ADD && t.ir[x.b].op == IR_K && t.ir[x.b].k + 1024 < 2048 => {
+            let near: u32 = 0
+            for i in 1..t.ir.len() { if t.ir[i].op == IR_OFS && t.ir[i].a == x.a { near = i.to_u32() } }
+            if near != 0 { let c = t.k(Value { tag: INT, bits: t.ir[x.b].k * t.unit }); return t.emit(IR_ADD, INT, near, c, 0) }
+        }
+        // The same with a step that `rec_spans` has looked at.
+        IR_OFS if x.op == IR_ADD && y.op == IR_NONE && t.ir[x.b].op != IR_K => {
+            let near: u32 = 0
+            let step: u32 = 0
+            for i in 1..t.ir.len() { if t.ir[i].op == IR_OFS { if t.ir[i].a == x.a { near = i.to_u32() }; if t.ir[i].a == x.b { step = i.to_u32() } } }
+            if near != 0 && step != 0 { let c = t.k(Value { tag: INT, bits: t.unit }); let s = t.emit(IR_ADD, INT, step, c, 0); return t.emit(IR_ADD, INT, near, s, 0) }
+        }
+        // A walk over the nodes goes on from where it is.
+        IR_FIND if y.op == IR_KEY && t.ir[y.a].op == IR_STEP && t.ir[t.ir[y.a].b].a == a => return y.a,
+        IR_THERE if x.op == IR_NEWKEY || x.op == IR_PUSH => return 0,
+        IR_ELEM if x.op == IR_NEW => {
+            let i = t.ir.len()
+            if y.op != IR_K { t.stop("element of a new table"); return 0 }
+            while i > a.to_u64() { i -= 1; if t.ir[i].op == IR_NEWKEY && t.ir[i].a == a && t.ir[i].k * t.unit - t.unit == y.k && t.ir[i].t.to_u32() == INT { return i.to_u32() } }
+            t.stop("element missing")
+            return 0
+        }
+        IR_LEN if x.op == IR_NEW => { t.stop("length of a new table"); return 0 }
+        IR_META if x.op == IR_NEW => {
+            let i = t.ir.len()
+            let has: u64 = 0
+            while i > a.to_u64() { i -= 1; if t.ir[i].op == IR_SETMETA && t.ir[i].a == a { has = t.ir[t.ir[i].b].k; if t.ir[t.ir[i].b].op != IR_K { has = NONE.to_u64() }; break } }
+            if has != k { t.stop("other metatable") }
+            return 0
+        }
+        IR_LOAD => {
+            // The last value that went there, or was read from there.
+            let i = t.ir.len()
+            while i > 1 {
+                i -= 1
+                let o = t.ir[i]
+                if (o.op == IR_LOAD || o.op == IR_STORE) && o.a == a {
+                    let v = if o.op == IR_LOAD { i.to_u32() } else { o.b }
+                    if t.ir[v].t.to_u32() != ty { t.stop("type changed") }
+                    return v
+                }
+                // Another table with the same key could be the same one, unless one of the two is new.
+                let of = if x.op == IR_PUSH { IR_ELEM } else { x.op }
+                if o.op == IR_STORE && of == IR_HERE && t.ir[o.a].op == IR_NODE { break }
+                if o.op == IR_STORE && (t.ir[o.a].op == of || (of == IR_ELEM && t.ir[o.a].op == IR_PUSH)) && t.ir[o.a].op != IR_NEWKEY {
+                    if x.op == IR_NODE && t.ir[o.a].k == x.k { break }
+                    if of == IR_ELEM && (t.offset(o.a) == t.offset(a) || t.offset(a) == 1 || t.offset(o.a) == 1) { break }
+                }
+            }
+        }
+        IR_UP => {
+            let i = t.ir.len()
+            while i > 1 {
+                i -= 1
+                let o = t.ir[i]
+                if (o.op == IR_UP || o.op == IR_SETUP) && o.k == k { let v = if o.op == IR_UP { i.to_u32() } else { o.b }; if t.ir[v].t.to_u32() != ty { t.stop("type changed") }; return v }
+            }
+        }
+        IR_STORE | IR_PUSH | IR_NEW | IR_NEWKEY | IR_SETMETA | IR_SETUP => {}
+        _ => {
+            // A key can only appear, and a metatable change, through what is recorded here.
+            let i = t.ir.len()
+            while i > 1 {
+                i -= 1
+                let o = t.ir[i]
+                if o.op == op && o.t.to_u32() == ty && o.a == a && o.b == b && o.k == k { return i.to_u32() }
+                if op == IR_THERE && (o.op == IR_LOAD || o.op == IR_STORE) && o.a == a { return 0 }
+                if (op == IR_LEN || op == IR_ALEN) && o.op == IR_PUSH { break }
+                if (op == IR_META && o.op == IR_SETMETA && !t.new_table(o.a)) || (op == IR_LACKS && o.op == IR_NEWKEY && !t.new_table(o.a) && o.k == k) { break }
+                // Storing nil could make a key go away: `record` gives up on that.
+            }
+        }
+    }
+    t.raw(op, ty, a, b, k)
+}
+
+fn Trace.get(mut t: Trace, slot: u64, v: Value) -> u32 {
+    while t.now.len() <= slot { t.now.push(0) }
+    if t.now[slot] == 0 { let r = t.emit(IR_SLOT, v.tag, 0, 0, slot); t.now[slot] = r }
+    t.now[slot]
+}
+fn Trace.set(mut t: Trace, slot: u64, r: u32) { while t.now.len() <= slot { t.now.push(0) }; t.now[slot] = r }
+
+/// The value of string `key` in table `r`, which is `id`, through `__index`.
+fn Vm.rec_field(mut vm: Vm, r0: u32, id0: u64, key: u64) -> u32 {
+    let r = r0
+    let id = id0
+    let ix = vm.t.ix.to_u64()
+    for _n in 0..10 {
+        let at = vm.t.v[id].find(STR, key)
+        if at != NONE && vm.t.v[id].nodes[at].vt.to_u32() != NIL {
+            let v = vm.t.v[id].nodes[at].val()
+            let n = vm.rec_node(r, id, at, key)
+            return vm.tr.emit(IR_LOAD, v.tag, n, 0, 0)
+        }
+        let _ = vm.tr.emit(IR_LACKS, 0, r, 0, key)
+        let m = vm.t.v[id].meta
+        let _ = vm.tr.emit(IR_META, 0, r, 0, m.to_u64())
+        if m == 0 { return vm.tr.k(VNIL) }
+        let mt = vm.tr.k(Value.obj(TAB, m))
+        let next = vm.rec_own(mt, m.to_u64(), ix)
+        if vm.tr.ir[next].t.to_u32() != TAB { vm.tr.stop("no __index table"); return 0 }
+        id = vm.t.v[m].get_str(ix).bits
+        // What the metatable leads to is a constant from here on.
+        let c = vm.tr.k(Value.obj(TAB, id.to_u32()))
+        let _ = vm.tr.emit(IR_EQ, 0, next, c, 0)
+        r = c
+    }
+    vm.tr.stop("long __index chain")
+    0
+}
+/// Node `at` of table `id`, which has `key`.
+fn Vm.rec_node(mut vm: Vm, r: u32, id: u64, at: u32, key: u64) -> u32 {
+    let n = vm.tr.emit(IR_NODES, 0, r, 0, vm.t.v[id].nodes.len())
+    vm.tr.emit(IR_NODE, 0, n, at, key)
+}
+/// The element with index `k`, which the array part has.
+fn Vm.rec_elem(mut vm: Vm, r: u32, k: u32) -> u32 {
+    // One that was just put there.
+    let i = vm.tr.ir.len()
+    while i > 1 { i -= 1; if vm.tr.ir[i].op == IR_PUSH && vm.tr.ir[i].a == r && vm.tr.ir[i].b == k { return i.to_u32() } }
+    let n = vm.tr.emit(IR_ALEN, INT, r, 0, 0)
+    let arr = vm.tr.emit(IR_ARR, 0, r, 0, 0)
+    let at = vm.tr.emit(IR_OFS, INT, k, 0, 0)
+    let _ = vm.tr.emit(IR_BOUND, 0, n, at, 0)
+    vm.tr.emit(IR_ELEM, 0, arr, at, 0)
+}
+fn Vm.rec_own(mut vm: Vm, r: u32, id: u64, key: u64) -> u32 {
+    let at = vm.t.v[id].find(STR, key)
+    if at == NONE || vm.t.v[id].nodes[at].vt.to_u32() == NIL { vm.tr.stop("no such field"); return 0 }
+    let v = vm.t.v[id].nodes[at].val()
+    let n = vm.rec_node(r, id, at, key)
+    vm.tr.emit(IR_LOAD, v.tag, n, 0, 0)
+}
+
+fn Vm.rec_arith(mut vm: Vm, op: u8, x0: u32, y0: u32) -> u32 {
+    let x = x0; let y = y0
+    let (tx, ty) = (vm.tr.ir[x].t.to_u32(), vm.tr.ir[y].t.to_u32())
+    if (tx != INT && tx != FLT) || (ty != INT && ty != FLT) { vm.tr.stop("operator on something else"); return 0 }
+    if tx == INT && ty == INT && op != IR_DIV { return vm.tr.emit(op, INT, x, y, 0) }
+    if tx == INT { x = vm.tr.emit(IR_FLOAT, FLT, x, 0, 0) }
+    if ty == INT { y = vm.tr.emit(IR_FLOAT, FLT, y, 0, 0) }
+    vm.tr.emit(op, FLT, x, y, 0)
+}
+
+/// A comparison that turned out as `yes`.
+fn Vm.rec_cmp(mut vm: Vm, op0: u8, x0: u32, y0: u32, yes: bool) {
+    let x = x0; let y = y0
+    let (tx, ty) = (vm.tr.ir[x].t.to_u32(), vm.tr.ir[y].t.to_u32())
+    if (tx != INT && tx != FLT) || (ty != INT && ty != FLT) { vm.tr.stop("comparison of something else"); return }
+    let t = INT
+    if tx == FLT || ty == FLT {
+        t = FLT
+        if tx == INT { x = vm.tr.emit(IR_FLOAT, FLT, x, 0, 0) }
+        if ty == INT { y = vm.tr.emit(IR_FLOAT, FLT, y, 0, 0) }
+    }
+    // `b` = 1: the opposite of the comparison, which for NaN is not another comparison.
+    let op = if yes { op0 } else { match op0 { IR_LT => IR_GE, IR_LE => IR_GT, IR_GT => IR_LE, IR_GE => IR_LT, IR_EQ => IR_NE, _ => IR_EQ } }
+    if op == IR_EQ && x == y { return }
+    let _ = vm.tr.emit(op, t, x, y, if yes { 0 } else { 1 })
+}
+
+/// Looks at the instruction that is about to run in frame `fi`.
+@overflow(wrap)
+pub fn Vm.record(mut vm: Vm, fi: u64) {
+    let f = vm.x.frames[fi]
+    let pc = f.pc.to_u64()
+    if fi != vm.tr.depth + vm.tr.levels.len() + vm.tr.pcalls() { vm.tr.stop("other frame"); return }
+    let abs = f.base.to_u64()
+    let o = abs - vm.tr.base
+    if vm.tr.wait != 0 {
+        let at = vm.tr.wait.to_u64() - 1
+        let v = vm.at(vm.tr.base + at)
+        let r = vm.tr.k(v)
+        if v.tag == STR && vm.t.phase == GC_MARK { vm.mark(v) }
+        let want = vm.tr.want
+        vm.rec_result(at, want, r)
+        vm.tr.wait = 0
+    }
+    if vm.tr.choice != 0 { let at = vm.tr.choice.to_u64(); vm.tr.same_way(at); vm.tr.choice = 0 }
+    // After a collection an instruction runs again: that is no round of the loop.
+    if pc.to_u32() == vm.tr.pc && vm.tr.ir.len() > 1 && i_op(vm.code[pc]) != OP_FORLOOP { vm.tr.stop("the same instruction again"); return }
+    if vm.tr.levels.len() == 0 && vm.tr.ir.len() > 1 {
+        let known = (pc.to_u32() != vm.tr.head || !vm.tr.own) && vm.traced(pc)
+        if known {
+            if vm.tr.from != 0 {
+                vm.tr.pc = pc.to_u32()
+                let _ = vm.tr.raw(IR_LINK, 0, 0, 0, 0)
+                vm.tr.on = false
+                vm.tr.why = "done"
+                return
+            }
+            let short = false
+            for x in vm.tr.inner { if x == pc.to_u32() { short = true } }
+            if !short { vm.tr.stop("a loop inside"); return }
+        }
+        if pc.to_u32() == vm.tr.head { vm.tr.close(); return }
+    }
+    vm.tr.pc = pc.to_u32()
+    let i = vm.code[pc]
+    let a = i_a(i).to_u64(); let b = i_rb(i).to_u64(); let c = i_rc(i).to_u64()
+    let kb = f.kb.to_u64()
+    if vm.tr.inner.len() > 0 && i_op(i) >= OP_EQ && i_op(i) <= OP_TESTSET { vm.tr.choice = vm.tr.ir.len().to_u32() }
+    if ((i_op(i) >= OP_ADDI && i_op(i) <= OP_BXORK) || (i_op(i) >= OP_ADD && i_op(i) <= OP_SHR)) && vm.rec_operator(i, f, o, abs) { return }
+    match i_op(i) {
+        OP_MOVE => { let v = vm.at(abs + b); let r = vm.tr.get(o + b, v); vm.tr.set(o + a, r) }
+        OP_LOADI => { let r = vm.tr.k(Value.int(i_sbx(i))); vm.tr.set(o + a, r) }
+        OP_LOADF => { let r = vm.tr.k(Value.float(i_sbx(i).to_f64())); vm.tr.set(o + a, r) }
+        OP_LOADK => { let v = vm.k[kb + i_bx(i)]; let r = vm.tr.k(v); vm.tr.set(o + a, r) }
+        OP_LOADTRUE => { let r = vm.tr.k(Value { tag: TRUE, bits: 0 }); vm.tr.set(o + a, r) }
+        OP_LOADFALSE | OP_LFALSESKIP => { let r = vm.tr.k(Value { tag: FALSE, bits: 0 }); vm.tr.set(o + a, r) }
+        OP_LOADNIL => { let r = vm.tr.k(VNIL); for x in a..a + b + 1 { vm.tr.set(o + x, r) } }
+        OP_GETUPVAL => { let u = vm.rec_cap(f, i_b(i)); let r = vm.rec_up(u); vm.tr.set(o + a, r) }
+        OP_GETTABUP => {
+            let u = vm.rec_cap(f, i_b(i))
+            let t = vm.get_up(u)
+            if t.tag != TAB { vm.tr.stop("index of something else"); return }
+            let r = vm.rec_up(u)
+            let v = vm.rec_field(r, t.bits, vm.k[kb + i_c(i)].bits)
+            vm.tr.set(o + a, v)
+        }
+        OP_GETFIELD | OP_SELF => {
+            let t = vm.at(abs + b)
+            if t.tag == STR && vm.basemeta[STR] != 0 {
+                let r = vm.tr.get(o + b, t)
+                let m = vm.basemeta[STR]
+                let _ = vm.tr.emit(IR_BASE, 0, 0, 0, m.to_u64() | STR.to_u64() << 32)
+                let mt = vm.tr.k(Value.obj(TAB, m))
+                let next = vm.rec_own(mt, m.to_u64(), vm.t.ix.to_u64())
+                if vm.tr.ir[next].t.to_u32() != TAB { vm.tr.stop("no __index table"); return }
+                let id = vm.t.v[m].get_str(vm.t.ix.to_u64()).bits
+                let c = vm.tr.k(Value.obj(TAB, id.to_u32()))
+                let _ = vm.tr.emit(IR_EQ, 0, next, c, 0)
+                let v = vm.rec_field(c, id, vm.k[kb + i_c(i)].bits)
+                if i_op(i) == OP_SELF { vm.tr.set(o + a + 1, r) }
+                vm.tr.set(o + a, v)
+                return
+            }
+            if t.tag != TAB { vm.tr.stop("index of something else"); return }
+            let r = vm.tr.get(o + b, t)
+            let v = vm.rec_field(r, t.bits, vm.k[kb + i_c(i)].bits)
+            if i_op(i) == OP_SELF { vm.tr.set(o + a + 1, r) }
+            vm.tr.set(o + a, v)
+        }
+        OP_SETFIELD => {
+            let t = vm.at(abs + a)
+            if t.tag != TAB { vm.tr.stop("store to something else"); return }
+            let r = vm.tr.get(o + a, t)
+            let v = if i_k(i) { vm.k[kb + i_c(i)] } else { vm.at(abs + c) }
+            let x = if i_k(i) { vm.tr.k(v) } else { vm.tr.get(o + c, v) }
+            if v.is_nil() { vm.tr.stop("store of nil"); return }
+            let key = vm.k[kb + i_b(i)].bits
+            let n = vm.t.v[t.bits].find(STR, key)
+            let ref: u32 = 0
+            if n != NONE && vm.t.v[t.bits].nodes[n].vt.to_u32() != NIL { ref = vm.rec_node(r, t.bits, n, key); let _ = vm.tr.emit(IR_THERE, 0, ref, 0, 0) }
+            else if vm.tr.new_table(r) { ref = vm.tr.emit(IR_NEWKEY, STR, r, 0, key) }
+            else { vm.tr.stop("new key"); return }
+            let _ = vm.tr.emit(IR_STORE, 0, ref, x, 0)
+        }
+        OP_GETTABLE | OP_GETI => {
+            let t = vm.at(abs + b)
+            let k = if i_op(i) == OP_GETI { Value.int(i_c(i).to_i64()) } else { vm.at(abs + c) }
+            if t.tag != TAB { vm.tr.stop("index of something else"); return }
+            let r = vm.tr.get(o + b, t)
+            let kr = if i_op(i) == OP_GETI { vm.tr.k(k) } else { vm.tr.get(o + c, k) }
+            if k.tag == STR {
+                let ck = vm.tr.k(k)
+                let _ = vm.tr.emit(IR_EQ, 0, kr, ck, 0)
+                let v = vm.rec_field(r, t.bits, k.bits)
+                vm.tr.set(o + a, v)
+                return
+            }
+            let v = if k.tag == INT { vm.t.v[t.bits].get_int(k.bits.to_i64()) } else { VNIL }
+            if v.is_nil() || k.bits - 1 >= vm.t.v[t.bits].dense() { vm.tr.stop("no such element"); return }
+            let e = vm.rec_elem(r, kr)
+            let x = vm.tr.emit(IR_LOAD, v.tag, e, 0, 0)
+            vm.tr.set(o + a, x)
+        }
+        OP_SETTABLE | OP_SETI => {
+            let t = vm.at(abs + a)
+            let k = if i_op(i) == OP_SETI { Value.int(i_b(i).to_i64()) } else { vm.at(abs + b) }
+            if t.tag != TAB || k.tag != INT { vm.tr.stop("store to something else"); return }
+            let r = vm.tr.get(o + a, t)
+            let kr = if i_op(i) == OP_SETI { vm.tr.k(k) } else { vm.tr.get(o + b, k) }
+            let v = if i_k(i) { vm.k[kb + i_c(i)] } else { vm.at(abs + c) }
+            let x = if i_k(i) { vm.tr.k(v) } else { vm.tr.get(o + c, v) }
+            if v.is_nil() { vm.tr.stop("store of nil"); return }
+            if k.bits - 1 == vm.t.v[t.bits].dense() && !vm.tr.new_table(r) && vm.t.v[t.bits].meta == 0 && vm.t.v[t.bits].nodes.len() == 0 {
+                // When there is no room, the next round is likely to have some.
+                if vm.tr.from != 0 && k.bits > vm.t.v[t.bits].room() { vm.tr.stop("no room"); return }
+                // These hold for all rounds.
+                let _ = vm.tr.emit(IR_META, 0, r, 0, 0)
+                let _ = vm.tr.emit(IR_NODES, 0, r, 0, 0)
+                let e = vm.tr.raw(IR_PUSH, 0, r, kr, 0)
+                let _ = vm.tr.emit(IR_STORE, 0, e, x, 0)
+                return
+            }
+            if k.bits - 1 >= vm.t.v[t.bits].dense() { vm.tr.stop("new element"); return }
+            // Without a metatable, there may be nil. Having a look at what is there is faster, though: it gets the memory sooner.
+            let none = vm.t.v[t.bits].at(k.bits - 1).is_nil()
+            if none && vm.t.v[t.bits].meta != 0 { vm.tr.stop("new element"); return }
+            let e = vm.rec_elem(r, kr)
+            let _ = if none { vm.tr.emit(IR_META, 0, r, 0, 0) } else { vm.tr.emit(IR_THERE, 0, e, 0, 0) }
+            let _ = vm.tr.emit(IR_STORE, 0, e, x, 0)
+        }
+        OP_SETLIST => {
+            let r = vm.tr.now[o + a]
+            if r == 0 || !vm.tr.new_table(r) { vm.tr.stop("list"); return }
+            let n = if i_b(i) != 0 { i_b(i) } else if vm.tr.open != 0 { vm.tr.open.to_u64() - (o + a) - 1 } else { vm.tr.stop("open list"); return }
+            for x in 1..n + 1 {
+                let v = vm.at(abs + a + x)
+                if v.is_nil() { vm.tr.stop("list with nil"); return }
+                let y = vm.tr.get(o + a + x, v)
+                let e = vm.tr.emit(IR_NEWKEY, INT, r, 0, i_c32(i) + x)
+                let _ = vm.tr.emit(IR_STORE, 0, e, y, 0)
+            }
+            vm.tr.open = 0
+        }
+        OP_SETUPVAL => {
+            let v = vm.at(abs + a)
+            let r = vm.tr.get(o + a, v)
+            let u = vm.rec_cap(f, i_b(i))
+            if vm.ups[u].thr == NONE { let _ = vm.tr.emit(IR_SETUP, 0, 0, r, u.to_u64()); return }
+            let at = vm.ups[u].idx.to_u64()
+            if vm.ups[u].thr != vm.cur { vm.tr.stop("another coroutine's variable"); return }
+            if at >= vm.tr.base { vm.tr.set(at - vm.tr.base, r); return }
+            let _ = vm.tr.emit(IR_SETUP, 0, 0, r, u.to_u64() | (at + 1) << 32)
+        }
+        OP_LEN => {
+            let t = vm.at(abs + b)
+            if t.tag == STR { let r = vm.tr.get(o + b, t); let n = vm.rec_slen(r, t); vm.tr.set(o + a, n); return }
+            if t.tag != TAB || vm.t.v[t.bits].meta != 0 { vm.tr.stop("length of something else"); return }
+            let r = vm.tr.get(o + b, t)
+            let _ = vm.tr.emit(IR_META, 0, r, 0, 0)
+            let n = vm.tr.emit(IR_LEN, INT, r, 0, 0)
+            vm.tr.set(o + a, n)
+        }
+        OP_UNM => {
+            let v = vm.at(abs + b)
+            if !v.is_num() { vm.tr.stop("operator on something else"); return }
+            let r = vm.tr.get(o + b, v)
+            let n = if v.tag == FLT { vm.tr.emit(IR_NEG, FLT, r, 0, 0) } else { let z = vm.tr.k(Value.int(0)); vm.tr.emit(IR_SUB, INT, z, r, 0) }
+            vm.tr.set(o + a, n)
+        }
+        OP_NOT => { let v = vm.at(abs + b); let _ = vm.tr.get(o + b, v); let r = vm.tr.k(Value { tag: if v.tag <= FALSE { TRUE } else { FALSE }, bits: 0 }); vm.tr.set(o + a, r) }
+        OP_BANDK | OP_BORK | OP_BXORK | OP_BAND | OP_BOR | OP_BXOR => {
+            let own = i_op(i) >= OP_BAND
+            let y = if own { vm.at(abs + c) } else { vm.k[kb + i_c(i)] }
+            let x = vm.at(abs + b)
+            if x.tag != INT || y.tag != INT { vm.tr.stop("bits of something else"); return }
+            let rx = vm.tr.get(o + b, x)
+            let ry = if own { vm.tr.get(o + c, y) } else { vm.tr.k(y) }
+            let r = vm.tr.emit(match i_op(i) { OP_BANDK | OP_BAND => IR_AND, OP_BORK | OP_BOR => IR_OR, _ => IR_XOR }, INT, rx, ry, 0)
+            vm.tr.set(o + a, r)
+        }
+        OP_EQ | OP_EQK => {
+            let x = vm.at(abs + a)
+            let y = if i_op(i) == OP_EQK { vm.k[kb + i_b(i)] } else { vm.at(abs + b) }
+            let rx = vm.tr.get(o + a, x)
+            let ry = if i_op(i) == OP_EQK { vm.tr.k(y) } else { vm.tr.get(o + b, y) }
+            if x.is_num() && y.is_num() { vm.rec_cmp(IR_EQ, rx, ry, raw_eq(x, y)); return }
+            // Of different types: what they are is known.
+            if x.tag != y.tag || x.tag <= TRUE { return }
+            let _ = vm.tr.emit(if x.bits == y.bits { IR_EQ } else { IR_NE }, 0, rx, ry, 0)
+            if x.bits != y.bits && x.tag == TAB { let _ = vm.rec_event(M_EQ, f, o, x, rx, y, ry, C_TEST, if i_k(i) { 1 } else { 0 }) }
+            else if x.bits != y.bits && x.tag == UDATA { vm.tr.stop("different objects") }
+        }
+        OP_NEWTABLE => {
+            let r = vm.tr.emit(IR_NEW, TAB, 0, 0, i_c(i) << 8 | i_b(i))
+            vm.tr.set(o + a, r)
+        }
+        OP_ADDI => vm.rec_num(IR_ADD, i, o, abs, Value.int(i_sc(i))),
+        OP_ADDK => { let k = vm.k[kb + i_c(i)]; vm.rec_num(IR_ADD, i, o, abs, k) }
+        OP_SUBK => { let k = vm.k[kb + i_c(i)]; vm.rec_num(IR_SUB, i, o, abs, k) }
+        OP_MULK => { let k = vm.k[kb + i_c(i)]; vm.rec_num(IR_MUL, i, o, abs, k) }
+        OP_DIVK => { let k = vm.k[kb + i_c(i)]; vm.rec_num(IR_DIV, i, o, abs, k) }
+        OP_POWK => {
+            let k = vm.k[kb + i_c(i)]
+            let v = vm.at(abs + b)
+            if !v.is_num() || !k.is_num() || i_x(i) & 0x80 != 0 || vm.libm[LM_POW] < 2 { vm.tr.stop("power"); return }
+            let r = vm.tr.get(o + b, v)
+            let x = vm.rec_float(r)
+            let y = if to_float(k) == 2.0 { vm.tr.emit(IR_MUL, FLT, x, x, 0) } else { let e = vm.tr.k(Value.float(to_float(k))); vm.tr.emit(IR_CMATH, FLT, x, e, vm.libm[LM_POW]) }
+            vm.tr.set(o + a, y)
+        }
+        OP_MODK | OP_IDIVK => {
+            let k = vm.k[kb + i_c(i)]
+            if vm.at(abs + b).tag != INT || k.tag != INT || k.bits.to_i64() <= 0 || i_x(i) & 0x80 != 0 { vm.tr.stop("modulo"); return }
+            vm.rec_num(if i_op(i) == OP_MODK { IR_MOD } else { IR_IDIV }, i, o, abs, k)
+        }
+        OP_ADD => { let v = vm.at(abs + c); let _ = vm.tr.get(o + c, v); vm.rec_num(IR_ADD, i, o, abs, VNIL) }
+        OP_SUB => { let v = vm.at(abs + c); let _ = vm.tr.get(o + c, v); vm.rec_num(IR_SUB, i, o, abs, VNIL) }
+        OP_MUL => { let v = vm.at(abs + c); let _ = vm.tr.get(o + c, v); vm.rec_num(IR_MUL, i, o, abs, VNIL) }
+        OP_DIV => { let v = vm.at(abs + c); let _ = vm.tr.get(o + c, v); vm.rec_num(IR_DIV, i, o, abs, VNIL) }
+        OP_LT | OP_LE => {
+            let (x, y) = (vm.at(abs + a), vm.at(abs + b))
+            let rx = vm.tr.get(o + a, x); let ry = vm.tr.get(o + b, y)
+            let less = i_op(i) == OP_LT
+            if (x.tag == TAB || y.tag == TAB) && vm.rec_event(if less { M_LT } else { M_LE }, f, o, x, rx, y, ry, C_TEST, if i_k(i) { 1 } else { 0 }) { return }
+            if !x.is_num() || !y.is_num() { vm.tr.stop("comparison of something else"); return }
+            let yes = vm.num_less(x, y, less)
+            vm.rec_cmp(if less { IR_LT } else { IR_LE }, rx, ry, yes)
+        }
+        OP_EQI | OP_LTI | OP_LEI | OP_GTI | OP_GEI => {
+            let x = vm.at(abs + a)
+            let y = Value.int(i_sb(i))
+            if !x.is_num() { vm.tr.stop("comparison of something else"); return }
+            let rx = vm.tr.get(o + a, x); let ry = vm.tr.k(y)
+            let (op, yes) = match i_op(i) {
+                OP_EQI => (IR_EQ, raw_eq(x, y)),
+                OP_LTI => (IR_LT, vm.num_less(x, y, true)),
+                OP_LEI => (IR_LE, vm.num_less(x, y, false)),
+                OP_GTI => (IR_GT, vm.num_less(y, x, true)),
+                _ => (IR_GE, vm.num_less(y, x, false)),
+            }
+            vm.rec_cmp(op, rx, ry, yes)
+        }
+        // The type is a guard already.
+        OP_TEST => { let v = vm.at(abs + a); let _ = vm.tr.get(o + a, v) }
+        OP_JMP => {}
+        OP_CALL | OP_TAILCALL => vm.rec_call(i, f, o, abs),
+        OP_RETURN0 | OP_RETURN1 | OP_RETURN => {
+            let n: u64 = if i_op(i) == OP_RETURN0 { 0 } else if i_op(i) == OP_RETURN1 { 1 } else if i_b(i) != 0 { i_b(i) - 1 } else if vm.tr.open != 0 { vm.tr.open.to_u64() - o - a } else { vm.tr.stop("open results"); return }
+            if (i_op(i) == OP_RETURN && i_k(i)) || vm.tr.levels.len() == 0 { vm.tr.stop("return"); return }
+            let vals: Vec<u32> = []
+            for x in 0..n { let v = vm.at(abs + a + x); vals.push(vm.tr.get(o + a + x, v)) }
+            let l = vm.tr.levels[vm.tr.levels.len() - 1]
+            vm.tr.levels.truncate(vm.tr.levels.len() - 1)
+            let want = if l.want < 0 { n } else { l.want.to_u64() }
+            // What the call had in its registers is gone.
+            let own = if l.cont == C_PCALL { o - 2 } else { o - 1 }
+            for x in own..vm.tr.now.len() { vm.tr.now[x] = 0 }
+            if l.cont == C_STORE { let r = if n > 0 { vals[0] } else { vm.tr.k(VNIL) }; vm.tr.set(l.cdst.to_u64(), r); vm.tr.open = 0; return }
+            // Which way it goes is known from the result's type.
+            if l.cont == C_TEST { vm.tr.open = 0; return }
+            if l.cont == C_PCALL {
+                want = if l.want < 0 { n + 1 } else { l.want.to_u64() }
+                for x in 0..want { let r = if x == 0 { vm.tr.k(Value.bool(true)) } else if x <= n { vals[x - 1] } else { vm.tr.k(VNIL) }; vm.tr.set(own + x, r) }
+                vm.tr.open = if l.want < 0 { (own + want).to_u32() } else { 0 }
+                return
+            }
+            for x in 0..want { let r = if x < n { vals[x] } else { vm.tr.k(VNIL) }; vm.tr.set(o - 1 + x, r) }
+            vm.tr.open = if l.want < 0 { (o - 1 + want).to_u32() } else { 0 }
+        }
+        OP_FORPREP => {
+            let (x, n, step) = (vm.at(abs + a), vm.at(abs + a + 1), vm.at(abs + a + 2))
+            if x.tag != step.tag || n.tag != step.tag || step.bits << 1 == 0 || (x.tag != INT && x.tag != FLT) { vm.tr.stop("loop over something else"); return }
+            if vm.tr.from == 0 {
+                let many = if x.tag != INT { SHORT_LOOP } else if step.bits.to_i64() > 0 { (n.bits - x.bits) / step.bits } else { (x.bits - n.bits) / (0 - step.bits) }
+                let runs = if step.bits.to_i64() > 0 { x.bits.to_i64() <= n.bits.to_i64() } else { x.bits.to_i64() >= n.bits.to_i64() }
+                if x.tag != INT || (runs && many >= SHORT_LOOP) { vm.tr.stop("a long loop inside"); return }
+                vm.tr.inner.push(pc.to_u32() + 1)
+            }
+            let rx = vm.tr.get(o + a, x); let rn = vm.tr.get(o + a + 1, n); let rs = vm.tr.get(o + a + 2, step)
+            // A step that is no constant still has to go the same way.
+            let fixed = x.tag == FLT || step.bits.to_i64() < 0 || vm.tr.ir[rs].op == IR_K
+            if fixed { let ks = vm.tr.k(step); vm.rec_cmp(IR_EQ, rs, ks, true) }
+            else { let zero = vm.tr.k(Value.int(0)); vm.rec_cmp(IR_GT, rs, zero, true) }
+            if x.tag == FLT {
+                let up = std.f64.from_bits(step.bits) > 0.0
+                let runs = if up { std.f64.from_bits(x.bits) <= std.f64.from_bits(n.bits) } else { std.f64.from_bits(x.bits) >= std.f64.from_bits(n.bits) }
+                vm.rec_cmp(if up { IR_LE } else { IR_GE }, rx, rn, runs)
+                if !runs { return }
+                vm.tr.set(o + a, rn)
+            } else {
+                let s = step.bits.to_i64()
+                let up = s > 0
+                let runs = if up { x.bits.to_i64() <= n.bits.to_i64() } else { x.bits.to_i64() >= n.bits.to_i64() }
+                let at = vm.tr.ir.len()
+                vm.rec_cmp(if up { IR_LE } else { IR_GE }, rx, rn, runs)
+                vm.tr.same_way(at)
+                if !runs { vm.tr.leave_inner(); return }
+                let count = if up { vm.tr.emit(IR_SUB, INT, rn, rx, 0) } else { vm.tr.emit(IR_SUB, INT, rx, rn, 0) }
+                if !fixed || (s != 1 && s != -1) {
+                    if (n.bits - x.bits).to_i64() < 0 == up || s == std.i64.MIN { vm.tr.stop("long loop"); return }
+                    let zero = vm.tr.k(Value.int(0))
+                    vm.rec_cmp(IR_GE, count, zero, true)
+                    let by = if fixed { vm.tr.k(Value.int(if up { s } else { 0 - s })) } else { rs }
+                    count = vm.tr.emit(IR_IDIV, INT, count, by, 0)
+                }
+                vm.tr.set(o + a, count)
+            }
+            vm.tr.set(o + a + 1, rs)
+            vm.tr.set(o + a + 2, rx)
+        }
+        OP_FORLOOP => {
+            let step = vm.at(abs + a + 1)
+            let (n, x) = (vm.at(abs + a), vm.at(abs + a + 2))
+            let own = vm.tr.from == 0 && vm.tr.levels.len() == 0 && (pc.to_i64() + 1 + i_sbx(i)).to_u32() == vm.tr.head
+            if step.tag != INT {
+                let up = std.f64.from_bits(step.bits) > 0.0
+                let y = std.f64.from_bits(x.bits) + std.f64.from_bits(step.bits)
+                let more = if up { y <= std.f64.from_bits(n.bits) } else { std.f64.from_bits(n.bits) <= y }
+                if !more && own { vm.tr.stop("last round"); return }
+                let rn = vm.tr.get(o + a, n); let rs = vm.tr.get(o + a + 1, step); let rx = vm.tr.get(o + a + 2, x)
+                let zero = vm.tr.k(Value.float(0.0))
+                vm.rec_cmp(IR_GT, rs, zero, up)
+                let ry = vm.tr.emit(IR_ADD, FLT, rx, rs, 0)
+                vm.rec_cmp(if up { IR_LE } else { IR_GE }, ry, rn, more)
+                if more { vm.tr.set(o + a + 2, ry) }
+                return
+            }
+            if n.bits == 0 {
+                if own { vm.tr.stop("last round"); return }
+                let rn = vm.tr.get(o + a, n)
+                let zero = vm.tr.k(Value.int(0))
+                let at = vm.tr.ir.len()
+                let _ = vm.tr.emit(IR_EQ, INT, rn, zero, 0)
+                vm.tr.same_way(at)
+                vm.tr.leave_inner()
+                return
+            }
+            let rn = vm.tr.get(o + a, n); let rs = vm.tr.get(o + a + 1, step); let rx = vm.tr.get(o + a + 2, x)
+            let zero = vm.tr.k(Value.int(0)); let one = vm.tr.k(Value.int(1))
+            let at = vm.tr.ir.len()
+            let _ = vm.tr.emit(IR_NE, INT, rn, zero, 0)
+            if !own { vm.tr.same_way(at) }
+            if step.bits == 1 && vm.tr.ir[rs].op != IR_K { vm.rec_cmp(IR_EQ, rs, one, true); rs = one }
+            if own { vm.rec_spans(rn, rs, rx) }
+            let m = vm.tr.emit(IR_SUB, INT, rn, one, 0)
+            let y = vm.tr.emit(IR_ADD, INT, rx, rs, 0)
+            vm.tr.set(o + a, m)
+            vm.tr.set(o + a + 2, y)
+        }
+        OP_TFORPREP => {
+            if vm.tr.from == 0 {
+                let t = vm.at(abs + a + 1)
+                if t.tag != TAB || vm.t.v[t.bits].slots() + vm.t.v[t.bits].nodes.len() > SHORT_LOOP { vm.tr.stop("a long loop inside"); return }
+                vm.tr.inner.push(pc.to_u32() + 1)
+            }
+            let (v, k) = (vm.at(abs + a + 3), vm.at(abs + a + 2))
+            if v.tag > FALSE { vm.tr.stop("closing value"); return }
+            let rv = vm.tr.get(o + a + 3, v); let rk = vm.tr.get(o + a + 2, k)
+            vm.tr.set(o + a + 3, rk)
+            vm.tr.set(o + a + 2, rv)
+        }
+        OP_TFORCALL => {
+            let (rk, rv) = vm.rec_next(o + a, abs + a)
+            if !vm.tr.on { return }
+            // `OP_TFORLOOP` is next.
+            let own = vm.tr.from == 0 && vm.tr.levels.len() == 0 && (pc.to_i64() + 2 + i_sbx(vm.code[pc + 1])).to_u32() == vm.tr.head
+            if vm.tr.ir[rk].t.to_u32() == NIL && own { vm.tr.stop("last round"); return }
+            if vm.tr.ir[rk].t.to_u32() == NIL { vm.tr.leave_inner() }
+            let nil = vm.tr.k(VNIL)
+            for x in o + a + 5..o + a + 3 + i_c(i) { vm.tr.set(x, nil) }
+            vm.tr.set(o + a + 3, rk)
+            vm.tr.set(o + a + 4, rv)
+        }
+        // The key's type says where this goes.
+        OP_TFORLOOP => {}
+        _ => vm.tr.stop("instruction ${i_op(i)}"),
+    }
+}
+
+/// One step of `pairs` or `ipairs`, whose function is in slot `s`: the new key and value.
+@overflow(wrap)
+fn Vm.rec_next(mut vm: Vm, s: u64, abs: u64) -> (u32, u32) {
+    let (f, t, k) = (vm.at(abs), vm.at(abs + 1), vm.at(abs + 3))
+    let nil = vm.tr.k(VNIL)
+    if f.tag != NAT || (f.bits.to_u32() != N_NEXT && f.bits.to_u32() != N_IPAIRS) || t.tag != TAB { vm.tr.stop("other iterator"); return (nil, nil) }
+    let all = f.bits.to_u32() == N_NEXT
+    let rf = vm.tr.get(s, f); let c = vm.tr.k(f)
+    let _ = vm.tr.emit(IR_EQ, 0, rf, c, 0)
+    let r = vm.tr.get(s + 1, t); let rk = vm.tr.get(s + 3, k)
+    if vm.tr.new_table(r) { vm.tr.stop("loop over a new table"); return (nil, nil) }
+    let len = vm.t.v[t.bits].dense()
+    let from: u32 = 0
+    if k.tag == NIL || (k.tag == INT && (if all { k.bits - 1 < len } else { k.bits <= len })) {
+        let at = if k.tag == NIL { 0 } else { k.bits }
+        let one = vm.tr.k(Value.int(1))
+        // That the last key was in the list too; its place gives the next one.
+        if k.tag == INT && at > 0 { let _ = vm.rec_elem(r, rk) }
+        let next = if k.tag == NIL { one } else { vm.tr.emit(IR_ADD, INT, rk, one, 0) }
+        if at < len {
+            let v = vm.t.v[t.bits].at(at)
+            if v.is_nil() { vm.tr.stop("a gap in the list"); return (nil, nil) }
+            let e = vm.rec_elem(r, next)
+            return (next, vm.tr.emit(IR_LOAD, v.tag, e, 0, 0))
+        }
+        let n = vm.tr.emit(IR_ALEN, INT, r, 0, 0)
+        let here = vm.tr.emit(IR_OFS, INT, next, 0, 0)
+        let _ = vm.tr.emit(IR_EQ, INT, here, n, 0)
+        if !all {
+            if vm.t.v[t.bits].meta != 0 || vm.t.v[t.bits].nodes.len() != 0 { vm.tr.stop("end of a list with fields"); return (nil, nil) }
+            let _ = vm.tr.emit(IR_META, 0, r, 0, 0)
+            let _ = vm.tr.emit(IR_NODES, 0, r, 0, 0)
+            return (nil, nil)
+        }
+        from = vm.tr.emit(IR_FIRST, 0, r, 0, 0)
+    } else {
+        if !all || (k.tag != INT && k.tag != STR && k.tag != TAB && k.tag != FN) { vm.tr.stop("other key"); return (nil, nil) }
+        from = vm.tr.emit(IR_FIND, 0, r, rk, k.tag.to_u64())
+    }
+    let end = vm.tr.emit(IR_LAST, 0, r, 0, 0)
+    let pos = if k.tag == NIL || (k.tag == INT && k.bits - 1 < len) { Option.Some(vm.t.v[t.bits].slots()) } else { vm.t.v[t.bits].pos_after(k) }
+    if pos is .Some(p) {
+        if vm.t.v[t.bits].seek(p) is .Some(q) {
+            let (x, v) = (vm.t.v[t.bits].key_at(q), vm.t.v[t.bits].val_at(q))
+            if x.tag != INT && x.tag != STR && x.tag != TAB && x.tag != FN { vm.tr.stop("other key"); return (nil, nil) }
+            let node = vm.tr.emit(IR_STEP, 0, from, end, 0)
+            let key = vm.tr.emit(IR_KEY, x.tag, node, 0, 0)
+            let e = vm.tr.emit(IR_HERE, 0, node, 0, 0)
+            return (key, vm.tr.emit(IR_LOAD, v.tag, e, 0, 0))
+        }
+        let _ = vm.tr.emit(IR_NOMORE, 0, from, end, 0)
+        return (nil, nil)
+    }
+    vm.tr.stop("key is gone")
+    (nil, nil)
+}
+
+fn Vm.num_less(vm: Vm, x: Value, y: Value, strict: bool) -> bool {
+    if x.tag == INT && y.tag == INT { return if strict { x.bits.to_i64() < y.bits.to_i64() } else { x.bits.to_i64() <= y.bits.to_i64() } }
+    let f = if x.tag == INT { x.bits.to_i64().to_f64() } else { std.f64.from_bits(x.bits) }
+    let g = if y.tag == INT { y.bits.to_i64().to_f64() } else { std.f64.from_bits(y.bits) }
+    if strict { f < g } else { f <= g }
+}
+
+/// Upvalue `n` of the function in frame `f`, by its id.
+fn Vm.rec_cap(mut vm: Vm, f: Frame, n: u64) -> u32 {
+    let u = vm.clos[f.cl].up[n]
+    let c = if vm.tr.levels.len() == 0 { 0u32 } else { vm.tr.k(Value.obj(FN, f.cl)) }
+    let _ = vm.tr.emit(IR_CAP, 0, c, n.to_u32() + 1, u.to_u64())
+    u
+}
+fn Vm.rec_up(mut vm: Vm, u: u32) -> u32 {
+    if vm.ups[u].fixed {
+        let v = vm.get_up(u)
+        // Machine code keeps the value alive, which for a table could be seen.
+        if (v.tag != TAB || v.bits == vm.globals.to_u64()) && v.tag != UDATA && v.tag != THR { vm.tr.fixed.push(u); return vm.tr.k(v) }
+    }
+    if vm.ups[u].thr != NONE { return vm.rec_open(u) }
+    let v = vm.ups[u].v
+    vm.tr.emit(IR_UP, v.tag, 0, 0, u.to_u64())
+}
+/// An upvalue that is still a variable on the stack: the loop's own, or one below it.
+fn Vm.rec_open(mut vm: Vm, u: u32) -> u32 {
+    let at = vm.ups[u].idx.to_u64()
+    if vm.ups[u].thr != vm.cur { vm.tr.stop("another coroutine's variable"); return 0 }
+    let v = vm.at(at)
+    if at >= vm.tr.base { return vm.tr.get(at - vm.tr.base, v) }
+    vm.tr.emit(IR_UP, v.tag, 0, 0, u.to_u64() | (at + 1) << 32)
+}
+
+/// At the end of a round of a `for` loop with `count` more to go: if the last index is within a list or string, so are
+/// all before it. That is looked at once. If it is not so for one of them, the loop is recorded again and looks each time.
+@overflow(wrap)
+fn Vm.rec_spans(mut vm: Vm, count: u32, step: u32, index: u32) {
+    let by = vm.tr.ir[step]
+    let wide = by.op == IR_K && by.k + (1 << 20) >= 1 << 21
+    let all = !wide
+    for i in 1..vm.tr.ir.len() { if vm.tr.ir[i].op == IR_PUSH { all = false } }
+    for t in 0..vm.traces.len() {
+        if vm.traces[t].head != vm.tr.head || !vm.traces[t].old { continue }
+        for i in 0..vm.traces[t].ir.len() { if (vm.traces[t].ir[i].op == IR_BOUND || vm.traces[t].ir[i].op == IR_WITHIN) && vm.traces[t].ir[i].k == 1 { all = false } }
+    }
+    let ofs: Vec<u32> = []
+    let texts: Vec<u32> = []
+    for i in 1..vm.tr.ir.len() {
+        let x = vm.tr.ir[i]
+        if x.op == IR_WITHIN && (x.b == index || (vm.tr.ir[x.b].op == IR_ADD && vm.tr.ir[x.b].a == index && vm.tr.ir[vm.tr.ir[x.b].b].op == IR_K)) { texts.push(i.to_u32()) }
+        if x.op == IR_OFS && (x.a == index || (vm.tr.ir[x.a].op == IR_ADD && vm.tr.ir[x.a].a == index && vm.tr.ir[vm.tr.ir[x.a].b].op == IR_K)) { ofs.push(i.to_u32()) }
+    }
+    if (ofs.len() == 0 && texts.len() == 0) || wide { return }
+    let bytes: u32 = 0
+    if ofs.len() == 0 { } else if by.op == IR_K { bytes = vm.tr.k(Value { tag: INT, bits: by.k * vm.tr.unit }) } else {
+        let c = vm.tr.k(Value.int(vm.tr.unit.to_i64()))
+        let s = vm.tr.emit(IR_OFS, INT, step, 0, 0)
+        bytes = vm.tr.emit(IR_ADD, INT, s, c, 0)
+    }
+    if !all { return }
+    let start = vm.tr.ir.len()
+    let far: u32 = 0
+    for i in 1..start {
+        let x = vm.tr.ir[i]
+        if x.op != IR_BOUND || x.k == 1 { continue }
+        let y = vm.tr.ir[x.b]
+        let known = false
+        for o in ofs { if x.b == o || (y.op == IR_ADD && y.a == o && vm.tr.ir[y.b].op == IR_K) { known = true } }
+        if !known { continue }
+        if far == 0 {
+            // Small enough for what follows to fit.
+            let most = vm.tr.k(Value { tag: INT, bits: 1 << 28 })
+            let _ = vm.tr.emit(IR_BOUND, 0, most, count, 1)
+            if by.op != IR_K { let far_step = vm.tr.k(Value { tag: INT, bits: 1 << 32 }); let _ = vm.tr.emit(IR_BOUND, 0, far_step, bytes, 1) }
+            far = vm.tr.emit(IR_MUL, INT, count, bytes, 0)
+        }
+        let end = vm.tr.emit(IR_ADD, INT, x.b, far, 0)
+        let _ = vm.tr.emit(IR_BOUND, 0, x.a, end, 1)
+        vm.tr.sure.push(i.to_u32())
+    }
+    if texts.len() > 0 {
+        let most = vm.tr.k(Value { tag: INT, bits: 1 << 28 })
+        let _ = vm.tr.emit(IR_BOUND, 0, most, count, 1)
+        if by.op != IR_K { let _ = vm.tr.emit(IR_BOUND, 0, most, step, 1) }
+        far = vm.tr.emit(IR_MUL, INT, count, step, 0)
+        for i in texts {
+            let x = vm.tr.ir[i]
+            let end = vm.tr.emit(IR_ADD, INT, x.b, far, 0)
+            let _ = vm.tr.emit(IR_WITHIN, 0, x.a, end, 1)
+            vm.tr.sure.push(i)
+        }
+    }
+    vm.tr.ahead = (start, vm.tr.ir.len())
+}
+/// How many of the calls it is in are a `pcall`.
+fn Trace.pcalls(t: Trace) -> u64 { let n: u64 = 0; for l in t.levels { if l.cont == C_PCALL { n += 1 } }; n }
+
+/// Metamethod `ev` of `v`, which is `r`, and what has it in the trace; nil if there is none.
+fn Vm.rec_method(mut vm: Vm, v: Value, r: u32, ev: u64) -> (Value, u32) {
+    let m = vm.meta_of(v)
+    if v.tag == TAB { let _ = vm.tr.emit(IR_META, 0, r, 0, m.to_u64()) }
+    else if v.tag == UDATA { vm.tr.stop("userdata"); return (VNIL, 0) }
+    else { let _ = vm.tr.emit(IR_BASE, 0, 0, 0, m.to_u64() | v.tag.to_u64() << 32) }
+    let f = vm.metamethod(v, ev)
+    if m == 0 || !vm.tr.on { return (VNIL, 0) }
+    let mt = vm.tr.k(Value.obj(TAB, m))
+    let name = vm.mm[ev].to_u64()
+    if f.is_nil() { let _ = vm.tr.emit(IR_LACKS, 0, mt, 0, name); return (VNIL, 0) }
+    let x = vm.rec_own(mt, m.to_u64(), name)
+    (f, x)
+}
+/// Goes on in the metamethod for `x ev y`. False if there is none.
+fn Vm.rec_event(mut vm: Vm, ev: u64, f: Frame, o: u64, x: Value, rx: u32, y: Value, ry: u32, cont: u8, cdst: u32) -> bool {
+    let (m, r) = vm.rec_method(x, rx, ev)
+    if m.is_nil() { let (m2, r2) = vm.rec_method(y, ry, ev); m = m2; r = r2 }
+    if !vm.tr.on { return true }
+    if m.is_nil() { return false }
+    let at = o + vm.hot[vm.clos[f.cl].proto].stack.to_u64()
+    vm.rec_enter(m, r, [rx, ry], Level { base: at.to_u32() + 1, want: 1, pc: f.pc, cl: 0, n: 2, tail: false, cont, cdst, ext: 0 })
+    true
+}
+/// The same for an instruction that calculates; false if it is one with numbers.
+fn Vm.rec_operator(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) -> bool {
+    let op = i_op(i)
+    let b = i_rb(i).to_u64(); let c = i_rc(i).to_u64()
+    let own = op >= OP_ADD
+    let how = if own { op - OP_ADD } else { i_x(i) & 0x7f }
+    let x = vm.at(abs + b)
+    let y = if own { vm.at(abs + c) } else if op == OP_ADDI { Value.int(if how == SUB { 0 - i_sc(i) } else { i_sc(i) }) } else { vm.k[f.kb.to_u64() + i_c(i)] }
+    if x.tag != TAB && y.tag != TAB { return false }
+    let rx = vm.tr.get(o + b, x)
+    let ry = if own { vm.tr.get(o + c, y) } else { vm.tr.k(y) }
+    if !own && i_x(i) & 0x80 != 0 { let z = x; x = y; y = z; let rz = rx; rx = ry; ry = rz }
+    if !vm.rec_event(M_ARITH + how.to_u64(), f, o, x, rx, y, ry, C_STORE, (o + i_a(i).to_u64()).to_u32()) { vm.tr.stop("operator on something else") }
+    true
+}
+
+/// `r[a] = r[b] op k`, or `op r[c]` for a nil `k`.
+fn Vm.rec_num(mut vm: Vm, op: u8, i: u64, o: u64, abs: u64, k: Value) {
+    let v = vm.at(abs + i_rb(i).to_u64())
+    if !v.is_num() { vm.tr.stop("operator on something else"); return }
+    let x = vm.tr.get(o + i_rb(i).to_u64(), v)
+    let y = if k.is_nil() { vm.tr.now[o + i_rc(i).to_u64()] } else { vm.tr.k(k) }
+    // `2 * x` was compiled as `x * 2`.
+    let r = if !k.is_nil() && i_op(i) != OP_ADDI && i_x(i) & 0x80 != 0 { vm.rec_arith(op, y, x) } else { vm.rec_arith(op, x, y) }
+    vm.tr.set(o + i_a(i).to_u64(), r)
+}
+
+fn Vm.rec_slen(mut vm: Vm, r: u32, v: Value) -> u32 {
+    if vm.tr.ir[r].op == IR_K { return vm.tr.k(Value.int(vm.s.len(v.bits).to_i64())) }
+    vm.tr.emit(IR_SLEN, INT, r, 0, 0)
+}
+/// The result of string function `id`, called in stack slot `at`, or 0; `tr.wait` is set if it will be a constant.
+@overflow(wrap)
+fn Vm.rec_string(mut vm: Vm, id: u32, at: u64, args: Vec<u32>, want: i32) -> u32 {
+    let n = args.len()
+    let s = vm.at(at + 1)
+    let len = vm.s.len(s.bits).to_i64()
+    if id == N_LEN { return vm.rec_slen(args[0], s) }
+    if id == N_LOWER || id == N_UPPER || id == N_REVERSE || (id == N_REP && n == 2 && vm.at(at + 2).tag == INT) {
+        // The same every time, if the loop does not change what goes in.
+        for i in 0..n {
+            if vm.tr.ir[args[i]].op == IR_K { continue }
+            let c = vm.tr.k(vm.at(at + 1 + i))
+            let _ = vm.tr.emit(IR_EQ, vm.tr.ir[c].t.to_u32(), args[i], c, 1)
+        }
+        vm.tr.wait = 1
+        return 0
+    }
+    for i in 1..n { if vm.at(at + 1 + i).tag != INT { return 0 } }
+    let one = vm.tr.k(Value.int(1))
+    let zero = vm.tr.k(Value.int(0))
+    if id == N_BYTE && n <= 2 && want == 1 {
+        let i = if n == 2 { vm.at(at + 2).bits.to_i64() } else { 1 }
+        if i <= 0 || i > len { vm.tr.stop("no such byte"); return 0 }
+        let k = if n == 2 { args[1] } else { one }
+        let l = vm.rec_slen(args[0], s)
+        let _ = vm.tr.emit(IR_WITHIN, 0, l, k, 0)
+        let text = vm.tr.emit(IR_STEXT, 0, args[0], 0, 0)
+        return vm.tr.emit(IR_BYTE, INT, text, k, 0)
+    }
+    if id != N_SUB || n < 2 || n > 3 { return 0 }
+    let l = vm.rec_slen(args[0], s)
+    let i = vm.at(at + 2).bits.to_i64()
+    let from = args[1]
+    if i < 0 && i >= -len {
+        vm.rec_cmp(IR_LT, from, zero, true)
+        let x = vm.tr.emit(IR_ADD, INT, l, from, 0)
+        from = vm.tr.emit(IR_ADD, INT, x, one, 0)
+        i = len + i + 1
+    }
+    if i <= 0 { return 0 }
+    vm.rec_cmp(IR_GT, from, zero, true)
+    let j = if n == 3 { vm.at(at + 3).bits.to_i64() } else { -1 }
+    let to = l
+    if n == 3 && j >= len { vm.rec_cmp(IR_GE, args[2], l, true); j = len }
+    else if n == 3 && j >= 0 { to = args[2]; vm.rec_cmp(IR_LT, to, l, true); vm.rec_cmp(IR_GE, to, zero, true) }
+    else if n == 3 {
+        vm.rec_cmp(IR_LT, args[2], zero, true)
+        let x = vm.tr.emit(IR_ADD, INT, l, args[2], 0)
+        to = vm.tr.emit(IR_ADD, INT, x, one, 0)
+        j = len + j + 1
+        if j < 0 { return 0 }
+        vm.rec_cmp(IR_GE, to, zero, true)
+    } else { j = len }
+    let x = vm.tr.emit(IR_SUB, INT, to, from, 0)
+    let count = vm.tr.emit(IR_ADD, INT, x, one, 0)
+    vm.rec_cmp(IR_GT, count, zero, j >= i)
+    if j < i { let none = vm.str(b""); return vm.tr.k(none) }
+    let span = vm.tr.emit(IR_SPAN, 0, from, count, 0)
+    vm.tr.emit(IR_SNEW, STR, args[0], span, 0)
+}
+/// The one result of a built-in function whose place was slot `at`.
+fn Vm.rec_result(mut vm: Vm, at: u64, want: i32, r: u32) {
+    for x in at..vm.tr.now.len() { vm.tr.now[x] = 0 }
+    let n: u64 = if want < 0 { 1 } else { want.to_u64() }
+    for x in 0..n { let v = if x == 0 { r } else { vm.tr.k(VNIL) }; vm.tr.set(at + x, v) }
+    vm.tr.open = if want < 0 { at.to_u32() + 1 } else { 0 }
+}
+fn Vm.rec_float(mut vm: Vm, r: u32) -> u32 { if vm.tr.ir[r].t.to_u32() == INT { vm.tr.emit(IR_FLOAT, FLT, r, 0, 0) } else { r } }
+
+fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) {
+    let a = i_a(i).to_u64()
+    let fun = vm.at(abs + a)
+    let tail = i_op(i) == OP_TAILCALL
+    let want = if tail { -1 } else { i_c(i).to_i32() - 1 }
+    if tail && (vm.tr.levels.len() == 0 || i_k(i)) { vm.tr.stop("tail call"); return }
+    if i_b(i) == 0 && vm.tr.open == 0 { vm.tr.stop("open arguments"); return }
+    let n = if i_b(i) != 0 { i_b(i) - 1 } else { vm.tr.open.to_u64() - (o + a) - 1 }
+    let r = vm.tr.get(o + a, fun)
+    if fun.tag == NAT && fun.bits.to_u32() == N_PCALL && n >= 1 && !tail {
+        let g = vm.at(abs + a + 1)
+        let c = vm.tr.k(fun)
+        let _ = vm.tr.emit(IR_EQ, 0, r, c, 0)
+        let rg = vm.tr.get(o + a + 1, g)
+        let args: Vec<u32> = []
+        for x in 1..n { let v = vm.at(abs + a + 1 + x); args.push(vm.tr.get(o + a + 1 + x, v)) }
+        let _ = vm.tr.emit(IR_DEPTH, 0, 0, 0, vm.tr.pcalls())
+        vm.rec_enter(g, rg, args, Level { base: (o + a + 2).to_u32(), want, pc: f.pc, cl: 0, n: 0, tail: false, cont: C_PCALL, cdst: 0, ext: 0 })
+        return
+    }
+    let args: Vec<u32> = []
+    for x in 0..n { let v = vm.at(abs + a + 1 + x); args.push(vm.tr.get(o + a + 1 + x, v)) }
+    if fun.tag == NAT {
+        let c = vm.tr.k(fun)
+        let _ = vm.tr.emit(IR_EQ, 0, r, c, 0)
+        if fun.bits.to_u32() == N_SETMETATABLE && n == 2 && vm.tr.new_table(args[0]) && vm.at(abs + a + 2).tag == TAB {
+            let m = vm.at(abs + a + 2)
+            if vm.t.v[m.bits].get_str(vm.mm[M_GC].to_u64()).tag != NIL || vm.t.v[m.bits].get_str(vm.mm[M_MODE].to_u64()).tag != NIL { vm.tr.stop("special metatable"); return }
+            let mk = vm.tr.k(m)
+            let _ = vm.tr.emit(IR_EQ, 0, args[1], mk, 0)
+            // It stays one that needs nothing special.
+            for e in [M_GC, M_MODE] { let name = vm.mm[e].to_u64(); let _ = vm.tr.emit(IR_LACKS, 0, mk, 0, name) }
+            let _ = vm.tr.emit(IR_SETMETA, 0, args[0], mk, 0)
+            vm.rec_result(o + a, want, args[0])
+            return
+        }
+        let id = fun.bits.to_u32()
+        if (id == N_PAIRS || id == 5) && n >= 1 && want > 0 && vm.at(abs + a + 1).tag == TAB && !vm.tr.new_table(args[0]) {
+            if id == N_PAIRS {
+                let m = vm.t.v[vm.at(abs + a + 1).bits].meta
+                let _ = vm.tr.emit(IR_META, 0, args[0], 0, m.to_u64())
+                if m != 0 {
+                    let name = vm.mm[M_PAIRS].to_u64()
+                    if vm.t.v[m].get_str(name).tag != NIL { vm.tr.stop("__pairs"); return }
+                    let mk = vm.tr.k(Value.obj(TAB, m))
+                    let _ = vm.tr.emit(IR_LACKS, 0, mk, 0, name)
+                }
+            }
+            let g = vm.tr.k(Value.obj(NAT, if id == N_PAIRS { N_NEXT } else { N_IPAIRS }))
+            vm.rec_result(o + a, want, g)
+            if want > 1 { vm.tr.set(o + a + 1, args[0]) }
+            if want > 2 && id == 5 { let zero = vm.tr.k(Value.int(0)); vm.tr.set(o + a + 2, zero) }
+            return
+        }
+        let x = if n > 0 { vm.at(abs + a + 1) } else { VNIL }
+        let v: u32 = 0
+        if id >= N_BIT && id < N_BIT + 11 && n >= 1 {
+            let whole = true
+            for y in 0..n { if vm.at(abs + a + 1 + y).tag != INT { whole = false } }
+            if whole { v = vm.tr.bit(id - N_BIT, args) }
+        }
+        if n >= 1 && x.is_num() {
+            if id == N_SQRT { let y = vm.rec_float(args[0]); v = vm.tr.emit(IR_SQRT, FLT, y, 0, 0) }
+            else if id == N_FLOOR || id == N_CEIL {
+                let y = if x.tag == FLT { std.f64.floor(std.f64.from_bits(x.bits)) } else { 0.0 }
+                if x.tag == INT { v = args[0] } else if y > -9.0e18 && y < 9.0e18 { v = vm.tr.emit(if id == N_FLOOR { IR_FLOOR } else { IR_CEIL }, INT, args[0], 0, 0) }
+            } else if id >= N_EXP && id <= N_ACOS || id == N_LOG && n == 1 {
+                let c = vm.libm[c_name(id)]
+                if c > 1 { let y = vm.rec_float(args[0]); v = vm.tr.emit(IR_CMATH, FLT, y, 0, c) }
+            } else if id == N_ABS { v = vm.tr.emit(IR_ABS, x.tag, args[0], 0, 0) }
+            else if (id == N_MAX || id == N_MIN) && n == 2 && vm.at(abs + a + 2).tag == x.tag { v = vm.tr.emit(if id == N_MAX { IR_MAX } else { IR_MIN }, x.tag, args[0], args[1], 0) }
+        }
+        if id == N_TYPE && n >= 1 {
+            // The type is a guard already.
+            let name = vm.str(type_name(x.tag))
+            if vm.t.phase == GC_MARK { vm.mark(name) }
+            let y = vm.tr.k(name)
+            vm.rec_result(o + a, want, y)
+            return
+        }
+        if n >= 1 && x.tag == STR {
+            v = vm.rec_string(id, abs + a, args, want)
+            if vm.tr.wait != 0 || !vm.tr.on { vm.tr.want = want; if vm.tr.wait != 0 { vm.tr.wait = (o + a).to_u32() + 1 }; return }
+        }
+        if v == 0 { vm.tr.stop("built-in function $id"); return }
+        vm.rec_result(o + a, want, v)
+        return
+    }
+    if fun.tag == TAB && !tail {
+        let (m, rm) = vm.rec_method(fun, r, M_CALL)
+        if m.is_nil() { vm.tr.stop("call of something else"); return }
+        let all: Vec<u32> = [r]
+        for x in 0..n { all.push(args[x]) }
+        vm.rec_enter(m, rm, all, Level { base: (o + a + 1).to_u32(), want, pc: f.pc, cl: 0, n: 0, tail: false, cont: C_CALL, cdst: 0, ext: 1 })
+        return
+    }
+    if tail {
+        let l = vm.tr.levels[vm.tr.levels.len() - 1]
+        l.tail = true
+        l.ext = 0
+        vm.rec_enter(fun, r, args, l)
+        return
+    }
+    vm.rec_enter(fun, r, args, Level { base: (o + a + 1).to_u32(), want, pc: f.pc, cl: 0, n: 0, tail: false, cont: C_CALL, cdst: 0, ext: 0 })
+}
+/// Goes on in function `fun`, which `r` has, as `level` says.
+fn Vm.rec_enter(mut vm: Vm, fun: Value, r: u32, args: Vec<u32>, level: Level) {
+    if fun.tag != FN || vm.clos[fun.bits].proto >= NATIVE { vm.tr.stop("call of something else"); return }
+    let n = args.len()
+    let l = level
+    l.cl = fun.bits.to_u32()
+    l.n = n.to_u32()
+    let p = vm.clos[fun.bits].proto
+    vm.tr.protos.push(p)
+    if vm.tr.levels.len() >= 8 { vm.tr.stop("deep calls"); return }
+    if vm.protos[p].ups.len() > 0 {
+        let c = vm.tr.k(fun)
+        let _ = vm.tr.emit(IR_EQ, 0, r, c, 0)
+        let _ = vm.tr.emit(IR_PROTO, 0, c, 0, p.to_u64())
+    } else { let _ = vm.tr.emit(IR_PROTO, 0, r, 0, p.to_u64()) }
+    vm.tr.open = 0
+    let to = l.base.to_u64() - 1
+    for x in to..vm.tr.now.len() { vm.tr.now[x] = 0 }
+    vm.tr.set(to, r)
+    for x in 0..n { vm.tr.set(to + 1 + x, args[x]) }
+    // A tail call takes the caller's place, once it is sure to happen.
+    if l.tail { vm.tr.levels.truncate(vm.tr.levels.len() - 1) }
+    vm.tr.levels.push(l)
+    if vm.hot[p].flags & F_VARARG != 0 { vm.tr.stop("vararg function"); return }
+    let nil = vm.tr.k(VNIL)
+    let x = n
+    while x < vm.hot[p].params.to_u64() { vm.tr.set(to + 1 + x, nil); x += 1 }
+}
+
+/// Back at the start: the recorded round goes through `emit` again, with what it left in the slots.
+fn Trace.close(mut t: Trace) {
+    t.on = false
+    let n = t.ir.len()
+    let end: Vec<u32> = t.now.clone()
+    // What each recorded instruction is in the next round.
+    let sub: Vec<u32> = Vec.filled<u32>(n, 0)
+    t.on = true
+    t.pc = t.head
+    t.open = 0
+    let _ = t.raw(IR_LOOP, 0, 0, 0, 0)
+    t.loop_at = n.to_u32()
+    for i in 1..n {
+        let x = t.ir[i]
+        if x.op == IR_K { sub[i] = i.to_u32(); continue }
+        if i >= t.ahead.0 && i < t.ahead.1 { continue }
+        // Only if it is the same list or string in the next round.
+        if x.op == IR_BOUND || x.op == IR_WITHIN { let done = false; for s in t.sure { if s.to_u64() == i && sub[x.a] == x.a { done = true } }; if done { continue } }
+        if x.op == IR_SLOT { sub[i] = if x.k < end.len() && end[x.k] != 0 { end[x.k] } else { i.to_u32() }
+            if t.ir[sub[i]].t != x.t { t.stop("a variable's type changes"); return }
+            continue
+        }
+        if x.snap != NONE {
+            let was = t.snaps[x.snap]
+            t.pc = was.pc
+            t.levels = was.levels.clone()
+            t.open = was.open
+            // Slots that only the last round has set keep that.
+            t.now = end.clone()
+            for s in 0..was.slots.len() { let (slot, r) = was.slots[s]; t.now[slot] = sub[r] }
+        }
+        let a = if x.op == IR_NODE || x.a != 0 { sub[x.a] } else { 0 }
+        let b = if x.op == IR_NODE || x.op == IR_CAP || x.b == 0 { x.b } else { sub[x.b] }
+        // The same place in other lists: the first round has seen that it is no less than 1.
+        let among = x.op == IR_BOUND && x.k == 0 && b == x.b && a > t.loop_at && t.ir[a].op == IR_ALEN
+        let r = if among && t.ir[b].op == IR_OFS { t.emit(IR_AMONG, 0, t.ir[a].a, t.ir[b].a, 0) }
+            else if among && t.ir[b].op == IR_K && t.ir[b].k < 1 << 31 {
+                let at = t.k(Value { tag: INT, bits: t.ir[b].k / t.unit + 1 })
+                t.emit(IR_AMONG, 0, t.ir[a].a, at, 0)
+            } else { t.emit(x.op, x.t.to_u32(), a, b, x.k) }
+        sub[i] = r
+        if r > t.loop_at { for g in t.rounds { if g.to_u64() == i { t.stop("a loop inside changes") } } }
+        if x.op == IR_EQ && x.k == 1 && r > t.loop_at { t.stop("a string changes") }
+        if !t.on { return }
+    }
+    for i in 1..n { if t.ir[i].op == IR_K || t.ir[i].op == IR_NODE || t.ir[i].op == IR_ELEM || t.ir[i].op == IR_HERE || sub[i] == i.to_u32() { sub[i] = 0 } }
+    let need = t.needed(sub, n)
+    for i in 1..n { if need[i] { let _ = t.raw(IR_PHI, t.ir[i].t.to_u32(), i.to_u32(), sub[i], 0) } }
+    t.on = false
+    t.why = "done"
+}
+/// Which values of the first round have to become those in `sub` for the next one: what the repeated part reads, and what
+/// one of these becomes, as when two variables swap.
+pub fn Trace.needed(t: Trace, sub: Vec<u32>, n: u64) -> Vec<bool> {
+    let need: Vec<bool> = Vec.filled<bool>(n, false)
+    for i in 1..n {
+        if sub[i] == 0 || need[i] || !t.used(i.to_u32(), n) { continue }
+        let r = i
+        while r < n && sub[r] != 0 && !need[r] { need[r] = true; r = sub[r].to_u64() }
+    }
+    need
+}
+/// Whether the repeated part reads instruction `r` of the first round.
+pub fn Trace.used(t: Trace, r: u32, n: u64) -> bool {
+    for i in n..t.ir.len() {
+        let x = t.ir[i]
+        if x.op == IR_PHI { continue }
+        if x.op == IR_LOAD || x.op == IR_STORE || x.op == IR_THERE {
+            let y = t.ir[x.a]
+            if (y.op == IR_NODE || y.op == IR_ELEM || y.op == IR_HERE) && (y.a == r || (y.op == IR_ELEM && y.b == r)) { return true }
+        }
+        if x.a == r || (x.b == r && x.op != IR_NODE && x.op != IR_CAP) { return true }
+        if x.snap != NONE { for k in 0..t.snaps[x.snap].slots.len() { if t.snaps[x.snap].slots[k].1 == r { return true } } }
+    }
+    // Part of a table that goes round without being made.
+    for i in 1..n { let x = t.ir[i]; if x.op == IR_STORE && x.b == r && t.ir[x.a].op == IR_NEWKEY && t.used(t.ir[x.a].a, n) { return true } }
+    false
+}

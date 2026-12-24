@@ -142,7 +142,7 @@ pub fn undump(mut strs: Strs, s: [u8], _source: u32) -> Vec<Proto> fails { std.M
             if k >= n { fail std.Malformed { at: c.at } }
             p.kids.push(k.to_u32())
         }
-        for _i in 0..c.count(s, 7)? { p.ups.push(UpDesc { name: c.str(s, names)?, in_stack: c.byte(s)? != 0, idx: c.byte(s)?, kind: c.byte(s)? }) }
+        for _i in 0..c.count(s, 7)? { p.ups.push(UpDesc { name: c.str(s, names)?, in_stack: c.byte(s)? != 0, idx: c.byte(s)?, kind: c.byte(s)?, fixed: 0 }) }
         for _i in 0..c.count(s, 4)? { p.lines.push(c.word(s, 4)?.to_u32()) }
         for _i in 0..c.count(s, 12)? { p.locs.push(LocVar { name: c.str(s, names)?, from: c.word(s, 4)?.to_u32(), to: c.word(s, 4)?.to_u32() }) }
         list.push(move p)

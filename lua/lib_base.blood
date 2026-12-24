@@ -95,6 +95,8 @@ fn Vm.finish_load(mut vm: Vm, a: Args, src: [u8], name: [u8], mode: Value, env: 
     let f = vm.load(src, name, text, binary)?
     if env.tag != ABSENT && vm.clos[f.bits].up.len() > 0 {
         let u = vm.clos[f.bits].up[0]
+        // It is new: no machine code knows it.
+        vm.ups[u].fixed = false
         vm.set_up(u, env)
     }
     vm.ret(a, f)
@@ -391,7 +393,7 @@ fn Vm.table_like(mut vm: Vm, a: Args, i: u64, what: u32) -> Value fails { Throw 
 
 /// With `changed`, as the collector may be half-way through the table.
 @inline(always)
-fn Vm.sort_swap(mut vm: Vm, w: u32, i: u64, j: u64) { vm.t.changed(mut vm.gc, w.to_u64()); vm.t.v[w].arr.swap(i, j) }
+fn Vm.sort_swap(mut vm: Vm, w: u32, i: u64, j: u64) { vm.t.changed(mut vm.gc, w.to_u64()); vm.t.v[w].swap(i, j) }
 
 /// A table that plain reads and writes serve in full.
 fn Vm.plain(vm: Vm, v: Value) -> bool { v.tag == TAB && vm.t.v[v.bits].meta == 0 }
@@ -410,12 +412,12 @@ pub fn Vm.t_insert(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let pos = vm.need_int(a, 2)?
     if pos.wrapping_sub(1).to_u64() >= e.to_u64() && !vm.old { fail vm.arg_error(2, "position out of bounds") }
     let v = vm.arg(a, 3)
-    if vm.plain(t) && pos >= 1 && pos < e && e.to_u64() == vm.t.v[t.bits].arr.len() + 1 {
+    if vm.plain(t) && pos >= 1 && pos < e && e.to_u64() <= vm.t.v[t.bits].slots() + 1 {
         // Everything moves within the array part.
         vm.t.changed(mut vm.gc, t.bits)
-        let last = vm.t.v[t.bits].arr[(e - 2).to_u64()]
-        vm.t.v[t.bits].arr.copy_within(pos.to_u64(), pos.to_u64() - 1, (e - 1 - pos).to_u64())
-        vm.t.v[t.bits].arr[(pos - 1).to_u64()] = v
+        let last = vm.t.v[t.bits].at((e - 2).to_u64())
+        vm.t.v[t.bits].shift(pos.to_u64(), pos.to_u64() - 1, (e - 1 - pos).to_u64())
+        vm.t.v[t.bits].put((pos - 1).to_u64(), v)
         vm.t.fresh += vm.t.v[t.bits].set_int(e, last)
         if v.is_nil() { vm.t.v[t.bits].set_slot((pos - 1).to_u64(), v) }
         return 0
@@ -436,9 +438,9 @@ pub fn Vm.t_remove(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let pos = vm.opt_int(a, 2, size)?
     if vm.old && (pos < 1 || pos > size) { return 0 }
     if a.n >= 2 && pos != size && pos.wrapping_sub(1).to_u64() > size.to_u64() { fail vm.arg_error(2, "position out of bounds") }
-    if vm.plain(t) && size > 0 && pos >= 1 && pos <= size && size.to_u64() <= vm.t.v[t.bits].arr.len() {
-        let v = vm.t.v[t.bits].arr[(pos - 1).to_u64()]
-        if pos < size { vm.t.v[t.bits].arr.copy_within((pos - 1).to_u64(), pos.to_u64(), (size - pos).to_u64()) }
+    if vm.plain(t) && size > 0 && pos >= 1 && pos <= size && size.to_u64() <= vm.t.v[t.bits].slots() {
+        let v = vm.t.v[t.bits].at((pos - 1).to_u64())
+        if pos < size { vm.t.v[t.bits].shift((pos - 1).to_u64(), pos.to_u64(), (size - pos).to_u64()) }
         vm.t.v[t.bits].set_slot((size - 1).to_u64(), VNIL)
         return vm.ret(a, v)
     }
@@ -563,17 +565,18 @@ fn Vm.t_sort(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let _ = vm.push(Value.obj(TAB, w))
     let nn = n.to_u64()
     vm.t.reserve(w.to_u64(), nn, 0)
+    vm.t.v[w].widen_to(nn)
     for i in 1..nn + 1 {
         let v = if vm.plain(t) { vm.t.v[t.bits].get_int(i.to_i64()) } else { vm.get(t, Value.int(i.to_i64()))? }
-        vm.t.v[w].arr.push(v)
+        vm.t.v[w].put(i - 1, v)
     }
     vm.t.v[w].n = nn.to_u32()
     if f.tag == NIL && vm.all_ints(w) {
         // Equal integers are the same, so that any order of comparing them will do.
         let v: Vec<i64> = Vec.with_capacity<i64>(nn)
-        for i in 0..nn { v.push(vm.t.v[w].arr[i].as_int()) }
+        for i in 0..nn { v.push(vm.t.v[w].at(i).as_int()) }
         std.slice.sort_i64(mut v)
-        for i in 0..nn { vm.t.v[w].arr[i] = Value.int(v[i]) }
+        for i in 0..nn { vm.t.v[w].put(i, Value.int(v[i])) }
     } else {
         // One nested call for all the comparisons.
         let nest = vm.nest()?
@@ -583,7 +586,7 @@ fn Vm.t_sort(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
         if !fine { fail vm.error("invalid order function for sorting") }
     }
     for i in 0..nn {
-        let v = vm.t.v[w].arr[i]
+        let v = vm.t.v[w].at(i)
         if vm.plain(t) { vm.t.wrote(mut vm.gc, t.bits, Value.int((i + 1).to_i64()), v); vm.t.fresh += vm.t.v[t.bits].set_int((i + 1).to_i64(), v) } else { vm.set(t, Value.int((i + 1).to_i64()), v)? }
     }
     0
@@ -599,7 +602,7 @@ fn Vm.sort_less(mut vm: Vm, f: Value, x: Value, y: Value) -> bool needs { Sys } 
 }
 
 fn Vm.all_ints(vm: Vm, w: u32) -> bool {
-    for i in 0..vm.t.v[w].arr.len() { if vm.t.v[w].arr[i].tag != INT { return false } }
+    for i in 0..vm.t.v[w].n.to_u64() { if vm.t.v[w].at(i).tag != INT { return false } }
     true
 }
 
@@ -608,29 +611,30 @@ fn Vm.quicksort(mut vm: Vm, w: u32, f: Value, lo0: u64, up0: u64, rnd0: u64) -> 
     let lo = lo0
     let up = up0
     let rnd = rnd0
+    let packed = vm.t.packed
     while lo < up {
-        if vm.sort_less(f, vm.t.v[w].arr[up], vm.t.v[w].arr[lo])? { vm.sort_swap(w, lo, up) }
+        if vm.sort_less(f, in_cells(vm.t.v[w].arr, up, packed), in_cells(vm.t.v[w].arr, lo, packed))? { vm.sort_swap(w, lo, up) }
         if up - lo == 1 { return true }
         let p = (lo + up) / 2
         if up - lo >= 100 && rnd != 0 {
             let r4 = (up - lo) / 4
             p = (rnd ^ lo ^ up) % (r4 * 2) + (lo + r4)
         }
-        if vm.sort_less(f, vm.t.v[w].arr[p], vm.t.v[w].arr[lo])? { vm.sort_swap(w, p, lo) }
-        else if vm.sort_less(f, vm.t.v[w].arr[up], vm.t.v[w].arr[p])? { vm.sort_swap(w, p, up) }
+        if vm.sort_less(f, in_cells(vm.t.v[w].arr, p, packed), in_cells(vm.t.v[w].arr, lo, packed))? { vm.sort_swap(w, p, lo) }
+        else if vm.sort_less(f, in_cells(vm.t.v[w].arr, up, packed), in_cells(vm.t.v[w].arr, p, packed))? { vm.sort_swap(w, p, up) }
         if up - lo == 2 { return true }
-        let pivot = vm.t.v[w].arr[p]
+        let pivot = in_cells(vm.t.v[w].arr, p, packed)
         vm.sort_swap(w, p, up - 1)
         let i = lo
         let j = up - 1
         loop {
             i += 1
-            while vm.sort_less(f, vm.t.v[w].arr[i], pivot)? {
+            while vm.sort_less(f, in_cells(vm.t.v[w].arr, i, packed), pivot)? {
                 if i == up - 1 { return false }
                 i += 1
             }
             j -= 1
-            while vm.sort_less(f, pivot, vm.t.v[w].arr[j])? {
+            while vm.sort_less(f, pivot, in_cells(vm.t.v[w].arr, j, packed))? {
                 if j < i || j == 0 { return false }
                 j -= 1
             }

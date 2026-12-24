@@ -87,6 +87,36 @@ for _, body in ipairs(bodies) do
   end end
   end
 end
+-- What goes round in a hot loop: the last round's value next to this one's, also inside tables that are never made.
+do
+  local V = {} V.__index = V
+  V.__add = function(a, b) return setmetatable({ x = a.x + b.x }, V) end
+  local function last(a, x) for i = 1, 150 do if i < 77 then a = x + i end x = i end return a, x end
+  local function pairs_of(n) local o, p = V.__add({ x = 0 }, { x = 1 }), { x = 0 } for i = 1, n do p = o o = o + p end return o.x, p.x end
+  local function text(s) local n = 0 for i = 1, 300 do n = n + #s:sub(i % 9 - 4, i % 7) + (s:byte(i % 5 + 1) or 0) end return n end
+  local function errors() local n = 0 for i = 1, 300 do local ok, e = pcall(function(x) if x % 50 == 0 then error(x, 0) end return x end, i) n = n + (ok and 1 or e) end return n end
+  for _ = 1, 5 do
+    local a, x = last(1, -1.5) assert(a == 151 and x == 150)
+    a, x = pairs_of(200) assert(a == 0 and x == 1 << 63 or a == 0 and x == 0)
+    a, x = pairs_of(50) assert(a == 1 << 50 and x == 1 << 49)
+    assert(text("hello world") == 32267 and errors() == 294 + 1050)
+  end
+end
+
+-- Recursion that is copied into itself still ends with the stack.
+do
+  local function down(n) if n == 0 then return 0 end return 1 + down(n - 1) end
+  local function deep() return 1 + deep() end
+  for _ = 1, 3 do assert(down(150000) == 150000) local ok, e = pcall(deep) assert(not ok and e:find("stack overflow")) end
+  -- Two functions that call each other.
+  local odd
+  local function even(n) if n == 0 then return true end local r = odd(n - 1) return r end
+  function odd(n) if n == 0 then return false end local r = even(n - 1) return r end
+  for n = 1, 300 do assert(even(n) == (n % 2 == 0) and odd(n) == (n % 2 == 1)) end
+  -- Here each level leaves the machine code, since `deep` is a variable of another thread.
+  for _ = 1, 3 do local ok, e = coroutine.resume(coroutine.create(deep)) assert(not ok and e:find("stack overflow")) end
+end
+
 print(count .. " results are the same compiled and interpreted")
 
 -- What a loop knows of `math` has to go when a program changes it, however it does that.

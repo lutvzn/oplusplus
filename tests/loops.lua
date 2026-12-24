@@ -1,0 +1,473 @@
+-- Hot loops and calls. tests/run.sh compares what this prints with C Lua.
+-- Loops over tables of every shape, long enough to be compiled as a whole.
+do
+  local function sum(t, f)
+    local n, s = 0, 0
+    for k, v in f(t) do n = n + 1 s = s + (tonumber(v) or 1) if n > 9999 then error("endless") end end
+    return n .. ":" .. s
+  end
+  local function count(t) local n = 0 for k, v in next, t do n = n + 1 if n > 9999 then error("endless") end end return n end
+  local shapes = {
+    {}, {1}, {1, 2, 3}, {[0] = 5}, {[0] = 5, 1, 2, 3}, {[-1] = 7, [0] = 5, 1, 2}, {x = 1}, {x = 1, y = 2, z = 3},
+    {1, 2, 3, x = 4, y = 5}, {1, nil, 3}, {1, nil, 3, x = 9}, {[1.5] = 1, [2.5] = 2}, {[true] = 1, [false] = 2},
+    {[100] = 1, [200] = 2, [300] = 3}, {x = 1.5, y = 2, z = 3.5}, {1.5, 2, 3.5}, {1, 2, 3, [5] = 5, [6] = 6},
+  }
+  local big, list, holes = {}, {}, {}
+  for i = 1, 200 do big["k" .. i] = i list[i] = i holes[i] = i holes["h" .. i] = i end
+  for i = 3, 200, 3 do holes[i] = nil holes["h" .. i] = nil end
+  shapes[#shapes + 1] = big shapes[#shapes + 1] = list shapes[#shapes + 1] = holes
+  for i = 1, #shapes do
+    local t, seen = shapes[i], {}
+    for r = 1, 150 do
+      local s = sum(t, pairs) .. " " .. sum(t, ipairs) .. " " .. count(t)
+      if not seen[s] then seen[s] = true print(i, r, s) end
+    end
+  end
+  -- Short ones in a long one.
+  local s = 0
+  for r = 1, 3000 do
+    for _, v in pairs(shapes[r % #shapes + 1]) do s = s + v end
+    for _, v in ipairs(shapes[r % #shapes + 1]) do s = s + v * 2 end
+  end
+  print(s)
+  -- Values change and fields go away on the way.
+  for r = 1, 60 do
+    local t = {}
+    for i = 1, 40 do t["a" .. i] = i t[i] = i end
+    for k, v in pairs(t) do t[k] = v + 1 end
+    for k, v in pairs(t) do if v % 2 == 0 then t[k] = nil end end
+    local n, z = 0, 0
+    for k, v in pairs(t) do n = n + 1 z = z + v end
+    for k in pairs(t) do t[k] = nil end
+    if r % 20 == 0 then print(n, z, next(t)) end
+  end
+  -- A field is written through its name inside the loop.
+  local t, z = {a = 1, b = 2, c = 3, d = 4}, 0
+  for r = 1, 300 do for k, v in pairs(t) do t.b = t.b + 1 z = z + t.b if k ~= "b" then z = z + v end end end
+  print(z, t.b)
+  -- Metatables, one of which comes late.
+  local m = setmetatable({1, 2}, {__index = function(_, i) if i < 6 then return i * 10 end end})
+  local q = setmetatable({}, {__pairs = function(x) return function(_, k) k = (k or 0) + 1 if k < 5 then return k, k end end, x, nil end})
+  local e, late = setmetatable({x = 1, y = 2}, {__index = {z = 3}}), {x = 1, y = 2}
+  for r = 1, 400 do
+    z = 0
+    for _, v in ipairs(m) do z = z + v end
+    for _, v in pairs(q) do z = z + v end
+    for _, v in pairs(e) do z = z + v end
+    for _, v in pairs(late) do z = z + v end
+    if r == 300 then print(z) setmetatable(late, {__pairs = function() return next, {q = 7}, nil end}) end
+  end
+  print(z)
+  -- Out of the middle, with more variables than there are results; and a list that gets longer meanwhile.
+  local c = 0
+  for r = 1, 500 do for k, v, w in pairs(big) do if v == r % 200 + 1 then c = c + v + (w or 1) break end end end
+  for r = 1, 300 do local n = 0 for i, v in ipairs(list) do n = n + 1 if i == 200 and #list < 230 then list[#list + 1] = i end end c = c + n end
+  print(c)
+end
+-- Variables that inner functions use: never assigned to, assigned to later, and changed behind the compiler's back.
+do
+  local function fib(n) if n < 2 then return n end return fib(n - 1) + fib(n - 2) end
+  assert(fib(24) == 46368 and fib(20.0) == 6765.0 and math.type(fib(15.0)) == "float")
+  local calls = 0
+  local function f(x) return x + 1 end
+  local function g(x) calls = calls + 1 return f(x) end
+  local s = 0
+  for i = 1, 3000 do s = s + g(i) end
+  assert(s == 4504500 and calls == 3000)
+  for i = 1, 10 do local n, v = debug.getupvalue(g, i) if n == "f" then debug.setupvalue(g, i, function(x) return x * 2 end) end end
+  s = 0 for i = 1, 3000 do s = s + g(i) end
+  assert(s == 9003000)
+  local h = function(x) return -x end
+  local function k(x) return h(x) end
+  s = 0 for i = 1, 3000 do s = s + k(i) end
+  assert(s == -4501500)
+  h = function(x) return x end
+  s = 0 for i = 1, 3000 do s = s + k(i) end
+  assert(s == 4501500)
+end
+do -- joined and set through debug
+  local a, b = 1, 100
+  local function f() return a end
+  local function g() return b end
+  local s = 0 for i = 1, 3000 do s = s + f() end
+  assert(s == 3000)
+  debug.upvaluejoin(f, 1, g, 1)
+  s = 0 for i = 1, 3000 do s = s + f() end
+  assert(s == 300000)
+  local c = 5
+  local function q() return c end
+  s = 0 for i = 1, 3000 do s = s + q() end
+  assert(s == 15000)
+  for i = 1, 100 do local n = debug.getlocal(1, i) if n == "c" then debug.setlocal(1, i, 7) end if not n then break end end
+  s = 0 for i = 1, 3000 do s = s + q() end
+  assert(s == 21000, s)
+end
+do -- one function, many closures
+  local fs = {}
+  for i = 1, 20 do local up = i local n = tostring fs[i] = function(x) if x then return n(up) end return up + x_ end end
+  x_ = 1
+  local s = 0
+  for r = 1, 300 do for i = 1, 20 do s = s + fs[i]() + #fs[i](true) end end
+  assert(s == 300 * (210 + 20 + 31), s)
+  local mk = function(op) return function(a, b) return op(a, b) end end
+  local add, mul = mk(function(a, b) return a + b end), mk(function(a, b) return a * b end)
+  s = 0 for i = 1, 2000 do s = s + add(i, 1) - mul(i, 2) end
+  assert(s == -1999000, s)
+end
+do -- what a constant holds stays, and goes when it can
+  local weak = setmetatable({}, { __mode = "k" })
+  local function run()
+    local t = {} weak[t] = true
+    local function get() return t end
+    local n = 0 for i = 1, 3000 do if get() == t then n = n + 1 end end
+    return n
+  end
+  assert(run() == 3000) collectgarbage() collectgarbage()
+  assert(next(weak) == nil)
+end
+do -- _ENV that changes
+  local src = "local s = 0 for i = 1, 3000 do s = s + val end return s"
+  local f, g = load(src, "a", "t", { val = 2 }), load(src, "a", "t", { val = 3 })
+  assert(f() == 6000 and g() == 9000 and f() == 6000)
+  val = 1
+  local h = load("return function() local s = 0 for i = 1, 100 do s = s + val end return s end, function(e) _ENV = e end")
+  local get, set = h()
+  for i = 1, 50 do assert(get() == 100) end
+  set({ val = 4 })
+  for i = 1, 50 do assert(get() == 400) end
+  local k = load("local function f() local s = 0 for i = 1, 100 do s = s + val end return s end return f")()
+  for i = 1, 50 do assert(k() == 100) end
+  debug.setupvalue(k, 1, { val = 9 })
+  for i = 1, 50 do assert(k() == 900) end
+  local s = 0 for i = 1, 500 do val = val + 1 s = s + val end
+  assert(val == 501 and s == 125750) val = nil
+end
+do -- C's functions in a loop
+  local s, m = 0.0, 0
+  for i = 1, 2000 do s = s + math.sin(i) * math.cos(i / 2) + math.exp(-i / 100) + math.log(i) + (i / 10) ^ 1.5 + i ^ 2 + i ^ 0.5 m = m + i end
+  print(string.format("%.10g", s), m)
+  s = 0 for i = 1, 500 do local x = i % 7 / 7 s = s + math.tan(x) + math.asin(x) + math.acos(x) if i % 50 == 0 then s = s + math.sin(s) end end
+  print(string.format("%.10g", s))
+  local a, b, c, d, e, f, g, h, p, q = 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 1, 2
+  for i = 1, 900 do a = a + math.sin(b) b = b + c * .5 c = c - d * .1 d = d + e * .01 e = -e + f f = f + g * .001 g = g - h * .01 h = h + math.cos(a) p = p + q q = q ~ p end
+  print(string.format("%.10g %.10g %.10g %.10g %d %d", a, b, h, g, p, q))
+end
+do -- lists with nil, with and without a metatable
+  local t = {} for i = 1, 400 do t[i] = i end
+  for i = 2, 400, 2 do t[i] = nil end t[400] = 1
+  for r = 1, 3 do for i = 1, 400 do t[i] = r end end
+  local n = 0 for i = 1, 400 do n = n + t[i] end assert(n == 1200)
+  local log = 0
+  local u = setmetatable({}, { __newindex = function(t, k, v) log = log + 1 rawset(t, k, v) end })
+  for i = 1, 400 do u[i] = i end for i = 2, 398, 2 do u[i] = nil end
+  for i = 1, 400 do u[i] = true end
+  assert(log == 599, log)
+  local step = 3
+  local w = {} for i = 1, 3000 do w[i] = false end
+  for r = 1, 40 do for i = r, 3000, step do w[i] = 7 end end
+  n = 0 for i = 1, 3000 do if w[i] == 7 then n = n + 1 end end assert(n == 3000)
+end
+do -- numbers that are no longer whole
+  local function down(n, by) if n <= 0 then return n end return down(n - 1, by) end
+  for i = 1, 200 do assert(down(9, 1) == 0) end
+  assert(down(3.5) == -0.5) for i = 1, 200 do assert(down(3.5) == -0.5) end
+  assert(not pcall(down, {})) assert(down("4" + 0) == 0)
+  local big = math.maxinteger - 1
+  local function up(n, k) if k == 0 then return n end return up(n + 1, k - 1) end
+  for i = 1, 200 do assert(up(big, 3) == math.mininteger + 1) end
+  local mt = { __sub = function(a, b) return 0 end, __lt = function() return true end, __le = function(a, b) return false end }
+  assert(down(setmetatable({}, mt)) == 0)
+end
+do -- results of functions that are called in different ways
+  local function three(a) return a, a + 1, a + 2 end
+  local function none() end
+  local s = 0
+  for i = 1, 1000 do local x = three(i) local a, b, c, d = three(i) local t = { three(i) } none() local e = none() s = s + x + b + c + #t + (d and 1 or 0) + (e and 1 or 0) + select("#", three(i)) end
+  assert(s == 1000 * 500 * 3 + 1500 + 3000 + 6000, s)
+  local co = coroutine.wrap(function() for i = 1, 500 do coroutine.yield(three(i)) end return three(0) end)
+  local n = 0 for i = 1, 501 do local a, b, c = co() n = n + a + b + c end print(n)
+  assert(select("#", pcall(three, 1)) == 4)
+end
+do -- short loops in a long one: always as many rounds, then not
+  local function inner(n, stop)
+    local c = 0
+    for i = 1, 3000 do
+      for j = 1, i < stop and 3 or n do c = c + i % j if c % 1001 == 1000 then break end end
+      local w = 0 while w < 4 do w = w + 1 if w == n then c = c + 1 end end
+      repeat w = w - 1 until w < 1
+      for j = 1, 2 do for k = 1, 2 do c = c + j * k end end
+    end
+    return c
+  end
+  for _, n in ipairs { 0, 1, 3, 8, 30 } do print(n, inner(n, 1), inner(n, 2000), inner(n, 9000)) end
+end
+do -- From the random programs: a loop whose numbers stop being whole, in functions too long to be compiled again in
+-- the test build's small code area. It hung.
+local V = {} V.__index = V
+local function new(x) return setmetatable({x = x, n = 0}, V) end
+ function V.put(s, x) s.x = x return s end 
+local function show(v) return (tostring(v):gsub('0x%x+', '')) end
+local function out(...) local t = table.pack(...) for i = 1, t.n do t[i] = show(t[i]) end print(table.concat(t, ' ')) end
+local up = 0 local function count(d) up = up + d return up end
+G = 1 
+local function run0(s, q, n, m) local o, p, l, ok, k = new(0), new(2), {1, 2, 3, 4, 5, 6, 7}, true, 2 local w, h = {}, {a = 1, b = 2, c = 3}
+for i = 1, 300, 2 do
+ for _, a in ipairs{'a', 'b', 'c'} do local v = h[a] or 1 end end
+return s, q, n, m, o, p, l, ok, k, up, G end
+local function run1(s, q, n, m) local o, p, l, ok, k = new(2.5), new(2), {1, 2, 3, 4, 5, 6, 7}, true, 2 local w, h = {}, {a = 1, b = 2, c = 3}
+for i = 1, 200 do
+ w[i * 3 % 40 + 1] = 2
+ p = o:put((i // 2))
+ if #s < 2 then s = 'abcdefgh' end
+ if n ~= n or n > 1e9 or n < -1e9 then n = 1 end if up > 1e9 or up < -1e9 or up ~= up then up = 0 end if m ~= m or m > 1e9 or m < -1e9 then m = 1 end if #l > 50 then l = {1} end if h.d ~= h.d or (h.d or 0) > 1e9 or (h.d or 0) < -1e9 then h.d = 1 end for _, a in ipairs{'a', 'b', 'c'} do local v = h[a] or 1 if v ~= v or v > 1e9 or v < -1e9 then h[a] = 1 end end if G ~= G or G > 1e9 or G < -1e9 then G = 1 end if o.x ~= o.x or o.x > 1e9 or o.x < -1e9 then o = new(1) end if p.x ~= p.x or p.x > 1e9 or p.x < -1e9 then p = new(2) end end
+for i = 200, 1, -1 do
+ ok = pcall(fails, count(0), 7)
+ for a, v in pairs(l) do if type(v) == 'number' then n = n + v end end
+ if i % 10 == 0 then n = #s:sub(i % 20 - 9) end
+ m = 6
+ if #s < 2 then s = 'abcdefgh' end
+ if n ~= n or n > 1e9 or n < -1e9 then n = 1 end if up > 1e9 or up < -1e9 or up ~= up then up = 0 end if m ~= m or m > 1e9 or m < -1e9 then m = 1 end if #l > 50 then l = {1} end if h.d ~= h.d or (h.d or 0) > 1e9 or (h.d or 0) < -1e9 then h.d = 1 end for _, a in ipairs{'a', 'b', 'c'} do local v = h[a] or 1 if v ~= v or v > 1e9 or v < -1e9 then h[a] = 1 end end if G ~= G or G > 1e9 or G < -1e9 then G = 1 end if o.x ~= o.x or o.x > 1e9 or o.x < -1e9 then o = new(1) end if p.x ~= p.x or p.x > 1e9 or p.x < -1e9 then p = new(2) end end
+return s, q, n, m, o, p, l, ok, k, up, h.a, h.b, h.c, h.d, w[1], w[2], w[7], w[39], G end
+out(pcall(run1, 'abcdefghij', 'xy', 0, 1)) up, G = 0, 1
+out(pcall(run1, 'aé', 'aé', 1.5, 2)) up, G = 0, 1
+local function run2(s, q, n, m) local o, p, l, ok, k = new(1), new(0), {1, 2, 3, 4, 5, 6, 7}, true, 2 local w, h = {}, {a = 1, b = 2, c = 3}
+for i = 1, 200 do
+ for _, a in ipairs{'a', 'b', 'c'} do local v = h[a] or 1 end end
+return s, q, n, m, o, p, l, ok, k, up, G end
+G = nil
+end
+do -- One look at a list's length for a whole loop
+  local function fill(n) local t = {} for i = 1, n do t[i] = i end return t end
+  local function add(t, a, b, c) local s = 0 for i = a, b, c do s = s + (t[i] or 1000) end return s end
+  local function up(t, a, b) local s = 0 for i = a, b do s = s + (t[i] or 1000) + (t[i + 1] or 3) + (t[i - 1] or 7) end return s end
+  local function put(t, a, b, c) for i = a, b, c do t[i] = -i end local s = 0 for i = 1, #t do s = s * 3 % 1000003 + t[i] end return s end
+  local t = fill(1000)
+  for r = 1, 5 do
+    print(add(t, 1, 1000, 1), add(t, 1, 1000, 7), add(t, 1000, 1, -1), add(t, 1000, 1, -13), add(t, 3, 999, 2))
+    print(up(t, 2, 999), up(t, 1, 1000), up(t, -5, 1005))
+  end
+  -- Then some that go past either end.
+  for r = 1, 80 do
+    local s = add(t, 1, 1000 + r, 1) + add(t, 1 - r, 1000, 1) + add(t, 1000 + r, -r, -3) + add(t, 1, 1000 + r, r)
+    if r % 20 == 0 then print(r, s) end
+  end
+  for r = 1, 70 do local s = put(fill(500), 1, 500, r % 9 + 1) if r % 14 == 0 then print(s) end end
+  -- Steps whose size in bytes does not fit, or fits by accident.
+  local big = { 1 << 60, (1 << 60) + 1, -(1 << 60) + 1, math.maxinteger, math.mininteger, 1 << 32, 1 << 28 }
+  local function far(t, a, b, c) local s, n = 0, 0 for i = a, b, c do s = s + (t[i] or 1) n = n + 1 if n > 200 then break end end return s, n end
+  for r = 1, 60 do far(t, 1, 900, r) end
+  for _, c in ipairs(big) do
+    for r = 1, 70 do far(t, 1, math.maxinteger, c) far(t, 1, math.mininteger, c) end
+    print(far(t, 1, math.maxinteger, c)) print(far(t, 1, math.mininteger, c))
+    print(far(t, 1, math.maxinteger, 1)) print(far(t, 1000, math.mininteger, -1))
+  end
+  -- The list gets longer, shorter or a metatable while loops over it are hot.
+  local m = setmetatable({}, { __index = function(_, k) return k * 2 end, __newindex = function(t, k, v) rawset(t, k, v + 1) end })
+  local function append(t, n) for i = #t + 1, n do t[i] = i end return #t, t[n] end
+  for r = 1, 5 do print(append({}, 300)) print(append({ x = 1 }, 300)) print(append(setmetatable({}, getmetatable(m)), 300)) end
+  print(add(m, 1, 300, 1), add({}, 1, 300, 1))
+  local s = 0
+  for r = 1, 40 do local l = fill(100) for i = 1, 100 do s = s + l[i] if i == r * 3 then l[#l] = nil l[50] = nil end if not l[i + 1] then break end end end
+  print(s)
+  -- Rows that differ in length.
+  local rows = {} for i = 1, 60 do rows[i] = fill(i) end
+  local function tri(n) local s = 0 for i = 1, 60 do local r = rows[i] for j = 1, n or i do s = s + (r[j] or 0.5) end end return s end
+  for r = 1, 4 do print(tri(), tri(30), tri(61)) end
+end
+do -- Doubling
+  local x, y, z = 0.1, -0.0, 0 / 0
+  for i = 1, 300 do x = 2.0 * x - x * 0.999 y = y * 2.0 z = 2.0 * z end
+  print(x, y, 1 / y, z ~= z, 2.0 * math.huge)
+end
+do -- Functions made anew each time, and ones that only their captured variables tell apart
+  local function run(k) local function sq(x) return x * x + k end local function sum(n) local s = 0 for i = 1, n do s = s + sq(i) end return s end return sum(100) + sum(150) end
+  local s = 0 for k = 1, 60 do s = s + run(k) end print(s)
+  local fs = {} for k = 1, 50 do fs[k] = function(x) return x + k end end
+  local n = 0 for r = 1, 5 do for k = 1, 50 do local f = fs[k] for i = 1, 100 do n = n + f(i) end end end print(n)
+end
+do -- Lists that grow by one each round
+  local function fill(n, v) local t = {} for i = 1, n do t[i] = v or i end return t end
+  for r = 1, 4 do for _, n in ipairs { 0, 1, 2, 7, 60, 200, 5000 } do local t = fill(n) local u = fill(n, true) print(n, #t, t[n], t[n + 1], #u, u[n]) t[#t + 1] = "x" print(#t, t[#t], next({}, nil)) end end
+  local function both(n) local t, u = {}, {} for i = 1, n do t[i] = i u[i] = t[i] * 2 end return #t + #u, u[n] end
+  local function back(n) local t = {} for i = 1, n do t[i] = i if i > 1 then t[i - 1] = t[i] + t[i - 1] end end return #t, t[1], t[n] end
+  local function len(n) local t, s = {}, 0 for i = 1, n do t[i] = i s = s + #t end return s end
+  local function late(n) local t = { 1, 2, 3 } for i = 4, n do t[i] = t[i - 1] + t[i - 3] % 7 end return #t, t[n] end
+  local function twice(n) local t = {} for i = 1, n do t[i] = 1 t[i] = i end return #t, t[n] end
+  local function alias(n) local t = {} local u = t for i = 1, n do t[i] = i if u[i] ~= i then error("lost") end end return #u end
+  local function wrong(n, k) local t = {} for i = 1, n do t[i ~= k and i or 1] = i end local c = 0 for _ in pairs(t) do c = c + 1 end return c, t[1], t[k + 1] end
+  local function start(a, n) local t = {} for i = a, n do t[i] = i end local c = 0 for _ in pairs(t) do c = c + 1 end return c, t[n] end
+  local function mixed(n) local t = {} for i = 1, n do if i % 3 == 0 then t[i] = i * 0.5 elseif i % 3 == 1 then t[i] = "s" .. i else t[i] = { i } end end return #t, t[n - n % 3], t[n - n % 3 - 2], t[n - n % 3 - 1][1] end
+  local function while_(n) local t, i = {}, 0 while i < n do i = i + 1 t[i] = i end return #t, i end
+  for r = 1, 6 do print(both(300)) print(back(300)) print(len(300)) print(late(300)) print(twice(300)) print(alias(300)) print(wrong(300, 250)) print(start(1, 90)) print(start(2, 90)) print(start(-3, 90)) print(mixed(300)) print(while_(300)) end
+  -- Another table in the same loop, and one that is swapped for another
+  local function swap(n) local t, a, b = {}, {}, {} for i = 1, n do if i == 150 then a = t t = {} for j = 1, i - 1 do t[j] = -j end end t[i] = i end return #t, #a, t[1], t[n] end
+  for r = 1, 5 do print(swap(300)) end
+  local m = setmetatable({}, { __newindex = function(t, k, v) rawset(t, k, v * 2) end })
+  for i = 1, 300 do m[i] = i end print(#m, m[1], m[300])
+  local e = {} print(pcall(function() for i = 1, 300 do e[i] = i if i == 222 then error("stop") end end end)) print(#e)
+  local co = coroutine.wrap(function() local t = {} for i = 1, 300 do t[i] = i if i % 100 == 0 then coroutine.yield(#t) end end end) print(co(), co(), co())
+end
+do -- Constant steps other than 1
+  local function fill(n) local t = {} for i = 1, n do t[i] = i * i end return t end
+  local function down(t) local s = 0 for i = #t, 1, -1 do s = s * 3 % 1000003 + t[i] end return s end
+  local function by3(t) local s = 0 for i = 1, #t, 3 do s = s * 3 % 1000003 + t[i] end return s end
+  local function by7(t) local s = 0 for i = #t, 1, -7 do s = s * 3 % 1000003 + t[i] if s % 1000 == 999 then s = s + i end end return s end
+  local function find(t, v) for i = #t, 1, -1 do if t[i] == v then return i end end end
+  local function shift(t) for i = #t, 2, -1 do t[i] = t[i - 1] end return t[2], t[#t] end
+  local function past(t) local n = 0 for i = #t, -5, -2 do if t[i] then n = n + i end end return n end
+  local function count(t) local i, s = #t, 0 while i > 0 do s = s * 3 % 1000003 + t[i] i = i - 1 end return s, i end
+  local function two(t) local i, s = #t, 0 while i > 1 do if t[i] - t[i - 1] > 500 then s = s + i end i = i - 2 end return s, i end
+  local function until_(t, v) local i = #t repeat i = i - 1 until t[i] == v or not t[i] return i end
+  local function up(t) local i, s = 1, 0 while t[i] do s = s + t[i] i = i + 3 end return s, i end
+  for r = 1, 5 do print(count(fill(400))) print(two(fill(400))) print(until_(fill(400), 49), until_(fill(400), 5)) print(up(fill(400))) end
+  for r = 1, 5 do local t = fill(400) print(down(t), by3(t), by7(t), find(t, 49), find(t, 9801), find(t, 5), shift(t)) print(past(t)) end
+end
+local s = 0
+local function gen(n) return coroutine.wrap(function(a) for i = 1, n do a = coroutine.yield(i, a) end return "end" end) end
+for r = 1, 50 do local g = gen(50) for i = 1, 50 do local x, y = g(i) s = s + x + (y or 0) end assert(g() == "end") end
+-- Captured and to-be-closed variables on one side, the other or both
+local function cap(both)
+  local u, log = 0, {}
+  local co = coroutine.wrap(function() local v = 0 local f = function() v = v + 1 u = u + v end local c <close> = setmetatable({}, { __close = function() log[#log + 1] = v end }) for i = 1, 60 do f() coroutine.yield(v) end end)
+  if both then local d <close> = setmetatable({}, { __close = function() log[#log + 1] = "d" end }) local g = function() u = u + 1 end for i = 1, 60 do g() co() end else for i = 1, 60 do co() end end
+  co() return u, #log, log[1], log[2]
+end
+for r = 1, 4 do print(cap(true)) print(cap(false)) end
+local ring = {} for i = 1, 5 do ring[i] = coroutine.wrap(function(x) local k = 0 local h = i % 2 == 0 and function() k = k + x end while true do if h then h() end x = coroutine.yield(k + x) end end) end
+for i = 1, 500 do s = s + ring[i % 5 + 1](i) end print(s)
+local function nest(d, n) if d == 0 then return n end local c = coroutine.wrap(function() local t = 0 for i = 1, 3 do t = t + nest(d - 1, i) coroutine.yield(t) end end) return c() + c() + c() end
+print(nest(5, 1)) collectgarbage() print(pcall(coroutine.wrap(function() local q <close> = setmetatable({}, { __close = function() print "closed" end }) coroutine.yield() error "x" end)))
+do -- Arithmetic on list elements, on either side and more than once
+  local a, b, z = {}, {}, {} for i = 1, 300 do a[i] = i * 0.37 - 20 b[i] = 50.25 - i * 0.11 z[i] = i end
+  local function all(a, b)
+    local s, p, q, r, t, u, v = 0.0, 0.0, 0.0, 1.0, 0.5, 0.0, 0.0
+    for i = 1, 300 do
+      s = s + a[i] * b[i] p = p + (a[i] - b[i]) q = q + b[i] / (a[i] + 1000.0) r = a[i] / 3.0 - r t = 2.0 - a[i] + t * 0.5
+      u = u + a[i] * a[i] v = b[i] - v v = b[i] * 0.5 + v * 0.25 b[i] = b[i] + a[i] * 0.001 u = 7.5 / (a[i] * a[i] + 1.0) + u
+    end
+    return s, p, q, r, t, u, v
+  end
+  for i = 1, 5 do print(all(a, b)) end
+  print(pcall(all, z, b)) a[200] = 3 print(all(a, b)) a[200] = "4" print(all(a, b)) a[200] = {} print(pcall(all, a, b))
+  local m = {} for i = 1, 30 do m[i] = {} for j = 1, 30 do m[i][j] = (i - j) / 7 end end
+  local function mul(m, n) local s = 0.0 for i = 1, 30 do for j = 1, 30 do local x = 0.0 for k = 1, 30 do x = x + m[i][k] * n[k][j] end s = s * 0.5 + x end end return s end
+  for i = 1, 4 do print(mul(m, m)) end m[17][5] = 2 print(mul(m, m)) m[9][9] = nil print(pcall(mul, m, m))
+end
+do -- Bytes compared with a constant, and what is known when a comparison fails
+  local s = ("hello, w\0rld\255 "):rep(40)
+  local function count(s, x) local c = 0 for i = 1, #s do if s:byte(i) == 111 then c = c + 1 end end return c end
+  local function find(s) for i = 1, #s do local b = s:byte(i) if b == 119 then return i, b end end end
+  local function later(s) local t, last = 0, 0 for i = 1, #s do local b = s:byte(i) if b ~= 44 then t = t + 1 else last = last + b * i end end return t, last end
+  local function ends(s) local n, z = 0, 0 for i = #s, 1, -1 do local b = s:byte(i) if b == 0 then z = z + i elseif b == 255 then n = n + b end end return n, z end
+  local function big(s) local n = 0 for i = 1, #s do if s:byte(i) == 367 or s:byte(i) == -145 then n = n + 1 end end return n end
+  local function known(t) local r = {} for i = 1, #t do local v = t[i] if v == 7 then r[#r + 1] = v end if v == 1 << 40 then r[#r + 1] = v + 1 end end return table.concat(r, " ") end
+  local t = {} for i = 1, 400 do t[i] = i % 90 == 0 and 7 or i % 133 == 0 and 1 << 40 or i + 1000 end
+  for r = 1, 5 do print(count(s), find(s), find("no such letter here"), later(s)) print(ends(s)) print(big(s), known(t)) end
+end
+do -- Lists and strings that change places from round to round
+  local long, short = {}, {} for i = 1, 400 do long[i] = i end for i = 1, 200 do short[i] = -i end
+  local function swap(a, b, n) local s = 0 for i = 1, n do s = s + (a[i] or 1000) a, b = b, a end return s end
+  for i = 1, 6 do print(swap(long, short, 190), swap(long, short, 400), swap(short, long, 400)) end
+  local function text(a, b, n) local s = 0 for i = 1, n do s = s + (a:byte(i) or 1000) a, b = b, a end return s end
+  local x, y = ("abcdefg"):rep(60), ("xyz"):rep(70)
+  for i = 1, 6 do print(text(x, y, 200), text(x, y, 420), text(y, x, 420)) end
+  local function one(s, from, to, step) local c = 0 for i = from, to, step do local b = s:byte(i) if b then c = c * 3 % 1000003 + b else c = c + 7 end end return c end
+  for i = 1, 6 do print(one(x, 1, 420, 1), one(x, 1, 421, 1), one(x, 420, 1, -1), one(x, 420, -3, -1), one(x, 1, 600, 3), one(x, 2, 420, 7), one("ab", 1, 300, 1), one(x, -5, 300, 1)) end
+  local function near(s, n) local c = 0 for i = 2, n do if s:byte(i - 1) == s:byte(i + 1) then c = c + 1 end end return c end
+  for i = 1, 6 do print(near(x, 419), pcall(near, y, 300), near("aaaa" .. x, 200)) end
+  local function grow(s, n) local c = 0 for i = 1, n do c = c + (s:byte(i) or 500) if i % 100 == 0 then s = s:sub(1, 150) end end return c end
+  for i = 1, 6 do print(grow(x, 300), grow(x, 99), pcall(grow, x, 1 << 9)) end
+end
+do -- A list that takes another's place is not as long
+  local long, few = {}, {} for i = 1, 1024 do long[i] = 1 end
+  for k = 1, 40 do local t = {} for i = 1, 16 do t[i] = 100 end few[k] = t end
+  local function swap(a, b, n) local s = 0 for i = 1, n do local v = a[i] if v then s = s + v end a, b = b, a end return s end
+  local r = {} for k = 1, 40 do swap(long, long, 200) r[k] = swap(long, few[k], 1000) end
+  print(table.concat(r, " "))
+  local function once(a, b, n) local s = 0 for i = 1, n do local v = a[i] if v then s = s + v end a = b end return s end
+  for k = 1, 40 do once(long, long, 200) r[k] = once(long, few[k], 1000) end
+  print(table.concat(r, " "))
+end
+do -- Two strings that swap, with each read in only some of the rounds
+  local a, b = ("abcdefgh"):rep(20), ("ABCDEFGH"):rep(5)
+  local function f(s, t, n) local x = 0 for i = 1, n do s, t = t, s x = x * 2 % 1000003 + (s:byte(i) or 2) x = x - (t:byte(i + 1) or 3) end return x end
+  f(a, a, 120) for n = 30, 130, 10 do print(f(a, b, n), f(b, a, n)) end
+end
+do -- Variables of different types that change places, with nothing else after them
+  local function f(n, m, k) for i = 1, 200 do for k2 = 1, 3 do n, m, k = m, k, n do local a, b = 1, -2 while a > 1 and a < 90 do a = a + b end n = n + a end end if n ~= n or n > 1e9 or n < -1e9 then n = 1 end if m ~= m or m > 1e9 or m < -1e9 then m = 1 end end return n, m, k end
+  print(f(0, 1, 2)) print(f(1.5, 2, 2)) print(f(0, 1, 2)) print(pcall(f, 1, "2", 3))
+end
+do -- Loops first seen on a round that goes the way few others do
+  local p, q = {}, {} for i = 1, 3000 do p[i] = i < 70 or i % 50 == 0 q[i] = i < 70 and i or i % 7 == 0 and i * 0.5 or -i end
+  local function count(p) local c, d = 0, 0 for i = 1, #p do if p[i] then c = c + i else d = d + 1 end end return c, d end
+  local function signs(q) local a, b, c = 0, 0, 0 for i = 1, #q do local v = q[i] if v > 0 then a = a + v elseif v < -2000 then b = b + 1 else c = c - v end end return a, b, c end
+  local function first(p, from) for i = from, #p do if p[i] then return i end end end
+  local function walk(q) local n, s = 1, 0 while n <= #q do if q[n] > 0 then n = n + 1 s = s + 1 else n = n + 2 end end return n, s end
+  local function both(p, q) local s = 0 for r = 1, 40 do for i = r, r + 60 do if p[i] and q[i] > 0 then s = s + 1 elseif not p[i] then s = s + 0.5 end end end return s end
+  for r = 1, 6 do print(count(p)) print(signs(q)) print(first(p, 71), first(p, 2999), first({}, 1)) print(walk(q)) print(both(p, q)) end
+  for i = 1, 3000 do p[i] = not p[i] end for r = 1, 6 do print(count(p)) print(both(p, q)) end p[1500] = nil print(count(p))
+end
+-- Coroutines that switch often and then have to leave the machine code, with captured and to-be-closed variables, inside
+-- one another, with an error, a collection or a hook in between.
+do
+  local closed, sum = 0, 0
+  local function gen(n, how)
+    return coroutine.wrap(function()
+      local kept = {}
+      local inner = coroutine.wrap(function() for i = 1, 1 << 30 do coroutine.yield(i) end end)
+      for i = 1, n do
+        local x <close> = i % 97 == 0 and setmetatable({}, { __close = function() closed = closed + 1 end }) or nil
+        local y = i
+        if i % 50 == 0 then kept[#kept + 1] = function() y = y + 1; return y end end
+        coroutine.yield(y + inner())
+        if i % 301 == 0 then
+          if how == 1 then collectgarbage() elseif how == 2 then collectgarbage("step") else debug.sethook(function() end, "c"); debug.sethook() end
+        end
+      end
+      for _, f in ipairs(kept) do sum = sum + f() end
+      error("end " .. how, 0)
+    end)
+  end
+  for how = 1, 3 do
+    local g, all = gen(2000, how), 0
+    for i = 1, 2000 do all = all + g() end
+    local ok, e = pcall(g)
+    print(how, all, sum, closed, ok, e)
+  end
+end
+
+-- A loop that stores objects and starts while the collector marks goes on in the function's own code, with what it has
+-- worked out by then: here nothing yet of `y`.
+do
+  local function always(p) return 1.5 // -(3 / 1) end
+  local function run(a, b)
+    local y, t = b, {1, 2.5, 3}
+    for i = 1.0, 20.0, 0.25 do
+      y = (1.5 * 0)
+      if always(a) > 0 then y = 3 end
+      t.sin = b
+    end
+    return y
+  end
+  for i = 1, 3000 do local y = run(0, {}) assert(y == 0, y) end
+end
+
+-- The same place in many lists, some of which end before it.
+do
+  local points = {}
+  for i = 1, 200 do points[i] = { i, i * 2, i * 0.5 } end
+  local function sum()
+    local s = 0
+    for i = 1, 200 do s = s + points[i][1] + (points[i][3] or 100) end
+    return s
+  end
+  local all = 0
+  for _ = 1, 300 do all = all + sum() end
+  print("constant places", all)
+  points[150] = { 7 }; points[77] = { 1, 2, nil }; points[34] = {}; points[34][3] = 9; points[34][1] = 1
+  all = 0
+  for _ = 1, 300 do all = all + sum() end
+  print("some lists too short", all)
+  points[90] = {}
+  print("one is empty", (pcall(sum)))
+end

@@ -169,7 +169,80 @@ static int keep(lua_State *L) { /* a string's address has to stay good while gar
 }
 static int sum(lua_State *L) { double s = 0; int n = lua_gettop(L); for (int i = 1; i <= n; i++) s += luaL_checknumber(L, i); lua_pushnumber(L, s); return 1; }
 
-static const luaL_Reg funcs[] = { {"values", values}, {"stack", stack}, {"tables", tables}, {"point", point}, {"freed", freed}, {"counter", counter},
+/* Coroutines that C creates, resumes, looks into and uses as a spare stack. */
+static int drive(lua_State *L) { /* f, args: runs f to its end, doubling every number it yields; what happened as a table */
+  int n = lua_gettop(L) - 1, nres, status, out = 0;
+  lua_State *co = lua_newthread(L);
+  lua_insert(L, 1);
+  lua_newtable(L); lua_insert(L, 2);
+  lua_xmove(L, co, n + 1);
+  while ((status = lua_resume(co, L, n, &nres)) == LUA_YIELD) {
+    for (int i = -nres; i < 0; i++) {
+      lua_pushfstring(co, "%s:%s", luaL_typename(co, i), luaL_tolstring(co, i, NULL)); lua_remove(co, -2);
+      lua_xmove(co, L, 1); lua_rawseti(L, 2, ++out);
+    }
+    lua_pushfstring(L, "yield %d %d %d", nres, lua_gettop(co), lua_status(co)); lua_rawseti(L, 2, ++out);
+    n = nres;
+    for (int i = 0; i < n; i++) if (lua_isnumber(co, i - n)) { lua_pushnumber(co, lua_tonumber(co, i - n) * 2); lua_replace(co, i - n - 1); }
+    if (out > 60) { lua_pop(co, nres); break; }
+  }
+  if (status == LUA_YIELD) { lua_pushfstring(L, "closed %d", lua_closethread(co, L)); lua_rawseti(L, 2, ++out); }
+  else if (status != LUA_OK) {
+    luaL_traceback(L, co, lua_tostring(co, -1), 0); lua_rawseti(L, 2, ++out);
+    lua_pushfstring(L, "failed %d %d %d", status, lua_gettop(co) >= 1, lua_status(co)); lua_rawseti(L, 2, ++out);
+    lua_pushfstring(L, "closed %d %d", lua_closethread(co, L), lua_gettop(co)); lua_rawseti(L, 2, ++out);
+  } else {
+    lua_pushfstring(L, "done %d %d", nres, lua_gettop(co)); lua_rawseti(L, 2, ++out);
+    for (; nres > 0; nres--) { luaL_tolstring(co, 1, NULL); lua_xmove(co, L, 1); lua_rawseti(L, 2, ++out); lua_remove(co, 1); }
+  }
+  lua_settop(L, 2);
+  lua_insert(L, 1); /* the table and the coroutine */
+  return 2;
+}
+static int again(lua_State *L) { /* one coroutine for many calls */
+  int nres; lua_Integer sum = 0, n = luaL_checkinteger(L, 2);
+  lua_State *co = lua_newthread(L);
+  for (lua_Integer i = 1; i <= n; i++) {
+    lua_pushvalue(L, 1); lua_pushinteger(L, i); lua_xmove(L, co, 2);
+    if (lua_resume(co, L, 1, &nres) != LUA_OK) return luaL_error(L, "%s", lua_tostring(co, -1));
+    sum += lua_tointeger(co, -1); lua_pop(co, nres);
+  }
+  lua_pushinteger(L, sum); lua_pushinteger(L, lua_gettop(co));
+  return 2;
+}
+static int spare(lua_State *L) { /* everything on another stack */
+  lua_State *a = lua_newthread(L), *b = lua_newthread(L);
+  lua_newtable(a); lua_pushliteral(a, "v"); lua_setfield(a, 1, "k"); lua_getfield(a, 1, "k"); lua_pushinteger(a, 7); lua_concat(a, 2);
+  lua_pushcfunction(a, sum); lua_pushinteger(a, 1); lua_pushinteger(a, 2); lua_call(a, 2, 1);
+  lua_pushvalue(L, 1); lua_xmove(L, a, 1); int status = lua_pcall(a, 0, 1, 0);
+  luaL_tolstring(a, -1, NULL); lua_remove(a, -2);
+  lua_xmove(a, b, 3); lua_pushinteger(b, lua_gettop(a)); lua_pushinteger(b, status); lua_pushboolean(b, lua_pushthread(b)); lua_remove(b, -2);
+  luaL_checkstack(b, 200, NULL); for (int i = 0; i < 100; i++) lua_pushinteger(b, i);
+  lua_pop(b, 100); lua_gc(L, LUA_GCCOLLECT);
+  luaL_Buffer buf; luaL_buffinit(b, &buf); for (int i = 0; i < 3000; i++) luaL_addchar(&buf, 'z'); luaL_pushresult(&buf);
+  lua_pushinteger(b, (lua_Integer)lua_rawlen(b, -1)); lua_remove(b, -2);
+  int n = lua_gettop(b); lua_xmove(b, L, n);
+  return n;
+}
+static int look(lua_State *L) { /* a coroutine from Lua */
+  lua_State *co = lua_tothread(L, 1); lua_Debug ar; int at = 0;
+  if (!co) return luaL_error(L, "no thread");
+  lua_pushinteger(L, lua_status(co)); lua_pushinteger(L, lua_status(co) > LUA_YIELD ? 0 : lua_gettop(co)); /* a failed one keeps what it had */ lua_pushinteger(L, co == L);
+  if (co != L && lua_getstack(co, 1, &ar)) { lua_getinfo(co, "Slf", &ar); at = ar.currentline; lua_pushboolean(L, lua_isfunction(co, -1)); lua_pop(co, 1);
+    lua_pushstring(L, lua_getlocal(co, &ar, 1)); lua_xmove(co, L, 1); }
+  lua_pushinteger(L, at);
+  return lua_gettop(L) - 1;
+}
+static int resume(lua_State *L) { /* coroutine.resume */
+  lua_State *co = lua_tothread(L, 1); int nres, n = lua_gettop(L) - 1;
+  lua_xmove(L, co, n);
+  int status = lua_resume(co, L, n, &nres);
+  if (status > LUA_YIELD) { lua_pushboolean(L, 0); lua_xmove(co, L, 1); return 2; }
+  lua_pushboolean(L, 1); lua_xmove(co, L, nres);
+  return nres + 1;
+}
+
+static const luaL_Reg funcs[] = { {"drive", drive}, {"again", again}, {"spare", spare}, {"look", look}, {"resume", resume}, {"values", values}, {"stack", stack}, {"tables", tables}, {"point", point}, {"freed", freed}, {"counter", counter},
   {"protect", protect}, {"fail", fail}, {"depth", depth}, {"load", load}, {"buffers", buffers}, {"refs", refs}, {"who", who}, {"dump", dump},
   {"yield", yield}, {"closing", closing}, {"keep", keep}, {"sum", sum}, {"later", NULL}, {NULL, NULL} };
 static const luaL_Reg methods[] = { {"get", p_get}, {"__add", p_add}, {"__gc", p_gc}, {NULL, NULL} };

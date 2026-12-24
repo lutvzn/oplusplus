@@ -226,6 +226,8 @@ pub fn Vm.debug(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails { Throw
             let f = vm.arg(a, 1).bits
             let u = vm.clos[vm.arg(a, 3).bits].up[j]
             vm.shade_up(u)
+            let was = vm.clos[f].up[i]
+            vm.unfix(was)
             vm.clos[f].up[i] = u
             0
         }
@@ -250,6 +252,7 @@ pub fn Vm.debug(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails { Throw
             let .Some(i) = vm.need_frame(a, d + 1, thr)? else { fail vm.arg_error(d + 1, "level out of range") }
             let v = vm.need_any(a, d + 3)?
             let .Some(l) = vm.find_local(thr, i, n) else { return vm.ret(a, VNIL) }
+            for u in 0..vm.ups.len() { if vm.ups[u].fixed && vm.ups[u].thr == thr && vm.ups[u].idx.to_u64() == l.1 { vm.unfix(u.to_u32()) } }
             vm.shade(v)
             if thr == vm.cur { vm.put(l.1, v) } else { vm.thrs[thr].x.stk[l.1] = v }
             vm.ret(a, Value.string(l.0))

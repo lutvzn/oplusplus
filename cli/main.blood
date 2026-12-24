@@ -239,6 +239,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
         if std.sys.Stdio.is_tty(1) { vm.lib.files[1].how = 2 }
         let ok = session(mut vm, argv, o)
         vm.close()
-        if ok { 0 } else { 1 }
+        // Returning would free every object by itself first, and so would not using the state after this.
+        opp.native.Sys.exit(if ok { 0 } else { 1 })
+        if vm.old { 0 } else { 1 }
     } } }
 }
