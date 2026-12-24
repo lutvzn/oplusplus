@@ -17,8 +17,8 @@ Embed O++ as a Blood package or load it as a C library from other languages. Cod
 [Releases](https://github.com/lutvzn/opp/releases) have the `opp` command and the C library for Linux on x86-64. They need glibc 2.34 (Ubuntu 22.04, Debian 12 or newer) and a CPU with AVX2.
 
 ```sh
-tar xf opp-0.1.1-linux-x86_64.tar.gz
-opp-0.1.1-linux-x86_64/opp script.lua
+tar xf opp-0.2-linux-x86_64.tar.gz
+opp-0.2-linux-x86_64/opp script.lua
 ```
 
 ## Build
@@ -33,7 +33,7 @@ blood build cabi --emit cdylib --emit-header out/opp.h -o out/libopp.so
 
 ## Use modules written in C
 
-`require` loads modules written for Lua's C API, such as LPeg, LuaSocket, lua-cjson and LuaFileSystem. Compile them for Lua 5.5, with the headers in `native/lua` or your own, and put them where `package.cpath` looks:
+`require` loads modules written for Lua's C API, such as LPeg, LuaSocket, lua-cjson and LuaFileSystem. Compile them for Lua 5.5, with the headers in `native/lua` (`include` in the download) or your own, and put them where `package.cpath` looks:
 
 ```sh
 clang -O2 -shared -fPIC -Inative/lua lfs.c -o lfs.so

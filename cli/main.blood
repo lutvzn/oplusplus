@@ -1,7 +1,7 @@
 /// `opp`: the interpreter as a program, with the options of the reference's `lua`.
 namespace opp.cli
 
-priv const VERSION: str = "Lua 5.5.1  O++ 0.1.1, compatible with Lua.org, PUC-Rio"
+priv const VERSION: str = "Lua 5.5.1  O++ 0.2, compatible with Lua.org, PUC-Rio"
 priv const USAGE: str = "Available options are:\n  -e stat   execute string 'stat'\n  -i        enter interactive mode after executing 'script'\n  -l mod    require library 'mod' into global 'mod'\n  -l g=mod  require library 'mod' into global 'g'\n  -m size   let scripts use about 'size' megabytes of memory\n  -v        show version information\n  -E        ignore environment variables\n  --lua51   run programs written for Lua 5.1\n  -W        turn warnings on\n  --        stop handling options\n  -         stop handling options and execute stdin"
 
 /// What the arguments ask for; `script` is the script's index, or 0.
