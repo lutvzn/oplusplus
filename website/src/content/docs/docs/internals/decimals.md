@@ -6,10 +6,6 @@ sidebar: { order: 2 }
 
 O++ gives the same decimal results as standard Lua, to the last digit. This page explains two places where that and speed pull in different directions.
 
-:::note
-Both are newer than release 0.2, which gives the same results more slowly.
-:::
-
 ## Remainders
 
 `a % b` is what remains of `a` after taking away `b` as often as it fits. The obvious formula is the one LuaJIT uses:
@@ -24,7 +20,7 @@ It rounds after every step, and those small errors show:
 |---|---|---|
 | `1 % 0.1` | 0.09999999999999995 | 0 |
 | `5.3 % 0.1` | 0.099999999999999534 | 0.099999999999999645 |
-| `5 % math.huge` | 5 | nan |
+| `5 % math.huge` | 5.0 | nan |
 
 The first line may look better in LuaJIT. But the number stored for `0.1` is slightly more than a tenth, so it fits into 1 only nine times, and the rest is almost another `0.1`.
 

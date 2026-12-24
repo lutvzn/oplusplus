@@ -9,7 +9,7 @@ O++ starts by interpreting a program, and compiles the parts that turn out to ma
 1. **Bytecode.** The source becomes a list of simple instructions, as in standard Lua.
 2. **Interpreter.** It runs those instructions one by one, and counts how often each function and loop runs.
 3. **Machine code for functions.** A function or loop that has run 40 times is compiled to x86-64 code.
-4. **Machine code for loops.** Hot loops are also recorded: O++ watches one round, including the functions it calls, and compiles exactly that path as a whole. Release 0.2 does not have this step yet.
+4. **Machine code for loops.** Hot loops are also recorded: O++ watches one round, including the functions it calls, and compiles exactly that path as a whole.
 
 ## Why recording helps
 

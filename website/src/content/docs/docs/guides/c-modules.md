@@ -26,7 +26,7 @@ Modules that do much in each call run as fast as in standard Lua. Each access to
 - **Hooks** set from C.
 - **Modules built for other versions**, such as Lua 5.1.
 
-Creating and resuming coroutines from C works, but not in release 0.2.
+Creating and resuming coroutines from C works.
 
 :::caution
 A mistake in a C module can crash the whole process, as in any Lua.

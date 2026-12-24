@@ -17,13 +17,13 @@ Embed O++ as a Blood package or load it as a C library from other languages. Cod
 [Releases](https://github.com/lutvzn/opp/releases) have the `opp` command and the C library for Linux on x86-64. They need glibc 2.34 (Ubuntu 22.04, Debian 12 or newer) and a CPU with AVX2 and FMA.
 
 ```sh
-tar xf opp-0.2-linux-x86_64.tar.gz
-opp-0.2-linux-x86_64/opp script.lua
+tar xf opp-0.3-linux-x86_64.tar.gz
+opp-0.3-linux-x86_64/opp script.lua
 ```
 
 ## Build
 
-Needs `blood` 0.0.21 and `clang`. `Containerfile` has everything but `blood` itself.
+Needs `blood` 0.0.22 and `clang`. `Containerfile` has everything but `blood` itself.
 
 ```sh
 blood build cli --export-rt -o out/opp     # CLI with the options of lua, and -m to limit memory

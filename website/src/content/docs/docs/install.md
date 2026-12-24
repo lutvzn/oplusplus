@@ -11,13 +11,13 @@ description: Download O++ or build it from source.
 - a processor with AVX2 and FMA
 
 ```sh
-tar xf opp-0.2-linux-x86_64.tar.gz
-opp-0.2-linux-x86_64/opp script.lua
+tar xf opp-0.3-linux-x86_64.tar.gz
+opp-0.3-linux-x86_64/opp script.lua
 ```
 
 ## Build from source
 
-You need [Blood](https://blood-lang.org/) 0.0.21 and `clang`.
+You need [Blood](https://blood-lang.org/) 0.0.22 and `clang`.
 
 ```sh
 git clone https://github.com/lutvzn/opp.git
