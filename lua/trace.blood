@@ -475,6 +475,8 @@ fn Trace.size(t: Trace, r: u32, depth: u64) -> u64 {
         IR_SLEN | IR_LEN | IR_ALEN => 40,
         IR_SLOT => { for s in t.index { if s == x.k { return 50 } }; 53 }
         IR_BIT => 32,
+        // Larger ones are floats in a list, see `Value.pack`.
+        IR_LOAD if t.unit == 8 && t.ir[x.a].op == IR_ELEM => 46,
         IR_BYTE => 8,
         IR_AND if t.byte_like(x.a) || t.byte_like(x.b) => 31,
         IR_MOD if t.ir[x.b].op == IR_K => t.size(x.b, depth),

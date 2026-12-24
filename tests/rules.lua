@@ -104,6 +104,7 @@ do
     run("chain " .. from, 400, from, function(n, s) local r = 1 for i = 1, n do s = s + bit.band(i, 7) + r r = r + r % 5 + 1 end return s, r end)
     run("self " .. from, 60, from, function(n, s) local r = 1 for k = 1, 5 do r = 1 for i = 1, n do r = r + r s = s + i end end return s, r end)
     run("call " .. from, 400, from, function(n, s) local o = { v = s } local function add(o, x) o.v = o.v + x return o.v end local r = 0 for i = 1, n do r = r + add(o, i % 9) end return r, o.v end)
+    run("list " .. from, 200, from, function(n, s) local t = { 70368744177663, -70368744177664, 70368744177664, 9007199254740991, 3 } local x for i = 1, n do local k = i % 5 + 1 x = t[k] + t[(k + 1) % 5 + 1] s = s + (t[k] - i) t[k] = t[k] + 1 end return s, x, t[1], t[2], t[3], t[4] end)
     run("undo " .. from, 400, from, function(n, s) local b, d, t, c = -1, 65537, { 1, 2 }, 5 for i = -20, n do c = c + i + (-i - c) b = i * (b + i + math.abs(9007199254740992)) if b > 1e100 then b = 0 end b = t[2] c = math.floor(c) + 0 end return s, c, b end)
     run("product " .. from, 400, from, function(n, s) local r = 0 for i = 1, n do r = r + (s + i) * (i - 200) * .5 end return r, 1 / ((from == 0 and 0 or 1) * -n) end)
   end
