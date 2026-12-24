@@ -44,7 +44,7 @@ if lib.opp_eval(L, src, len(src), b"=example", 8) >= 0:
 lib.opp_close(L)
 ```
 
-[`tests/cabi.c`](https://github.com/lutvzn/opp/blob/main/tests/cabi.c) and [`tests/cabi.py`](https://github.com/lutvzn/opp/blob/main/tests/cabi.py) are longer examples, with functions that Lua calls back.
+[`tests/cabi.c`](https://github.com/lutvzn/oplusplus/blob/main/tests/cabi.c) and [`tests/cabi.py`](https://github.com/lutvzn/oplusplus/blob/main/tests/cabi.py) are longer examples, with functions that Lua calls back.
 
 ## How it works
 
@@ -70,4 +70,4 @@ lib.opp_close(L)
 | `opp_limit_memory` | limits what scripts can use |
 | `opp_lua51` | turns on [Lua 5.1 mode](/docs/guides/lua-51/) |
 
-[`cabi/ffi.blood`](https://github.com/lutvzn/opp/blob/main/cabi/ffi.blood) describes each one in detail.
+[`cabi/ffi.blood`](https://github.com/lutvzn/oplusplus/blob/main/cabi/ffi.blood) describes each one in detail.

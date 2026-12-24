@@ -31,4 +31,4 @@ Memory for machine code is never writable and executable at the same time.
 
 ## Where to look
 
-[`lua/jit.blood`](https://github.com/lutvzn/opp/blob/main/lua/jit.blood) compiles functions, [`lua/trace.blood`](https://github.com/lutvzn/opp/blob/main/lua/trace.blood) records loops and [`lua/tcode.blood`](https://github.com/lutvzn/opp/blob/main/lua/tcode.blood) turns recordings into code.
+[`lua/jit.blood`](https://github.com/lutvzn/oplusplus/blob/main/lua/jit.blood) compiles functions, [`lua/trace.blood`](https://github.com/lutvzn/oplusplus/blob/main/lua/trace.blood) records loops and [`lua/tcode.blood`](https://github.com/lutvzn/oplusplus/blob/main/lua/tcode.blood) turns recordings into code.

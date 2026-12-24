@@ -5,7 +5,7 @@ description: Download O++ or build it from source.
 
 ## Download
 
-[Releases](https://github.com/lutvzn/opp/releases) have the `opp` command and the C library for Linux on x86-64. They need:
+[Releases](https://github.com/lutvzn/oplusplus/releases) have the `opp` command and the C library for Linux on x86-64. They need:
 
 - glibc 2.34 or newer, as in Ubuntu 22.04 and Debian 12
 - a processor with AVX2 and FMA
@@ -20,8 +20,8 @@ opp-0.3-linux-x86_64/opp script.lua
 You need [Blood](https://blood-lang.org/) 0.0.22 and `clang`.
 
 ```sh
-git clone https://github.com/lutvzn/opp.git
-cd opp
+git clone https://github.com/lutvzn/oplusplus.git
+cd oplusplus
 mkdir -p out
 blood build cli --export-rt -o out/opp
 ./out/opp -e 'print("Hello, world!")'

@@ -9,4 +9,4 @@ description: What O++ does not do, or does differently from standard Lua.
 - **Address space:** each interpreter reserves about 240 MB of addresses, which is not memory in use. It does not start under a lower `ulimit -v`, unless you [change that](/docs/command-line/#reserve-addresses).
 - **`os.date`:** `%Z` prints an offset instead of a name.
 
-Found something else? [Open an issue](https://github.com/lutvzn/opp/issues).
+Found something else? [Open an issue](https://github.com/lutvzn/oplusplus/issues).

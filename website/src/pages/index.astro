@@ -3,7 +3,7 @@ import Layout from '../layout.astro';
 import Playground from '../playground.astro';
 import readme from '../../../README.md?raw';
 
-const repo = 'https://github.com/lutvzn/opp';
+const repo = 'https://github.com/lutvzn/oplusplus';
 const rows = Array.from(readme.matchAll(/^\| (\w+) \| ([\d.]+)× \| ([\d.]+)× \|$/gm));
 // Bars are on a logarithmic scale from `min` to `max` and start at 1×.
 const engines = [
@@ -20,7 +20,7 @@ const speeds = engines[0].results.map(r => r.speed);
 const [ahead, behind] = [engines[1].results.filter(r => r.speed > 1.03).length, engines[1].results.filter(r => r.speed < .97).length];
 const commands = [
   ['CLI', `git clone ${repo}.git
-cd opp
+cd oplusplus
 mkdir -p out
 blood build cli -o out/opp
 ./out/opp -e 'print("Hello, world!")'`],
