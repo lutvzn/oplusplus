@@ -1,8 +1,10 @@
 -- The parts of LuaFileSystem that plain Lua can do with the shell. LUA_INIT loads this, so child processes have it too.
 local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
 local function sh(cmd)
-  local p = io.popen(cmd .. " 2>/dev/null"); local s = p:read("a")
-  return p:close() and s or nil
+  -- The status is part of the output, as `close` does not return it in Lua 5.1.
+  local p = io.popen(cmd .. " 2>/dev/null; echo \"|$?\""); local s, code = p:read("*a"):match("^(.*)|(%d+)\n$")
+  p:close()
+  return code == "0" and s or nil
 end
 local kinds = { ["regular file"] = "file", ["regular empty file"] = "file", ["symbolic link"] = "link" }
 local function attributes(flags)

@@ -31,20 +31,23 @@ pub struct Strs {
     pub holes: Vec<Vec<u64>>
     /// The mark that new strings get, and while sweeping also the ones that are used again.
     pub born: u8
+    /// Copies of strings that C can read, by the string's id, and the ones to free. `Vm.c_text` makes them.
+    pub copies: Vec<u64>
+    pub dropped: Vec<u64>
 }
 
 /// What one string costs besides its bytes.
 pub const STR_COST: u64 = 32
 
 pub fn Strs.new() -> Strs {
-    let s = Strs { ents: [], blob: std.bytes.Bytes.new(), buckets: Vec.filled<u32>(1024, 0), free: 0, count: 0, fresh: 0, limit: 1 << 20, dead: 0, holes: [], born: 0 }
+    let s = Strs { ents: [], blob: std.bytes.Bytes.new(), buckets: Vec.filled<u32>(1024, 0), free: 0, count: 0, fresh: 0, limit: 1 << 20, dead: 0, holes: [], born: 0, copies: [], dropped: [] }
     // Id 0 ends a bucket chain, so it never names a string.
     s.ents.push(StrEnt { off: 0, len: 0, hash: 0, next: 0, mark: 0, live: false, word: 0 })
     s
 }
 
 /// A pool that holds nothing, for the moment the compiler borrows the real one.
-pub fn Strs.empty() -> Strs { Strs { ents: [], blob: std.bytes.Bytes.new(), buckets: [], free: 0, count: 0, fresh: 0, limit: 0, dead: 0, holes: [], born: 0 } }
+pub fn Strs.empty() -> Strs { Strs { ents: [], blob: std.bytes.Bytes.new(), buckets: [], free: 0, count: 0, fresh: 0, limit: 0, dead: 0, holes: [], born: 0, copies: [], dropped: [] } }
 
 priv const HASH_MUL: u64 = 0x9E3779B97F4A7C15
 
@@ -136,6 +139,11 @@ priv fn Strs.rebuild(mut s: Strs, n: u64) {
     }
 }
 
+@inline
+priv fn Strs.drop_copy(mut s: Strs, id: u64) {
+    if id < s.copies.len() && s.copies[id] != 0 { s.dropped.push(s.copies[id]); s.copies[id] = 0 }
+}
+
 /// Frees every string without the mark `m` and returns the bytes that stay.
 pub fn Strs.sweep(mut s: Strs, m: u8) -> u64 {
     let live: u64 = 0
@@ -148,7 +156,7 @@ pub fn Strs.sweep(mut s: Strs, m: u8) -> u64 {
             live += 1
             bytes += e.len.to_u64()
         } else {
-            if e.live { s.dead += e.len.to_u64(); died = true }
+            if e.live { s.dead += e.len.to_u64(); died = true; s.drop_copy(id) }
             s.ents[id].live = false
             s.ents[id].len = 0
             s.ents[id].next = s.free
@@ -182,6 +190,7 @@ pub fn Strs.sweep_some(mut s: Strs, m: u8, from: u64, to: u64) -> u64 {
         }
         s.dead += e.len.to_u64()
         if e.len > 0 && e.len < 256 { s.holes[e.len].push(e.off) }
+        s.drop_copy(id)
         s.ents[id].live = false
         s.ents[id].len = 0
         s.ents[id].next = s.free

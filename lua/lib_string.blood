@@ -208,7 +208,7 @@ fn Vm.s_gsub(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
                 }
                 if v.falsy() { out.push_bytes(vm.s.view(s.bits)[si..e]) }
                 else if v.tag == STR { out.push_bytes(vm.s.view(v.bits)); changed = true }
-                else if v.is_num() { push_num(mut out, v); changed = true }
+                else if v.is_num() { push_num(mut out, v, vm.old); changed = true }
                 else { let t = vm.type_of(v); fail vm.error("invalid replacement value (a $t)") }
             }
             si = e
@@ -243,8 +243,8 @@ fn Vm.expand(mut vm: Vm, mut out: std.bytes.Bytes, m: Match, s: Value, r: Value,
             let k = (d - '1').to_u64()
             if k >= m.level && k != 0 { fail vm.error("invalid capture index %${k + 1} in replacement string") }
             let v = vm.capture(m, k, s, si, e)?
-            if v.tag == STR { out.push_bytes(vm.s.view(v.bits)) } else { push_num(mut out, v) }
-        } else { fail vm.error("invalid use of '%' in replacement string") }
+            if v.tag == STR { out.push_bytes(vm.s.view(v.bits)) } else { push_num(mut out, v, vm.old) }
+        } else if vm.old { out.push_byte(d) } else { fail vm.error("invalid use of '%' in replacement string") }
     }
 }
 

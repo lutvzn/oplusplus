@@ -8,6 +8,7 @@ fn Vm.b_assert(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     }
     let _ = vm.need_any(a, 1)?
     if a.n >= 2 { fail vm.raise(vm.arg(a, 2), 1) }
+    if vm.old { let v = vm.str(b"assertion failed!"); fail vm.raise(v, 1) }
     fail vm.error("assertion failed!")
 }
 
@@ -53,7 +54,8 @@ fn Vm.b_error(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
 }
 
 /// Throws `v`; a string gets the place of the caller at `level`.
-priv fn Vm.raise(mut vm: Vm, v: Value, level: i64) -> Throw {
+priv fn Vm.raise(mut vm: Vm, v0: Value, level: i64) -> Throw {
+    let v = if vm.old && v0.is_num() { vm.to_str(v0) } else { v0 }
     if v.tag != STR || level <= 0 { return vm.throw(v) }
     let msg = std.bytes.Bytes.new()
     msg.push_bytes(vm.bytes(v))
@@ -146,8 +148,12 @@ pub fn Vm.read_chunk(mut vm: Vm, path: str, stdin: bool) -> std.bytes.Bytes need
     // A byte order mark and a first line that starts with `#` are not Lua.
     let at: u64 = 0
     if src.len() >= 3 && src.byte(0) == 0xef && src.byte(1) == 0xbb && src.byte(2) == 0xbf { at = 3 }
+    vm.lib.for_51 = false
     if at < src.len() && src.byte(at) == '#' {
+        let from = at
         at = std.bytes.find_byte(src, at, src.len(), '\n')
+        let line = std.text.from_utf8_lossy(src.view_range(from, at))
+        vm.lib.for_51 = names_51(line)
         // The newline stays, to keep line numbers right, except before a binary chunk.
         if at + 1 < src.len() && src.byte(at + 1) == 27 { at += 1 }
     }
@@ -402,9 +408,9 @@ pub fn Vm.t_insert(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     if a.n == 2 { vm.set(t, Value.int(e), vm.arg(a, 2))?; return 0 }
     if a.n != 3 { fail vm.error("wrong number of arguments to 'insert'") }
     let pos = vm.need_int(a, 2)?
-    if pos.wrapping_sub(1).to_u64() >= e.to_u64() { fail vm.arg_error(2, "position out of bounds") }
+    if pos.wrapping_sub(1).to_u64() >= e.to_u64() && !vm.old { fail vm.arg_error(2, "position out of bounds") }
     let v = vm.arg(a, 3)
-    if vm.plain(t) && pos < e && e.to_u64() == vm.t.v[t.bits].arr.len() + 1 {
+    if vm.plain(t) && pos >= 1 && pos < e && e.to_u64() == vm.t.v[t.bits].arr.len() + 1 {
         // Everything moves within the array part.
         vm.t.changed(mut vm.gc, t.bits)
         let last = vm.t.v[t.bits].arr[(e - 2).to_u64()]
@@ -428,6 +434,7 @@ pub fn Vm.t_remove(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let t = vm.table_like(a, 1, 7)?
     let size = vm.len_of(t)?
     let pos = vm.opt_int(a, 2, size)?
+    if vm.old && (pos < 1 || pos > size) { return 0 }
     if a.n >= 2 && pos != size && pos.wrapping_sub(1).to_u64() > size.to_u64() { fail vm.arg_error(2, "position out of bounds") }
     if vm.plain(t) && size > 0 && pos >= 1 && pos <= size && size.to_u64() <= vm.t.v[t.bits].arr.len() {
         let v = vm.t.v[t.bits].arr[(pos - 1).to_u64()]
@@ -502,7 +509,7 @@ fn Vm.t_concat(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
         vm.fits(out.len(), vm.x.top)?
         let v = if plain { vm.t.v[t.bits].get_int(i) } else { vm.get(t, Value.int(i))? }
         if v.tag == STR { out.push_bytes(vm.s.view(v.bits)) }
-        else if v.is_num() { push_num(mut out, v) }
+        else if v.is_num() { push_num(mut out, v, vm.old) }
         else { let ty = vm.type_of(v); fail vm.error("invalid value ($ty) at index $i in table for 'concat'") }
         if i == last { break }
         out.push_bytes(vm.s.view(sep.bits))
@@ -728,6 +735,18 @@ fn Vm.p_lua_file(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
 }
 
 /// Modules in C are looked for, to report where, but cannot be loaded.
+fn Vm.p_loadlib(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let path = vm.need_str(a, 1)?
+    let name = vm.need_str(a, 2)?
+    let file = vm.text(path.bits.to_u32())
+    let symbol = vm.text(name.bits.to_u32())
+    let lib = Native.c_open(file, symbol == "*")
+    if lib != 0 && symbol == "*" { return vm.ret(a, Value.bool(true)) }
+    let f = if lib == 0 { 0 } else { Native.c_find(lib, symbol) }
+    if f != 0 { let id = vm.c_id(f); return vm.ret(a, Value.obj(NAT, id)) }
+    vm.ret3(a, VNIL, vm.str(Native.c_why()), vm.str(if lib == 0 { b"open" } else { b"init" }))
+}
+
 fn Vm.p_c_file(mut vm: Vm, a: Args, root: bool) -> u64 needs { Sys } fails { Throw } {
     let name = vm.need_str(a, 1)?
     let mod = vm.text(name.bits.to_u32())
@@ -737,7 +756,17 @@ fn Vm.p_c_file(mut vm: Vm, a: Args, root: bool) -> u64 needs { Sys } fails { Thr
     let what = if root { std.text.split(mod, ".")[0].clone() } else { mod.clone() }
     match search_path(what, vm.text(path.bits.to_u32()), ".", "/") {
         .Err(e) => vm.ret_str(a, e),
-        .Ok(file) => fail vm.error("error loading module '$mod' from file '$file':\n\tdynamic libraries not enabled; check your Lua installation"),
+        .Ok(file) => {
+            // `luaopen_a_b` for a.b; what comes before a hyphen does not count.
+            let parts = std.text.split(mod, "-")
+            let symbol = "luaopen_${parts[parts.len() - 1].replace(".", "_")}"
+            let lib = Native.c_open(file, false)
+            let f = if lib == 0 { 0 } else { Native.c_find(lib, symbol) }
+            if f == 0 && lib != 0 && root { return vm.ret_str(a, "no module '$mod' in file '$file'") }
+            if f == 0 { fail vm.error("error loading module '$mod' from file '$file':\n\t${Native.c_why()}") }
+            let id = vm.c_id(f)
+            vm.ret2(a, Value.obj(NAT, id), vm.str(file))
+        }
     }
 }
 
@@ -771,10 +800,16 @@ fn Vm.p_require(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     // The loader is at base + 1 and its extra value after it; keep both while it runs.
     let f = vm.at(a.base + 1)
     let extra = vm.at(a.base + 2)
-    vm.x.top = a.base + 3
-    let r = vm.call1(f, name, extra)?
+    // Lua 5.1 modules get only their name, and often pass on all they get to `module`.
+    let p = a.base + 3
+    vm.put(p, f)
+    vm.put(p + 1, name)
+    vm.put(p + 2, extra)
+    vm.x.top = p
+    let _ = vm.call_at(p, if vm.old { 1 } else { 2 }, 1)?
+    let r = vm.at(p)
     if !r.is_nil() { vm.raw_set(loaded, name, r)? }
     r = vm.t.v[loaded].get(name)
     if r.is_nil() { r = Value.bool(true); vm.raw_set(loaded, name, r)? }
-    vm.ret2(a, r, extra)
+    if vm.old { vm.ret(a, r) } else { vm.ret2(a, r, extra) }
 }

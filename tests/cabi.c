@@ -68,6 +68,10 @@ int main(void) {
   assert(opp_eval(L, S("local t = {} while true do t = {t} end"), S("=t")) == -1 && text_is(L, -1, "not enough memory")); opp_pop(L, 1);
   opp_limit_memory(L, 0);
 
+  uint64_t O = opp_open(); /* Lua 5.1 mode is for one state */
+  assert(opp_lua51(O) == 0 && opp_eval(O, S("return unpack({_VERSION, 4 / 2 .. ''})"), S("=t")) == 2 && text_is(O, 1, "Lua 5.1") && text_is(O, 2, "2"));
+  assert(opp_close(O) == 0 && opp_eval(L, S("return 4 / 2 .. ''"), S("=t")) == 1 && text_is(L, -1, "2.0")); opp_pop(L, 1);
+
   uint64_t M = opp_open(); /* states are independent */
   opp_get_global(M, S("add")); assert(opp_type(M, 1) == 0 && opp_close(M) == 0);
   assert(opp_eval(L, S("setmetatable({}, {__gc = function() print('closed') end})"), S("=t")) == 0);

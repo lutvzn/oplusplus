@@ -37,6 +37,21 @@ pub service Native {
     /// While on, the first Ctrl-C raises the error "interrupted!" in `vm`, which must not move. The next one ends
     /// the process, as does any while off.
     fn watch(mut vm: Vm, on: bool);
+    /// For modules written in C, see `capi.blood`. A new `lua_State`, or 0 without support; the start of C function `f`
+    /// with one; running it to its next request; and its end, in the middle if it `failed`.
+    fn c_state() -> u64;
+    fn c_unstate(state: u64);
+    fn c_start(state: u64, f: u64) -> u64;
+    fn c_run(ctx: u64, mut vm: Vm, base: u64, mut r: [u64]);
+    fn c_end(ctx: u64, failed: bool);
+    /// Adds the `n` bytes at an address to `out`; makes a copy for C that ends in a zero; and frees one.
+    fn c_bytes(at: u64, n: u64, mut out: std.bytes.Bytes);
+    fn c_copy(s: [u8]) -> u64;
+    fn c_free(at: u64);
+    /// Loads a library and finds a function in it, or 0; and why that failed.
+    fn c_open(path: str, global: bool) -> u64;
+    fn c_find(lib: u64, name: str) -> u64;
+    fn c_why() -> str;
 }
 
 /// No machine code: everything is interpreted.
@@ -50,6 +65,17 @@ pub layer Native.Off: Native {
     fn popen(cmd: str, write: bool) -> (u64, i32) { (0, -1) }
     fn pclose(p: u64) -> i32 { 0 }
     fn watch(mut vm: Vm, on: bool) {}
+    fn c_state() -> u64 { 0 }
+    fn c_unstate(state: u64) {}
+    fn c_start(state: u64, f: u64) -> u64 { 0 }
+    fn c_run(ctx: u64, mut vm: Vm, base: u64, mut r: [u64]) {}
+    fn c_end(ctx: u64, failed: bool) {}
+    fn c_bytes(at: u64, n: u64, mut out: std.bytes.Bytes) {}
+    fn c_copy(s: [u8]) -> u64 { 0 }
+    fn c_free(at: u64) {}
+    fn c_open(path: str, global: bool) -> u64 { 0 }
+    fn c_find(lib: u64, name: str) -> u64 { 0 }
+    fn c_why() -> str { "dynamic libraries not enabled; check your Lua installation" }
 }
 
 pub bundle Sys = { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, Host, Native }
@@ -170,7 +196,7 @@ pub struct Closure { pub up: Vec<u32>, pub proto: u32, pub mark: u8, pub live: b
 @repr(C) @derive(Copy)
 pub struct Upval { pub v: Value, pub idx: u32, pub thr: u32, pub mark: u8, pub live: bool }
 
-pub struct Udata { pub kind: u32, pub data: u64, pub meta: u32, pub user: Vec<Value>, pub mark: u8, pub live: bool, pub fin: bool }
+pub struct Udata { pub kind: u32, pub data: u64, pub size: u64, pub meta: u32, pub user: Vec<Value>, pub mark: u8, pub live: bool, pub fin: bool }
 
 /// Where a prototype's code and constants are, its machine code (or 0), how often it was seen running
 /// without any, and how often machine code made on a guess was of no use (`NONE` if there was no guess).
@@ -235,6 +261,9 @@ pub struct Vm {
     pub gc: Gc
     pub lib: Lib
     pub hosts: u32
+    /// Lua 5.1 mode: see `old.blood`.
+    pub old: bool
+    pub capi: Capi
 }
 
 // Metamethod numbers; the first six can be known absent (`Table.absent`).
@@ -293,7 +322,7 @@ pub fn Vm.blank(stack: u64) -> Vm {
         globals: 0, registry: 0, loaded: 0
         gc: Gc.new()
         lib: Lib.new()
-        hosts: 0
+        hosts: 0, old: false, capi: Capi.new()
     }
 }
 
@@ -460,7 +489,7 @@ fn Vm.handle(mut vm: Vm) needs { Sys } {
             }
         }
     }
-    if vm.err.is_nil() { vm.err = vm.str(b"<no error object>") }
+    if vm.err.is_nil() && !vm.old { vm.err = vm.str(b"<no error object>") }
 }
 
 // Calls.
@@ -1254,7 +1283,7 @@ pub fn Vm.load(mut vm: Vm, src: [u8], name: [u8], text: bool, binary: bool) -> V
         } }
     } else {
         let msg = std.bytes.Bytes.new()
-        list = compile(mut vm.s, src, source, vm.depth, mut msg) catch { Refused { .. } => {
+        list = compile(mut vm.s, src, source, vm.depth, vm.old, mut msg) catch { Refused { .. } => {
             let v = vm.str(msg)
             fail vm.throw(v)
         } }

@@ -170,6 +170,10 @@ pub struct Comp {
     pub env: u32
     pub brk: u32
     pub glb: u32
+    /// Lua 5.1: see `compile`.
+    pub old: bool
+    pub copies: bool
+    pub again: bool
 }
 
 pub fn Proto.new(source: u32, line: u32) -> Proto {

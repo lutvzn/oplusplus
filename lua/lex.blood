@@ -401,6 +401,12 @@ priv fn Comp.short_string(mut c: Comp, del: i64) fails { Refused } {
             c.buf.truncate(from)
             push_utf8(mut c.buf, r)
         } else {
+            if c.old && !is_digit(e.to_u8()) {
+                c.buf.truncate(from)
+                c.buf.push_byte(e.to_u8())
+                c.pos += 1
+                continue
+            }
             c.esc_check(is_digit(e.to_u8()), "invalid escape sequence")?
             let r: u32 = 0
             let i: u32 = 0

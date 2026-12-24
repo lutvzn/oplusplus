@@ -16,10 +16,12 @@ pub struct Lib {
     pub output: Value
     /// `os.exit` was called with this status; the host ends the program.
     pub started: u64
+    /// The first line of the file that `read_chunk` read last names Lua 5.1 or LuaJIT.
+    pub for_51: bool
 }
 
 pub fn Lib.new() -> Lib {
-    Lib { moved: (0, 0), warn_on: false, warn_more: false, files: [], free_files: [], file_meta: 0, input: VNIL, output: VNIL, started: 0 }
+    Lib { moved: (0, 0), warn_on: false, warn_more: false, files: [], free_files: [], file_meta: 0, input: VNIL, output: VNIL, started: 0, for_51: false }
 }
 
 @inline(always)
@@ -86,6 +88,10 @@ pub fn Vm.need_int(mut vm: Vm, a: Args, i: u64) -> i64 fails { Throw } {
     let v = vm.arg(a, i)
     if v.tag == INT { return v.as_int() }
     if vm.to_int(v) is .Some(n) { return n }
+    if vm.old {
+        let x = vm.to_num(v)
+        if x.tag == FLT && x.as_float() > -9223372036854775808.0 && x.as_float() < 9223372036854775808.0 { return x.as_float().to_i64() }
+    }
     if vm.to_num(v).is_nil() { fail vm.arg_type_error(a, i, "number") }
     fail vm.arg_error(i, "number has no integer representation")
 }
@@ -158,8 +164,10 @@ pub fn Vm.show(mut vm: Vm, v: Value) -> Value needs { Sys } fails { Throw } {
 @overflow(wrap)
 pub fn push_address(mut out: std.bytes.Bytes, v: Value) {
     out.push_str("0x")
-    out.push_hex(0x550000000000 + (v.tag.to_u64() << 36) + v.bits * 32, 14, .Lower)
+    out.push_hex(address_of(v), 14, .Lower)
 }
+@overflow(wrap)
+fn address_of(v: Value) -> u64 { 0x550000000000 + (v.tag.to_u64() << 36) + v.bits * 32 }
 
 pub fn Vm.set_field(mut vm: Vm, t: u64, name: str, v: Value) {
     let k = vm.str(name)
@@ -245,6 +253,9 @@ pub const N_XPCALL: u32 = 22
 pub const N_TRACE: u32 = 152
 pub const N_C_FILE: u32 = 153
 pub const N_C_ROOT: u32 = 154
+pub const N_PROXY: u32 = 155
+/// The `bit` library's 12 functions start here.
+pub const N_BIT: u32 = 156
 
 pub fn Vm.native(mut vm: Vm, id: u32, a: Args) -> u64 needs { Sys } fails { Throw } {
     match id {
@@ -302,7 +313,7 @@ pub fn Vm.native(mut vm: Vm, id: u32, a: Args) -> u64 needs { Sys } fails { Thro
         76 => vm.u_char(a)?,
         77 => vm.u_len(a)?,
         78 => vm.u_codes(a)?,
-        134 => vm.ret3(a, VNIL, vm.str(b"dynamic libraries not enabled; check your Lua installation"), vm.str(b"absent")),
+        134 => vm.p_loadlib(a)?,
         135 => vm.p_searchpath(a)?,
         N_IPAIRS => {
             let i = vm.need_int(a, 2)?.wrapping_add(1)
@@ -319,6 +330,7 @@ pub fn Vm.native(mut vm: Vm, id: u32, a: Args) -> u64 needs { Sys } fails { Thro
         N_C_FILE => vm.p_c_file(a, false)?,
         N_C_ROOT => vm.p_c_file(a, true)?,
         N_TRACE => vm.trace_error(a)?,
+        N_PROXY => vm.b_newproxy(a)?,
         _ => {
             if id >= 49 && id <= 73 { return vm.math(id - 49, a)? }
             if id >= 79 && id <= 89 { return vm.os(id - 79, a)? }
@@ -327,6 +339,8 @@ pub fn Vm.native(mut vm: Vm, id: u32, a: Args) -> u64 needs { Sys } fails { Thro
             if id >= 110 && id <= 117 { return vm.co(id - 110, a)? }
             if id >= 118 && id <= 133 { return vm.debug(id - 118, a)? }
             if id >= 144 && id <= 151 { return vm.s_arith(a, id - N_ARITH)? }
+            if id >= N_BIT && id < N_BIT + 12 { return vm.bit_op(a, id - N_BIT)? }
+            if id >= C_FIRST { return vm.run_c(a, id - C_FIRST)? }
             if id < HOST { fail vm.error("unknown native") }
             let r = Host.call(mut vm, id - HOST, a)
             if r < 0 { fail Throw {} }
@@ -354,6 +368,11 @@ pub fn Vm.open_libs(mut vm: Vm) {
     let g = vm.globals.to_u64()
     vm.loaded = vm.t.alloc()
     vm.set_field(vm.registry.to_u64(), "_LOADED", Value.obj(TAB, vm.loaded))
+    // Where C looks for the globals and the main coroutine.
+    let reg = vm.registry.to_u64()
+    let _ = vm.t.v[reg].set_int(1, Value.bool(false))
+    let _ = vm.t.v[reg].set_int(2, Value.obj(TAB, vm.globals))
+    let _ = vm.t.v[reg].set_int(3, Value.obj(THR, 0))
     vm.fill_lib(g, BASE, 0)
     vm.add_lib("_G", g)
     let version = vm.str(b"Lua 5.5")

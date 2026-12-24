@@ -194,14 +194,18 @@ pub fn Vm.to_num(vm: Vm, v: Value) -> Value { if v.is_num() { v } else if v.tag 
 
 pub fn Vm.to_int(vm: Vm, v: Value) -> Option<i64> { num_to_int(vm.to_num(v)) }
 
-pub fn push_num(mut out: std.bytes.Bytes, v: Value) { if v.tag == INT { out.push_i64(v.as_int()) } else { push_float(mut out, v.as_float()) } }
+/// With `old` as Lua 5.1, where all numbers are floats and get 14 digits.
+pub fn push_num(mut out: std.bytes.Bytes, v: Value, old: bool) {
+    if old && (v.tag != INT || v.as_int() >= 100000000000000 || v.as_int() <= -100000000000000) { fmt_g(mut out, to_float(v), 14, false, false); return }
+    if v.tag == INT { out.push_i64(v.as_int()) } else { push_float(mut out, v.as_float()) }
+}
 
 /// A string or number as a string value; else nil.
 pub fn Vm.to_str(mut vm: Vm, v: Value) -> Value {
     if v.tag == STR { return v }
     if !v.is_num() { return VNIL }
     vm.buf.clear()
-    push_num(mut vm.buf, v)
+    push_num(mut vm.buf, v, vm.old)
     Value.string(vm.s.intern(vm.buf))
 }
 
@@ -211,6 +215,7 @@ pub fn Vm.to_str(mut vm: Vm, v: Value) -> Value {
 @inline(never)
 pub fn Vm.arith(mut vm: Vm, op: u8, a: Value, b: Value, dst: u64, oa: i64, ob: i64) needs { Sys } fails { Throw } {
     if (op == IDIV || op == MOD) && a.tag == INT && b.tag == INT && b.bits == 0 {
+        if vm.old && op == MOD { vm.put(dst, Value.float(std.f64.NAN)); return }
         fail vm.rt_error(if op == MOD { "attempt to perform 'n%0'" } else { "attempt to divide by zero" })
     }
     if op == POW && a.is_num() && b.is_num() { let r = vm.pow(to_float(a), to_float(b)); vm.put(dst, Value.float(r)); return }
@@ -276,7 +281,7 @@ pub fn Vm.concat(mut vm: Vm, at: u64, n0: u64) needs { Sys } fails { Throw } {
         vm.buf.clear()
         for i in at + n - m..at + n {
             let v = vm.x.stk[i]
-            if v.tag == STR { vm.buf.push_bytes(vm.s.view(v.bits)) } else { push_num(mut vm.buf, v) }
+            if v.tag == STR { vm.buf.push_bytes(vm.s.view(v.bits)) } else { push_num(mut vm.buf, v, vm.old) }
         }
         if vm.buf.len() > 0x7fffffff { fail vm.rt_error("string length overflow") }
         let id = vm.s.intern(vm.buf)
@@ -325,6 +330,12 @@ pub fn Vm.order(mut vm: Vm, ev: u64, a: Value, b: Value, k: bool) needs { Sys } 
     if vm.raw_order(ev, a, b) is .Some(r) { vm.branch(r == k); return }
     let m = vm.metamethod(a, ev)
     if m.is_nil() { m = vm.metamethod(b, ev) }
+    if m.is_nil() && vm.old && ev == M_LE {
+        // `not (b < a)`.
+        m = vm.metamethod(b, M_LT)
+        if m.is_nil() { m = vm.metamethod(a, M_LT) }
+        if !m.is_nil() { vm.call_meta(m, b, a, C_TEST, if k { 0 } else { 1 }, 0)?; return }
+    }
     if m.is_nil() { fail vm.order_error(a, b) }
     vm.call_meta(m, a, b, C_TEST, if k { 1 } else { 0 }, 0)?
 }

@@ -625,7 +625,8 @@ fn Vm.sweep(mut vm: Vm, most: u64) -> bool {
             },
             4 => for i in from..to {
                 if vm.uds[i].live {
-                    if vm.uds[i].mark == m { live += 64 } else {
+                    if vm.uds[i].mark == m { live += 64 + vm.uds[i].size } else {
+                        if vm.uds[i].kind == UD_C { vm.s.dropped.push(vm.uds[i].data) }
                         vm.uds[i].live = false
                         vm.uds[i].user.clear()
                         vm.free_uds.push(i.to_u32())
@@ -703,9 +704,9 @@ pub fn Vm.finalize(mut vm: Vm) needs { Sys } {
     vm.gc.busy = false
 }
 
-/// Notes an object whose new metatable has `__gc`.
+/// Notes an object whose new metatable has `__gc`. In Lua 5.1 a userdata's may get it later.
 pub fn Vm.watch_gc(mut vm: Vm, v: Value, m: u32) {
-    if m == 0 || vm.in_meta(m, M_GC).is_nil() { return }
+    if m == 0 || (vm.in_meta(m, M_GC).is_nil() && !(vm.old && v.tag == UDATA)) { return }
     if vm.gc.closing { return }
     if v.tag == TAB {
         if vm.t.v[v.bits].fin { return }

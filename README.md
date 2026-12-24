@@ -26,10 +26,45 @@ opp-0.1.1-linux-x86_64/opp script.lua
 Needs `blood` 0.0.21 and `clang`. `Containerfile` has everything but `blood` itself.
 
 ```sh
-blood build cli -o out/opp     # CLI with the options of lua, and -m to limit memory
+blood build cli --export-rt -o out/opp     # CLI with the options of lua, and -m to limit memory
 bench/pgo.sh                   # profile-guided build of the CLI
 blood build cabi --emit cdylib --emit-header out/opp.h -o out/libopp.so
 ```
+
+## Use modules written in C
+
+`require` loads modules written for Lua's C API, such as LPeg, LuaSocket, lua-cjson and LuaFileSystem. Compile them for Lua 5.5, with the headers in `native/lua` or your own, and put them where `package.cpath` looks:
+
+```sh
+clang -O2 -shared -fPIC -Inative/lua lfs.c -o lfs.so
+LUA_CPATH="./?.so" opp script.lua
+```
+
+Not supported yet:
+
+- Coroutines that C creates or resumes (`lua_newthread`, `lua_resume`), and yielding across C calls (`lua_callk`, `lua_pcallk` and `lua_yieldk` with a continuation).
+- `io` files as C's `FILE*`, which `lfs.lock` and `lfs.setmode` want.
+- Hooks set from C.
+
+Modules that do much in each call run as fast as in PUC Lua. Each access to a Lua value costs more, so JSON encoding, for example, takes two to three times as long. A mistake in a C module can crash the process, as in any Lua.
+
+A Blood program that depends on `native/` can load them too, if it is built with `--export-rt`.
+
+## Run Lua 5.1 programs
+
+```sh
+opp --lua51 script.lua
+```
+
+The mode brings back what later versions dropped, such as `setfenv`, `module`, `unpack`, `loadstring` and `arg`, prints `10 / 2` as `5`, and lets loops assign to their variable. It also turns on when a script's first line names `lua5.1` or `luajit`, or when `opp` is called through a link with such a name. In Blood it is `vm.use_lua51()`, in C `opp_lua51(L)`.
+
+Newer features stay available. What differs from Lua 5.1:
+
+- Whole numbers are 64-bit integers. They are exact beyond 2^53, but wrap around at 2^63.
+- `setfenv(0, t)` is for the whole program, not for one coroutine, and coroutines have no environment of their own.
+- `goto` can't be used as a name, and some error messages are worded differently.
+- LuaJIT's `bit` library is there, its `ffi` is not.
+- Modules written in C have to be built for Lua 5.5, also in this mode.
 
 ## Use from Blood
 
@@ -65,12 +100,14 @@ git clone https://github.com/lua/lua ../lua && git -C ../lua checkout febad3d2
 tests/run.sh ../lua
 ```
 
-This compares O++ with that Lua in four ways, then tests both interfaces:
+This compares O++ with that Lua in five ways, checks Lua 5.1 mode, then tests both interfaces:
 
 - **Lua's own test suite**, in its portable mode. `tests/deviations.sed` lists the checks that are taken out, and why.
 - **Real projects** (`tests/real.sh`): the test suites of 16 pure Lua projects, such as Penlight, luacheck, Fennel and Teal. Every test has to end the same way.
 - **Random programs** (`tests/fuzz.sh`): new ones on every run. One that differs stays in `out/fuzz`; `SEED` and `COUNT` repeat or extend a run.
 - **The benchmarks**, whose output has to match.
+- **Lua 5.1 mode**: `tests/lua51.lua` has to print what Lua 5.1.5 printed, and `tests/bit.lua` what LuaJIT did.
+- **C modules**: `tests/cmod.c`, a module that uses most of Lua's C API, has to give the same results.
 
 Each part runs on the normal build and on one that compiles everything the first time it runs, which finds mistakes in the machine code sooner. GitHub runs all of it on every push, and weekly.
 
@@ -104,7 +141,7 @@ Speedup is the CPU cycles used by PUC Lua 5.5.1 (`-O2`) divided by those used by
 
 ## Known limits
 
-- Modules written in C for PUC Lua cannot be loaded.
+- Modules written in C cannot be loaded through `libopp`, or in the playground.
 - When the system itself runs out of memory, the process ends. Lua can only catch a limit that you set (`-m`, `Vm.limit_memory`, `opp_limit_memory`). It counts what scripts hold, so the process takes somewhat more.
 - The collector works in small steps, but some parts still happen in one go: weak tables, finalizers and long texts. With
   hundreds of thousands of those, a program can pause for tens of milliseconds.

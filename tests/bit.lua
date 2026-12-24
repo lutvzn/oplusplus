@@ -1,0 +1,28 @@
+-- LuaJIT's `bit` library in Lua 5.1 mode. This prints the same in LuaJIT.
+local bit = require("bit")
+print(bit == _G.bit)
+local values = { 0, 1, -1, 255, 2 ^ 31 - 1, 2 ^ 31, 2 ^ 32 - 1, 2 ^ 32, -2 ^ 31, 2 ^ 40 + 7, 0x12345678, 0xdeadbeef, 1.5, 2.5, -1.5, -0.25, "0xff", "12" }
+for _, name in ipairs { "tobit", "bnot", "bswap", "tohex" } do
+  local out = {}
+  for i, v in ipairs(values) do out[i] = tostring(bit[name](v)) end
+  print(name, table.concat(out, " "))
+end
+for _, name in ipairs { "band", "bor", "bxor", "lshift", "rshift", "arshift", "rol", "ror" } do
+  for _, a in ipairs(values) do
+    local out = {}
+    for i, b in ipairs(values) do out[i] = bit[name](a, b) end
+    for n = 0, 33 do out[#out + 1] = bit[name](a, n) end
+    print(name, a, table.concat(out, " "))
+  end
+end
+print(bit.band(7), bit.band(15, 6, 12), bit.bor(1, 2, 4, 8), bit.bxor(1, 3, 7))
+print(bit.tohex(-1, 4), bit.tohex(0xabc, -6), "[" .. bit.tohex(1, 0) .. "]", bit.tohex(1, 12))
+print(pcall(bit.band) == false, pcall(bit.band, 1, {}) == false, pcall(bit.bnot, "x") == false, pcall(bit.lshift, 1) == false)
+
+-- FNV-1a, in a loop hot enough to be compiled.
+local h = bit.tobit(2166136261)
+for i = 1, 200000 do
+  h = bit.bxor(h, i % 256)
+  h = bit.tobit(h + bit.lshift(h, 1) + bit.lshift(h, 4) + bit.lshift(h, 7) + bit.lshift(h, 8) + bit.lshift(h, 24))
+end
+print(bit.tohex(h))

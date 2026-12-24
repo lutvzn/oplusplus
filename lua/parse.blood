@@ -9,7 +9,17 @@ priv fn Func.new(source: u32, line: u32, first_var: i64, first_label: u64, seria
 }
 
 /// Compiles `src`. The result's last function is the main one; `kids` index into the list.
-pub fn compile(mut s: Strs, src: [u8], source: u32, depth: u32, mut msg: std.bytes.Bytes) -> Vec<Proto> fails { Refused } {
+/// With `old` as Lua 5.1: functions with `...` have `arg`, and loop variables can be assigned to. Few programs do that,
+/// so only those are compiled `again`, with `copies` of such variables.
+pub fn compile(mut s: Strs, src: [u8], source: u32, depth: u32, old: bool, mut msg: std.bytes.Bytes) -> Vec<Proto> fails { Refused } {
+    let again = false
+    try { compile_as(mut s, src, source, depth, old, false, mut again, mut msg)? } catch { Refused { line } => {
+        if !again { fail Refused { line } }
+        compile_as(mut s, src, source, depth, old, true, mut again, mut msg)?
+    } }
+}
+
+priv fn compile_as(mut s: Strs, src: [u8], source: u32, depth: u32, old: bool, copies: bool, mut again: bool, mut msg: std.bytes.Bytes) -> Vec<Proto> fails { Refused } {
     let env = s.intern(b"_ENV")
     let brk = s.intern(b"break")
     let glb = s.intern(b"global")
@@ -35,14 +45,14 @@ pub fn compile(mut s: Strs, src: [u8], source: u32, depth: u32, mut msg: std.byt
         out: []
         depth
         serial: 0
-        env, brk, glb
+        env, brk, glb, old, copies, again: false
     }
     let r = try c.main_func()
-    let Comp { s: pool, msg: text2, out, .. } = move c
+    let Comp { s: pool, msg: text2, out, again: retry, .. } = move c
     s = move pool
     match r {
         .Ok(_) => move out,
-        .Err(e) => { msg = move text2; fail e }
+        .Err(e) => { again = retry; msg = move text2; fail e }
     }
 }
 
@@ -253,6 +263,7 @@ priv fn Comp.check_writable(mut c: Comp, e: Exp) fails { Refused } {
         }
         _ => if e.ro { c.f.p.k[e.key_str.to_u64()].bits.to_u32() } else { 0 },
     }
+    if name != 0 && c.old && !c.copies { c.again = true }
     if name != 0 { fail c.semantic("attempt to assign to const variable '${c.show(name)}'") }
 }
 
@@ -461,12 +472,26 @@ priv fn Comp.set_vararg(mut c: Comp) {
     let _ = c.abc(OP_VARARGPREP, 0, 0, 0)
 }
 
+/// What the variable is called that a variable the program can assign to is a copy of.
+priv const COPIED: [u8] = b"(copied)"
+
+/// Declares `name` with the value of the last variable called `COPIED`.
+priv fn Comp.copy_var(mut c: Comp, name: u32) fails { Refused } {
+    let e = Exp.new(V_GLOBAL, -1)
+    let from = c.s.intern(COPIED)
+    c.find_name(c.outer.len(), from, mut e, true)?
+    let _ = c.new_var(name, VAR_REG)
+    c.next_reg(mut e)?
+    c.activate(1)?
+}
+
 priv fn Comp.body(mut c: Comp, method: bool, line: i64) -> Exp fails { Refused } {
     c.open_func(line)
     c.need(40)?
     if method { c.new_internal("self"); c.activate(1)? }
     let n: i64 = 0
     let dots = false
+    let arg: u32 = 0
     if c.t.t != 41 {
         loop {
             if c.t.t == TK_NAME {
@@ -476,7 +501,9 @@ priv fn Comp.body(mut c: Comp, method: bool, line: i64) -> Exp fails { Refused }
             } else if c.t.t == TK_DOTS {
                 dots = true
                 c.next()?
-                if c.t.t == TK_NAME { let id = c.name()?; let _ = c.new_var(id, VAR_VARARG) } else { c.new_internal("(vararg table)") }
+                if c.t.t == TK_NAME { let id = c.name()?; let _ = c.new_var(id, VAR_VARARG) }
+                else if c.old { arg = c.s.intern(b"arg"); let _ = c.new_var(if c.copies { c.s.intern(COPIED) } else { arg }, VAR_VARARG) }
+                else { c.new_internal("(vararg table)") }
             } else {
                 fail c.syntax("<name> or '...' expected")
             }
@@ -487,6 +514,7 @@ priv fn Comp.body(mut c: Comp, method: bool, line: i64) -> Exp fails { Refused }
     c.f.p.params = c.f.nact.to_u8()
     if dots { c.set_vararg(); c.activate(1)? }
     c.reserve(c.f.nact)?
+    if arg != 0 && c.copies { c.copy_var(arg)? }
     c.need(41)?
     c.stat_list()?
     c.f.p.last_line = c.line.to_u32()
@@ -742,13 +770,14 @@ priv fn Comp.one_exp(mut c: Comp) fails { Refused } {
     c.next_reg(mut e)?
 }
 
-priv fn Comp.for_body(mut c: Comp, base: i64, line: i64, nvars: i64, generic: bool) fails { Refused } {
+priv fn Comp.for_body(mut c: Comp, first: u32, base: i64, line: i64, nvars: i64, generic: bool) fails { Refused } {
     c.need(TK_DO)?
     let prep = c.emit(mkx(if generic { OP_TFORPREP } else { OP_FORPREP }, base, 0))
     c.f.free -= 1
     c.enter_block(0)
     c.activate(nvars)?
     c.reserve(nvars)?
+    if c.copies { c.copy_var(first)? }
     c.block()?
     c.leave_block()?
     let here = c.label_here()
@@ -766,11 +795,12 @@ priv fn Comp.for_stat(mut c: Comp, line: i64) fails { Refused } {
     c.enter_block(1)
     c.next()?
     let first = c.name()?
+    let control = if c.copies { c.s.intern(COPIED) } else { first }
     let base = c.f.free
     if c.t.t == 61 {
         c.new_internal("(for state)")
         c.new_internal("(for state)")
-        let _ = c.new_var(first, VAR_CONST)
+        let _ = c.new_var(control, VAR_CONST)
         c.next()?
         c.one_exp()?
         c.need(44)?
@@ -780,10 +810,10 @@ priv fn Comp.for_stat(mut c: Comp, line: i64) fails { Refused } {
             c.reserve(1)?
         }
         c.activate(2)?
-        c.for_body(base, line, 1, false)?
+        c.for_body(first, base, line, 1, false)?
     } else if c.t.t == 44 || c.t.t == TK_IN {
         for _i in 0..3 { c.new_internal("(for state)") }
-        let _ = c.new_var(first, VAR_CONST)
+        let _ = c.new_var(control, VAR_CONST)
         let nvars: i64 = 1
         while c.accept(44)? {
             let id = c.name()?
@@ -798,7 +828,7 @@ priv fn Comp.for_stat(mut c: Comp, line: i64) fails { Refused } {
         c.activate(3)?
         c.mark_tbc()
         c.check_regs(2)?
-        c.for_body(base, at, nvars, true)?
+        c.for_body(first, base, at, nvars, true)?
     } else {
         fail c.syntax("'=' or 'in' expected")
     }

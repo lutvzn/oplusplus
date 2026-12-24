@@ -2,6 +2,6 @@
 /// It is its own package so that Blood programs using `opp` need no FFI permission.
 Package {
     name: "opp.cabi"
-    deps: [Dep { name: "opp", source: .Path { path: "../lua" } }, Dep { name: "opp.native", source: .Path { path: "../native" } }]
+    deps: [Dep { name: "opp", source: .Path { path: "../lua" } }, Dep { name: "opp.native", source: .Path { path: "../native" }, allow_ffi: true }]
     ffi: Ffi { symbols: ["opp_*", "@indirect"] }
 }

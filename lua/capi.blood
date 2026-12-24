@@ -1,0 +1,266 @@
+/// Modules written in C: what `native/capi.c` asks for while it runs a C function. `r[0]` holds what is wanted and later
+/// the answer, `r[7]` how many values the function has on the stack. A value takes two places: its bits and its tag.
+namespace opp
+
+/// Native ids from here on are C functions.
+pub const C_FIRST: u32 = 0x1000000
+/// `Udata.kind` of a block that C allocated.
+pub const UD_C: u32 = 0xC
+
+priv const C_YIELD: u64 = 34
+
+/// What goes with C modules.
+pub struct Capi {
+    /// The address of each function, and its place in there.
+    fns: Vec<u64>
+    ids: Map<u64, u32>
+    /// The `lua_State` of each coroutine that ran one, or 0.
+    states: Vec<u64>
+}
+pub fn Capi.new() -> Capi { Capi { fns: [], ids: Map.new(), states: [] } }
+
+fn Vm.c_id(mut vm: Vm, f: u64) -> u32 {
+    let known = vm.capi.ids.get(f) ?? NONE
+    if known != NONE { return C_FIRST + known }
+    let id = vm.capi.fns.len().to_u32()
+    vm.capi.fns.push(f)
+    vm.capi.ids.insert(f, id)
+    C_FIRST + id
+}
+
+fn Vm.run_c(mut vm: Vm, a: Args, id: u32) -> u64 needs { Sys } fails { Throw } {
+    let cur = vm.cur.to_u64()
+    while vm.capi.states.len() <= cur { vm.capi.states.push(0) }
+    if vm.capi.states[cur] == 0 { vm.capi.states[cur] = Native.c_state() }
+    if vm.capi.states[cur] == 0 || id.to_u64() >= vm.capi.fns.len() { fail vm.error("C modules are not supported here") }
+    let ctx = Native.c_start(vm.capi.states[cur], vm.capi.fns[id])
+    if ctx == 0 { fail vm.error("no memory for a C function's stack") }
+    vm.ensure(a.base + a.n)?
+    let r: [u64; 8] = [0; 8]
+    r[7] = a.n
+    let ok = try { loop {
+        Native.c_run(ctx, mut vm, a.base, mut r)
+        vm.x.top = a.base + r[7]
+        if r[0] == 0 || r[0] == C_YIELD { break }
+        if vm.s.fresh > vm.s.limit || vm.t.fresh > vm.t.limit { vm.collect_at(vm.x.top)? }
+        vm.c_answer(a.base, mut r)?
+        r[7] = vm.x.top - a.base
+    }; true } catch { Throw { .. } => false }
+    Native.c_end(ctx, !ok || r[0] == C_YIELD)
+    if !ok { fail Throw {} }
+    if r[0] == C_YIELD { return vm.co(5, Args { base: vm.x.top - r[1], n: r[1] })? }
+    let n = std.num.min(r[1], r[7])
+    let from = a.base + r[7] - n
+    for i in 0..n { let v = vm.at(from + i); vm.put(a.base - 1 + i, v) }
+    n
+}
+
+@inline
+fn c_value(r: [u64], i: u64) -> Value { Value { bits: r[i], tag: r[i + 1].to_u32() } }
+@inline
+fn c_give(mut r: [u64], i: u64, v: Value) { r[i] = v.bits; r[i + 1] = v.tag.to_u64() }
+
+/// The string of `n` bytes at the address `at`.
+fn Vm.c_string(mut vm: Vm, at: u64, n: u64) -> Value needs { Sys } {
+    vm.buf.clear()
+    Native.c_bytes(at, n, mut vm.buf)
+    Value.string(vm.s.intern(vm.buf))
+}
+
+/// Where C can read string `id`, for as long as that string lives.
+fn Vm.c_text(mut vm: Vm, id: u64) -> u64 needs { Sys } {
+    vm.c_tidy()
+    while vm.s.copies.len() <= id { vm.s.copies.push(0) }
+    if vm.s.copies[id] == 0 {
+        vm.s.copies[id] = Native.c_copy(vm.s.view(id))
+        vm.s.fresh += vm.s.len(id)
+    }
+    vm.s.copies[id]
+}
+
+/// Frees C's copies of dead strings, and dead userdata's blocks.
+fn Vm.c_tidy(mut vm: Vm) needs { Sys } {
+    for i in 0..vm.s.dropped.len() { Native.c_free(vm.s.dropped[i]) }
+    vm.s.dropped.clear()
+}
+
+/// Frees all that C got from this state.
+fn Vm.c_close(mut vm: Vm) needs { Sys } {
+    for i in 0..vm.uds.len() {
+        if vm.uds[i].live && vm.uds[i].kind == UD_C && vm.uds[i].data != 0 { vm.s.dropped.push(vm.uds[i].data); vm.uds[i].data = 0 }
+    }
+    for i in 0..vm.s.copies.len() { if vm.s.copies[i] != 0 { vm.s.dropped.push(vm.s.copies[i]); vm.s.copies[i] = 0 } }
+    vm.c_tidy()
+    for i in 0..vm.capi.states.len() { if vm.capi.states[i] != 0 { Native.c_unstate(vm.capi.states[i]) } }
+    vm.capi.states.clear()
+}
+
+fn Vm.c_table(mut vm: Vm, v: Value) -> u64 fails { Throw } { if v.tag != TAB { fail vm.error("table expected") }; v.bits }
+
+fn Vm.c_answer(mut vm: Vm, base: u64, mut r: [u64]) needs { Sys } fails { Throw } {
+    let v = c_value(r, 1)
+    match r[0] {
+        1 => { let s = vm.c_string(r[1], r[2]); r[0] = s.bits; r[1] = vm.c_text(s.bits) }
+        2 => { let s = vm.to_str(v); r[0] = s.bits; r[1] = vm.c_text(s.bits); r[2] = vm.s.len(s.bits) }
+        3 => { let x = vm.get(v, c_value(r, 3))?; c_give(mut r, 0, x) }
+        4 => { let k = vm.c_string(r[3], r[4]); let x = vm.get(v, k)?; c_give(mut r, 0, x) }
+        5 => vm.set(v, c_value(r, 3), c_value(r, 5))?,
+        6 => { let k = vm.c_string(r[3], r[4]); vm.set(v, k, c_value(r, 5))? }
+        7 => { let t = vm.c_table(v)?; c_give(mut r, 0, vm.t.v[t].get(c_value(r, 3))) }
+        8 => { let t = vm.c_table(v)?; vm.raw_set(t, c_value(r, 3), c_value(r, 5))? }
+        9 => r[0] = vm.t.alloc().to_u64(),
+        10 => {
+            let f = base + r[1]
+            vm.ensure(vm.x.top)?
+            let n = vm.call_at(f, r[2], -1)?
+            vm.x.top = f + n
+            vm.ensure(vm.x.top)?
+        }
+        11 => vm.c_pcall(base + r[1], r[2], c_value(r, 3), mut r)?,
+        12 => fail vm.throw(v),
+        13 => {
+            vm.c_tidy()
+            let u = vm.new_udata(UD_C, r[1], 0)
+            vm.t.fresh += r[2]
+            vm.uds[u.bits].size = r[2]
+            for _i in 0..r[3] { vm.uds[u.bits].user.push(VNIL) }
+            r[0] = u.bits
+        }
+        14 => r[0] = if vm.uds[r[1]].kind == UD_C { vm.uds[r[1]].data } else { 0 },
+        15 => r[0] = vm.meta_of(v).to_u64(),
+        16 => { vm.set_meta(v, r[3].to_u32()); if v.tag == TAB || v.tag == UDATA { vm.watch_gc(v, r[3].to_u32()) } }
+        17 => {
+            let f = vm.at(vm.nat)
+            let x = if f.tag == FN && r[1] < vm.clos[f.bits].up.len() { vm.own(r[1]) } else { Value { bits: 0, tag: ABSENT } }
+            c_give(mut r, 0, x)
+        }
+        18 => { let f = vm.at(vm.nat); if f.tag == FN && r[3] < vm.clos[f.bits].up.len() { vm.set_own(r[3], v) } }
+        19 => {
+            let id: u32 = if v.tag == NAT { v.bits.to_u32() } else if vm.clos[v.bits].proto >= NATIVE { vm.clos[v.bits].proto - NATIVE } else { 0 }
+            r[0] = if id >= C_FIRST { vm.capi.fns[id - C_FIRST] } else { 0 }
+        }
+        20 => {
+            let id = vm.c_id(r[1])
+            let n = r[2]
+            if n == 0 { c_give(mut r, 0, Value.obj(NAT, id)) } else {
+                let ups: Vec<Value> = []
+                for i in vm.x.top - n..vm.x.top { ups.push(vm.at(i)) }
+                c_give(mut r, 0, vm.native_closure(id, ups))
+            }
+        }
+        21 => r[0] = if v.tag == UDATA && vm.uds[v.bits].kind == UD_C { vm.uds[v.bits].data }
+            else if v.tag == THR && v.bits < vm.capi.states.len() && vm.capi.states[v.bits] != 0 { vm.capi.states[v.bits] }
+            else { address_of(v) },
+        22 => {
+            let m = vm.metamethod(v, M_LEN)
+            let x = if m.is_nil() { Value.int(vm.len_of(v)?) } else { vm.call1(m, v, v)? }
+            c_give(mut r, 0, x)
+        }
+        23 => r[0] = if v.tag == STR { vm.s.len(v.bits) } else if v.tag == TAB { vm.t.v[v.bits].len() } else if v.tag == UDATA { vm.uds[v.bits].size } else { 0 },
+        24 => {
+            let t = vm.c_table(v)?
+            let .Some(pos) = vm.t.v[t].pos_after(c_value(r, 3)) else { fail vm.error_plain("invalid key to 'next'") }
+            if vm.t.v[t].seek(pos) is .Some(at) {
+                c_give(mut r, 1, vm.t.v[t].key_at(at))
+                c_give(mut r, 3, vm.t.v[t].val_at(at))
+                r[0] = 1
+            } else { r[0] = 0 }
+        }
+        25 => {
+            // From the right, two at a time once a metamethod has a say.
+            let n = r[1]
+            let low = vm.x.top - n
+            while n > 1 {
+                let x = vm.at(low + n - 2)
+                let y = vm.at(low + n - 1)
+                if (x.tag == STR || x.is_num()) && (y.tag == STR || y.is_num()) { vm.concat(low + n - 2, 2)? } else {
+                    let m = vm.metamethod(x, M_CONCAT)
+                    if m.is_nil() { m = vm.metamethod(y, M_CONCAT) }
+                    if m.is_nil() { fail vm.type_error(if x.tag == STR || x.is_num() { y } else { x }, "concatenate", -1) }
+                    let z = vm.call1(m, x, y)?
+                    vm.put(low + n - 2, z)
+                }
+                n -= 1
+            }
+            c_give(mut r, 0, vm.at(low))
+        }
+        26 => {
+            let op = r[5].to_u8()
+            let w = c_value(r, 3)
+            let m = if raw_arith(op, v, w) is .Some(_) || (v.is_num() && w.is_num()) { VNIL } else { vm.metamethod(v, M_ARITH + op.to_u64()) }
+            if m.is_nil() && !(v.is_num() && w.is_num()) { m = vm.metamethod(w, M_ARITH + op.to_u64()) }
+            // Without a metamethod `arith` has nothing to wait for.
+            if m.is_nil() || (v.is_num() && w.is_num()) {
+                let at = vm.x.top
+                vm.arith(op, v, w, at, -1, -1)?
+                c_give(mut r, 0, vm.at(at))
+            } else { c_give(mut r, 0, vm.call1(m, v, w)?) }
+        }
+        27 => {
+            let w = c_value(r, 3)
+            r[0] = if (match r[5] {
+                0 => vm.is_equal(v, w)?,
+                1 => vm.is_less(v, w)?,
+                2 => {
+                    if vm.raw_order(M_LE, v, w) is .Some(x) { x } else {
+                        let m = vm.metamethod(v, M_LE)
+                        if m.is_nil() { m = vm.metamethod(w, M_LE) }
+                        if m.is_nil() { fail vm.order_error(v, w) }
+                        !vm.call1(m, v, w)?.falsy()
+                    }
+                }
+                _ => raw_eq(v, w),
+            }) { 1 } else { 0 }
+        }
+        28 => {
+            let src = std.bytes.Bytes.new()
+            let name = std.bytes.Bytes.new()
+            Native.c_bytes(r[1], r[2], mut src)
+            Native.c_bytes(r[3], r[4], mut name)
+            let f = try { Option.Some(vm.load(src, name, r[5] != 0, r[6] != 0)?) } catch { Throw { .. } => .None }
+            r[2] = if f is .None { 3 } else { 0 }
+            let x = f ?? vm.err
+            r[0] = x.bits
+            r[1] = x.tag.to_u64()
+        }
+        29 => {
+            let u = r[1]
+            let n = r[2]
+            let ok = n >= 1 && n <= vm.uds[u].user.len()
+            c_give(mut r, 0, if ok { vm.uds[u].user[n - 1] } else { VNIL })
+            r[2] = if ok { 1 } else { 0 }
+        }
+        30 => {
+            let u = r[1]
+            let n = r[2]
+            let ok = n >= 1 && n <= vm.uds[u].user.len()
+            if ok { let x = c_value(r, 5); vm.shade(x); vm.uds[u].user[n - 1] = x }
+            r[0] = if ok { 1 } else { 0 }
+        }
+        31 => {
+            let ok = try { vm.ensure(vm.x.top + r[1])?; true } catch { Throw { .. } => false }
+            if !ok { vm.overflow = false }
+            r[0] = if ok { 1 } else { 0 }
+        }
+        32 => c_give(mut r, 0, vm.to_num(v)),
+        _ => r[0] = match r[1] { 1 => vm.cur.to_u64(), 2 => if vm.x.nested == 0 { 1 } else { 0 }, _ => vm.registry.to_u64() },
+    }
+}
+
+/// A protected call of slot `f`: 0 with the results from there on, or a status with the error there.
+fn Vm.c_pcall(mut vm: Vm, f: u64, n: u64, h: Value, mut r: [u64]) needs { Sys } fails { Throw } {
+    let shift: u64 = if h.is_nil() { 1 } else { 2 }
+    vm.ensure(vm.x.top + 2)?
+    for i in 0..n { let k = f + n - i; let v = vm.at(k); vm.put(k + shift, v) }
+    let g = vm.at(f)
+    vm.put(f, Value.obj(NAT, if shift == 1 { N_PCALL } else { N_XPCALL }))
+    vm.put(f + 1, g)
+    if shift == 2 { vm.put(f + 2, h) }
+    vm.x.top = f + shift + n + 1
+    let count = vm.call_at(f, n + shift, -1)?
+    let ok = !vm.at(f).falsy()
+    for i in 1..count { let v = vm.at(f + i); vm.put(f + i - 1, v) }
+    vm.x.top = f + count - 1
+    vm.ensure(vm.x.top)?
+    r[0] = if ok { 0 } else { 2 }
+}
