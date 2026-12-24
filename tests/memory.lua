@@ -39,6 +39,20 @@ do
 end
 used()
 
+-- A table that takes over a dead one's memory counts in full, or the next collection comes too late.
+for _, make in ipairs { function(i) return { i, i, i, i } end, function(i) local t = {} for k = 1, 4 do t[k] = i end return t end } do
+  for _ = 1, 3 do
+    used()
+    collectgarbage("stop")
+    local list = table.create(20000)
+    local before = collectgarbage("count")
+    for i = 1, 20000 do list[i] = make(i) end
+    local each = (collectgarbage("count") - before) * 1024 / 20000
+    collectgarbage("restart")
+    assert(each > 85, each)
+  end
+end
+
 -- Garbage with finalizers: waiting for them must not make every cycle longer than the last.
 do
   local done, most = 0, 0

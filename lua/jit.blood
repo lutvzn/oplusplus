@@ -4049,7 +4049,11 @@ priv fn Gen.new_table(mut s: Gen, i: u64, a: u64) {
     s.leave(CC_NE)
     if na > 0 { s.j.mi(true, X_CMP, RAX, T_CAP, na.to_i64()); s.leave(CC_B) }
     s.j.st(RBX, VM_FREE_TABS + 8, RCX)
-    s.j.mi(true, X_ADD, RBX, VM_FRESH, (TAB_COST + nh * NODE_COST).to_i64())
+    // The list buffer that came with the slot is in use again.
+    s.j.ld(RCX, RAX, T_CAP)
+    s.j.shift(true, 4, RCX, 4)
+    s.j.ri(true, X_ADD, RCX, (TAB_COST + nh * NODE_COST).to_i64())
+    s.j.m(0, true, 0x01, RCX, RBX, VM_FRESH)
     s.j.m(0, false, 0xc6, 0, RAX, T_LIVE); s.j.b(1)
     s.j.m(0, false, 0x0fb6, RCX, RBX, VM_BORN)
     s.j.m(0, false, 0x88, RCX, RAX, T_MARK)

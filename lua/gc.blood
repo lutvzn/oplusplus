@@ -442,8 +442,8 @@ fn Vm.step(mut vm: Vm, top: u64) {
     }
     let got = vm.s.fresh + vm.t.fresh - vm.gc.seen
     if vm.t.phase == GC_SWEEP {
-        if vm.sweep(got / 10 + 1) { vm.end() }
-    } else if vm.trace_gray(got * 4 + 1) {
+        if vm.sweep(got / 4 + 1) { vm.end() }
+    } else if vm.trace_gray(got * 10 + 1) {
         if vm.gc.rounds == 0 { vm.atomic(top) } else { vm.gc.rounds -= 1; vm.mark_roots(top) }
     }
 }

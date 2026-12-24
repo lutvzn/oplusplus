@@ -117,6 +117,8 @@ pub fn Tabs.alloc(mut t: Tabs) -> u32 {
         t.free.truncate(k - 1)
         t.v[id].live = true
         t.v[id].mark = t.born
+        // Its list buffer is in use again.
+        t.fresh += t.v[id].arr.cap() * VAL_COST
         // Appending is faster without any.
         if t.v[id].nodes.len() > 0 { t.v[id].nodes = []; t.v[id].last_free = 0 }
         id
@@ -133,11 +135,13 @@ pub fn Tabs.alloc(mut t: Tabs) -> u32 {
 pub fn Tabs.refill(mut t: Tabs, na: u64, nh: u64) {
     if t.free.len() > 0 { return }
     let first = t.v.len()
+    let was = t.fresh
     for i in first..first + 64 {
         t.v.push(Table.new())
         if na <= 16 && nh <= 4 { t.reserve(i, na, nh) }
         t.v[i].live = false
     }
+    t.fresh = was
     for i in 0..64 { t.free.push((first + 63 - i).to_u32()) }
 }
 
