@@ -74,6 +74,13 @@ priv fn num_cmp(x: Value, n: i64, op: u8) -> bool {
     }
 }
 
+/// The safepoint after a table may have grown, unless frame `fi` has called a metamethod. Without a limit on memory the
+/// collection can wait for the next new object.
+@inline
+fn Vm.grown(mut vm: Vm, fi: u64) needs { Sys } fails { Throw } {
+    if vm.t.fresh > vm.t.limit && vm.gc.max != NO_LIMIT && vm.x.frames.len() == fi + 1 { vm.collect_at(vm.scratch())? }
+}
+
 @overflow(wrap) @inline(never)
 pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
     let fi: u64 = 0
@@ -286,6 +293,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                         if vm.t.v[t.bits].update(STR, key.bits, v) { keep = true; break }
                     }
                     let _ = vm.set_index(t, key, v, -2 - a.to_i64())?
+                    vm.grown(fi)?
                     break
                 }
                 OP_SETTABLE => {
@@ -296,7 +304,13 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                         if r[b].tag == INT {
                             let k = r[b].bits - 1
                             if vm.t.v[r[a].bits].update_int(k, v) { continue }
-                            if vm.t.v[r[a].bits].meta == 0 { vm.t.fresh += vm.t.v[r[a].bits].set_int(r[b].bits.to_i64(), v); continue }
+                            if vm.t.v[r[a].bits].meta == 0 {
+                                vm.t.fresh += vm.t.v[r[a].bits].set_int(r[b].bits.to_i64(), v)
+                                if vm.t.fresh <= vm.t.limit || vm.gc.max == NO_LIMIT { continue }
+                                vm.x.frames[fi].pc = pc.to_u32()
+                                vm.grown(fi)?
+                                break
+                            }
                         } else if r[b].tag == STR {
                             if vm.t.v[r[a].bits].update(STR, r[b].bits, v) { continue }
                         }
@@ -304,6 +318,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     vm.x.frames[fi].pc = pc.to_u32()
                     let ra = r[a]; let rb = r[b]
                     let _ = vm.set_index(ra, rb, v, a.to_i64())?
+                    vm.grown(fi)?
                     break
                 }
                 OP_SETI => {
@@ -316,6 +331,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     vm.x.frames[fi].pc = pc.to_u32()
                     let ra = r[a]
                     let _ = vm.set_index(ra, Value.int(k.to_i64()), v, a.to_i64())?
+                    vm.grown(fi)?
                     break
                 }
                 OP_SETFIELD => {
@@ -324,18 +340,25 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     if r[a].tag == TAB {
                         vm.t.wrote(mut vm.gc, r[a].bits, key, v)
                         if vm.t.v[r[a].bits].update(STR, key.bits, v) { continue }
-                        if vm.t.v[r[a].bits].meta == 0 { vm.t.fresh += vm.t.v[r[a].bits].set(key, v); continue }
+                        if vm.t.v[r[a].bits].meta == 0 {
+                                vm.t.fresh += vm.t.v[r[a].bits].set(key, v)
+                                if vm.t.fresh <= vm.t.limit || vm.gc.max == NO_LIMIT { continue }
+                                vm.x.frames[fi].pc = pc.to_u32()
+                                vm.grown(fi)?
+                                break
+                            }
                     }
                     vm.x.frames[fi].pc = pc.to_u32()
                     let ra = r[a]
                     let _ = vm.set_index(ra, key, v, a.to_i64())?
+                    vm.grown(fi)?
                     break
                 }
                 OP_NEWTABLE => {
                     if vm.t.fresh > vm.t.limit {
                         // Then this instruction again; a collection leaves `fresh` under `limit`.
                         vm.x.frames[fi].pc = (pc - 1).to_u32()
-                        vm.collect_at(base + a)
+                        vm.collect_at(base + a)?
                         break
                     }
                     let na = i_c(i)
@@ -604,7 +627,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     vm.x.frames[fi].pc = pc.to_u32()
                     vm.concat(base + a, i_b(i))?
                     if vm.x.frames.len() != fi + 1 { break }
-                    if vm.s.fresh > vm.s.limit { vm.collect_at(base + a + 1) }
+                    if vm.s.fresh > vm.s.limit { vm.collect_at(base + a + 1)? }
                     break
                 }
                 OP_CLOSE => {
@@ -739,14 +762,14 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                                 let k = nr
                                 while k < want.to_u64() { vm.x.stk[func + k].tag = NIL; vm.x.stk[func + k].bits = 0; k += 1 }
                             }
-                            if vm.s.fresh > vm.s.limit || vm.t.fresh > vm.t.limit { vm.collect_at(if want < 0 { vm.x.top } else { func + want.to_u64() }) }
+                            if vm.s.fresh > vm.s.limit || vm.t.fresh > vm.t.limit { vm.collect_at((if want < 0 { vm.x.top } else { func + want.to_u64() }))? }
                             if vm.x.hmask != 0 { vm.x.frames[fi].pc = pc.to_u32(); if vm.x.hmask & 2 != 0 { let p = vm.pend; vm.hook_native(b"return", p, nr)? }; break }
                             keep = true
                             break
                         }
                     }
                     vm.precall(func, n, want, C_CALL, 0, 0)?
-                    if vm.t.fresh > vm.t.limit && vm.x.frames.len() == fi + 1 { vm.collect_at(if want < 0 { vm.x.top } else { func + want.to_u64() }) }
+                    if vm.t.fresh > vm.t.limit && vm.x.frames.len() == fi + 1 { vm.collect_at((if want < 0 { vm.x.top } else { func + want.to_u64() }))? }
                     break
                 }
                 OP_TAILCALL => {
@@ -918,7 +941,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     cp(mut r, (a + 3) & 255, a)
                     vm.x.frames[fi].pc = pc.to_u32()
                     vm.precall(func, 2, i_c(i).to_i32(), C_CALL, 0, 0)?
-                    if vm.s.fresh > vm.s.limit && vm.x.frames.len() == fi + 1 { vm.collect_at(func + i_c(i)) }
+                    if vm.s.fresh > vm.s.limit && vm.x.frames.len() == fi + 1 { vm.collect_at(func + i_c(i))? }
                     break
                 }
                 OP_TFORLOOP => { if r[(a + 3) & 255].tag != NIL { pc += i_sbx(i).to_u64(); if jt { warm = true; keep = true; break } } }
@@ -936,7 +959,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     vm.x.stk[base + a].bits = c.to_u64()
                     if vm.t.fresh > vm.t.limit {
                         vm.x.frames[fi].pc = pc.to_u32()
-                        vm.collect_at(base + a + 1)
+                        vm.collect_at(base + a + 1)?
                     }
                     keep = true
                     break

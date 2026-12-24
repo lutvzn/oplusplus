@@ -26,7 +26,7 @@ opp-0.1-linux-x86_64/opp script.lua
 Needs `blood` 0.0.21 and `clang`. `Containerfile` has everything but `blood` itself.
 
 ```sh
-blood build cli -o out/opp     # CLI with the same options as lua
+blood build cli -o out/opp     # CLI with the options of lua, and -m to limit memory
 bench/pgo.sh                   # profile-guided build of the CLI
 blood build cabi --emit cdylib --emit-header out/opp.h -o out/libopp.so
 ```
@@ -53,6 +53,8 @@ uint64_t L = opp_open();
 if (opp_eval(L, src, src_len, name, name_len) >= 0) x = opp_to_integer(L, -1);
 opp_close(L);
 ```
+
+`opp_limit_memory(L, bytes)` keeps a script from using too much: it gets the error `not enough memory`, which it can catch.
 
 `cabi/ffi.blood` documents each function. `tests/cabi.c` and `tests/cabi.py` are working examples, callbacks included.
 
@@ -103,7 +105,7 @@ Speedup is the CPU cycles used by PUC Lua 5.5.1 (`-O2`) divided by those used by
 ## Known limits
 
 - Modules written in C for PUC Lua cannot be loaded.
-- Running out of memory ends the process; Lua cannot catch it.
+- When the system itself runs out of memory, the process ends. Lua can only catch a limit that you set (`-m`, `Vm.limit_memory`, `opp_limit_memory`). It counts what scripts hold, so the process takes somewhat more.
 - The collector works in small steps, but some parts still happen in one go: weak tables, finalizers and long texts. With
   hundreds of thousands of those, a program can pause for tens of milliseconds.
 - Each interpreter reserves about 240 MB of address space, not memory. It does not start under a lower `ulimit -v`.

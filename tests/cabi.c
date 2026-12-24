@@ -62,6 +62,12 @@ int main(void) {
   opp_eval(L, S("local t = {} for i = 1, 2e5 do t = {t[1], add(i, i)} end return 1"), S("=t"));
   assert(opp_to_integer(L, 1) == 111);
 
+  opp_limit_memory(L, 32 << 20);
+  assert(opp_eval(L, S("local ok, e = pcall(function() local t = {} while true do t = {t} end end) return e"), S("=t")) == 1);
+  assert(text_is(L, -1, "not enough memory")); opp_pop(L, 1);
+  assert(opp_eval(L, S("local t = {} while true do t = {t} end"), S("=t")) == -1 && text_is(L, -1, "not enough memory")); opp_pop(L, 1);
+  opp_limit_memory(L, 0);
+
   uint64_t M = opp_open(); /* states are independent */
   opp_get_global(M, S("add")); assert(opp_type(M, 1) == 0 && opp_close(M) == 0);
   assert(opp_eval(L, S("setmetatable({}, {__gc = function() print('closed') end})"), S("=t")) == 0);

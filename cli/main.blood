@@ -2,13 +2,13 @@
 namespace opp.cli
 
 priv const VERSION: str = "Lua 5.5.1  O++ 0.1, compatible with Lua.org, PUC-Rio"
-priv const USAGE: str = "Available options are:\n  -e stat   execute string 'stat'\n  -i        enter interactive mode after executing 'script'\n  -l mod    require library 'mod' into global 'mod'\n  -l g=mod  require library 'mod' into global 'g'\n  -v        show version information\n  -E        ignore environment variables\n  -W        turn warnings on\n  --        stop handling options\n  -         stop handling options and execute stdin"
+priv const USAGE: str = "Available options are:\n  -e stat   execute string 'stat'\n  -i        enter interactive mode after executing 'script'\n  -l mod    require library 'mod' into global 'mod'\n  -l g=mod  require library 'mod' into global 'g'\n  -m size   let scripts use about 'size' megabytes of memory\n  -v        show version information\n  -E        ignore environment variables\n  -W        turn warnings on\n  --        stop handling options\n  -         stop handling options and execute stdin"
 
 /// What the arguments ask for; `script` is the script's index, or 0.
-priv struct Options { script: u64, bad: bool, i: bool, v: bool, e: bool, no_env: bool, exec: bool }
+priv struct Options { script: u64, bad: bool, i: bool, v: bool, e: bool, no_env: bool, exec: bool, memory: u64 }
 
 priv fn read_options(argv: Vec<str>) -> Options {
-    let o = Options { script: 0, bad: false, i: false, v: false, e: false, no_env: false, exec: false }
+    let o = Options { script: 0, bad: false, i: false, v: false, e: false, no_env: false, exec: false, memory: 0 }
     let i: u64 = 1
     while i < argv.len() {
         let a = std.bytes.of_str(argv[i])
@@ -30,6 +30,12 @@ priv fn read_options(argv: Vec<str>) -> Options {
                     i += 1
                     if i >= argv.len() || std.text.starts_with(argv[i], "-") { o.bad = true }
                 }
+            }
+            'm' => {
+                if !more { i += 1 }
+                let size = if more { std.text.from_utf8_lossy(a[2..a.len()]) } else if i < argv.len() { argv[i].clone() } else { "" }
+                o.memory = std.num.parse_u64(size) ?? 0
+                o.bad = o.memory == 0 || o.memory > 1 << 40
             }
             _ => { o.bad = true }
         }
@@ -184,6 +190,7 @@ priv fn session(mut vm: opp.Vm, argv: Vec<str>, o: Options) -> bool needs { opp.
     while i < end {
         let a = std.bytes.of_str(argv[i])
         if a.len() > 1 && a[1] == 'W' { vm.lib.warn_on = true }
+        if a == b"-m" { i += 1 }
         if a.len() > 1 && (a[1] == 'e' || a[1] == 'l') {
             let what = std.bytes.Bytes.new()
             if a.len() > 2 { what.push_bytes(a[2..a.len()]) } else { i += 1; what.push_str(argv[i]) }
@@ -212,12 +219,13 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let prog = argv[0]
         if o.bad {
             let a = argv[o.script]
-            let need = std.text.starts_with(a, "-e") || std.text.starts_with(a, "-l")
+            let need = std.text.starts_with(a, "-e") || std.text.starts_with(a, "-l") || a == "-m"
             std.sys.Stdio.eprintln(if need { "$prog: '$a' needs argument" } else { "$prog: unrecognized option '$a'" })
             std.sys.Stdio.eprintln("usage: $prog [options] [script [args]]\n$USAGE")
             return 1
         }
         let vm = opp.Vm.new()
+        vm.limit_memory(o.memory << 20)
         if std.sys.Stdio.is_tty(1) { vm.lib.files[1].how = 2 }
         let ok = session(mut vm, argv, o)
         vm.close()

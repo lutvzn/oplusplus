@@ -7,7 +7,7 @@ fn Vm.b_assert(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
         return a.n
     }
     let _ = vm.need_any(a, 1)?
-    if a.n >= 2 { fail vm.throw(vm.arg(a, 2)) }
+    if a.n >= 2 { fail vm.raise(vm.arg(a, 2), 1) }
     fail vm.error("assertion failed!")
 }
 
@@ -49,12 +49,15 @@ fn Vm.b_error(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let level = vm.opt_int(a, 2, 1)?
     let v = vm.arg(a, 1)
     if v.tag == ABSENT { v = VNIL }
-    if v.tag == STR && level > 0 {
-        let msg = std.bytes.Bytes.new()
-        msg.push_bytes(vm.bytes(v))
-        fail vm.error_at(level.to_u64(), msg)
-    }
-    fail vm.throw(v)
+    fail vm.raise(v, level)
+}
+
+/// Throws `v`; a string gets the place of the caller at `level`.
+priv fn Vm.raise(mut vm: Vm, v: Value, level: i64) -> Throw {
+    if v.tag != STR || level <= 0 { return vm.throw(v) }
+    let msg = std.bytes.Bytes.new()
+    msg.push_bytes(vm.bytes(v))
+    vm.error_at(level.to_u64(), msg)
 }
 
 fn Vm.b_getmetatable(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
@@ -202,7 +205,7 @@ fn Vm.b_pairs(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
 
 fn Vm.b_pcall(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let _ = vm.need_any(a, 1)?
-    vm.stand_in(K_PCALL)
+    vm.protect(K_PCALL)?
     vm.precall(a.base, a.n - 1, -1, C_PCALL, 0, 0)?
     SWITCH
 }
@@ -210,10 +213,10 @@ fn Vm.b_pcall(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
 fn Vm.b_xpcall(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let h = vm.need_func(a, 2)?
     let f = vm.arg(a, 1)
-    vm.stand_in(K_XPCALL)
     // The handler sits right after the frame's function slot; the function goes before its arguments.
     vm.put(a.base, h)
     vm.put(a.base + 1, f)
+    vm.protect(K_XPCALL)?
     vm.precall(a.base + 1, a.n - 2, -1, C_PCALL, 0, 0)?
     SWITCH
 }
@@ -450,6 +453,7 @@ fn Vm.t_create(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     if nh < 0 || nh > 0x7fffffff { fail vm.arg_error(2, "out of range") }
     if nh > 1 << 27 { fail vm.throw_str("table overflow") }
     if na > 1 << 27 { fail vm.throw_str("not enough memory") }
+    vm.fits(na.to_u64() * VAL_COST + nh.to_u64() * NODE_COST, vm.x.top)?
     let t = vm.t.alloc()
     vm.t.reserve(t.to_u64(), na.to_u64(), nh.to_u64())
     vm.ret(a, Value.obj(TAB, t))
@@ -492,7 +496,10 @@ fn Vm.t_concat(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let last = vm.opt_int(a, 4, len)?
     let out = std.bytes.Bytes.new()
     let plain = vm.plain(t)
+    // Keeps the default one from the collector.
+    let _ = vm.push(sep)
     while i <= last {
+        vm.fits(out.len(), vm.x.top)?
         let v = if plain { vm.t.v[t.bits].get_int(i) } else { vm.get(t, Value.int(i))? }
         if v.tag == STR { out.push_bytes(vm.s.view(v.bits)) }
         else if v.is_num() { push_num(mut out, v) }

@@ -109,6 +109,7 @@ priv const VM_X: i64 = 64
 priv const X_FRAMES: i64 = 24
 priv const X_TOP: i64 = 96
 priv const X_NESTED: i64 = 104
+priv const X_PCALLS: i64 = 108
 priv const X_HOOK_TAG: i64 = 120
 priv const X_HMASK: i64 = 128
 
@@ -410,6 +411,8 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64) -> Vec<u8> {
     j.jcc(CC_NE, not_here)
     j.m(0, false, 0x80, X_CMP, R14, F_KIND - 2 * FRAME_SIZE); j.b(K_LUA)
     j.jcc(CC_NE, not_here)
+    j.ldw(RDX, R14, F_KB - FRAME_SIZE)
+    j.stw(RBX, VM_X + X_PCALLS, RDX)
     j.ldw(RDX, R14, -FRAME_SIZE)
     j.shift(true, 4, RDX, 4)
     j.rm(true, X_ADD, RDX, RBX, VM_STK)
@@ -3653,12 +3656,21 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.j.lea(RDI, R14, 2 * FRAME_SIZE)
             s.j.rm(true, X_CMP, RDI, RBX, VM_FRAME_LIMIT)
             s.leave(CC_AE)
+            // `Vm.protect`
+            s.j.ldw(R9, RBX, VM_X + X_PCALLS)
+            s.j.mov(R10, R9)
+            s.j.rm(false, X_ADD, R10, RBX, VM_DEPTH)
+            s.j.ri(false, X_CMP, R10, MAX_DEPTH_CALLS.to_i64())
+            s.leave(CC_AE)
+            let p = -FRAME_SIZE
+            s.j.stw(RDI, p + F_KB, R9)
+            s.j.ri(false, X_ADD, R9, 1)
+            s.j.stw(RBX, VM_X + X_PCALLS, R9)
             s.j.stwi(R14, F_PC, (s.first + s.orig[s.pc] + 1).to_i64())
             s.j.ldw(R10, R14, F_BASE)
             s.j.ri(false, X_ADD, R10, a.to_i64())
             s.j.movi(R9, 0)
-            let p = -FRAME_SIZE
-            for f in [F_PC, F_CL, F_KB, F_NVAR, F_CDST, F_SAVED, F_NRET] { s.j.stw(RDI, p + f, R9) }
+            for f in [F_PC, F_CL, F_NVAR, F_CDST, F_SAVED, F_NRET] { s.j.stw(RDI, p + f, R9) }
             s.j.stw(RDI, p, R10)
             s.j.ri(false, X_ADD, R10, 1)
             s.j.stw(RDI, p + F_BASE, R10)

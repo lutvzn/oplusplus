@@ -139,6 +139,8 @@ pub struct Exec {
     pub top: u64
     /// Nested `exec` calls on this thread: it can yield when there are none.
     pub nested: u32
+    /// Calls of `pcall` and `xpcall` that have not returned; each one's frame has the number before it in `kb`.
+    pub pcalls: u32
     pub hook: Value
     /// 1: call, 2: return, 4: line, 8: count.
     pub hmask: u8
@@ -265,7 +267,7 @@ priv const MAX_STACK: u64 = 1000000
 pub const MAX_DEPTH_CALLS: u32 = 200
 
 pub fn Exec.new(size: u64) -> Exec {
-    Exec { stk: Vec.filled<Value>(size, VNIL), frames: [], open: [], tbc: [], top: 0, nested: 0, hook: VNIL, hmask: 0, hcount: 0, hleft: 0, hpc: 0, in_hook: false }
+    Exec { stk: Vec.filled<Value>(size, VNIL), frames: [], open: [], tbc: [], top: 0, nested: 0, pcalls: 0, hook: VNIL, hmask: 0, hcount: 0, hleft: 0, hpc: 0, in_hook: false }
 }
 
 /// A state with nothing in it, not even libraries: only good to hold the place of a real one.
@@ -521,26 +523,41 @@ pub fn Vm.call_native(mut vm: Vm, id: u32, n: u64, fr: Frame) -> u64 needs { Sys
 }
 
 /// What `nest` changed, for `unnest`.
-pub struct Nest { nat: u64, pend: Frame, depth: u64, level: u32 }
+pub struct Nest { nat: u64, pend: Frame, depth: u64, level: u32, pcalls: u32 }
+
+/// Refuses calls that are nested as deeply as the reference allows. `pcall` needs no nesting here, but counts too.
+@inline
+fn Vm.check_depth(mut vm: Vm) needs { Sys } fails { Throw } {
+    let depth = vm.depth + vm.x.pcalls
+    if depth < MAX_DEPTH_CALLS { return }
+    if depth >= MAX_DEPTH_CALLS / 10 * 11 {
+        vm.err = vm.str(b"error in error handling")
+        vm.handled = true
+        fail Throw {}
+    }
+    if depth == MAX_DEPTH_CALLS {
+        // Handlers for this very error still get a few levels.
+        vm.depth += 1
+        let e = vm.rt_error("C stack overflow")
+        vm.handle()
+        vm.depth -= 1
+        fail e
+    }
+}
+
+/// Pushes the frame of a `pcall` or `xpcall`, whose slots are ready.
+pub fn Vm.protect(mut vm: Vm, kind: u8) needs { Sys } fails { Throw } {
+    vm.stand_in(kind)
+    let i = vm.x.frames.len() - 1
+    vm.x.frames[i].kb = vm.x.pcalls
+    vm.check_depth()?
+    vm.x.pcalls += 1
+}
 
 /// Gets ready for a native to call functions with `call_nested`; the native's frame goes on the stack.
 pub fn Vm.nest(mut vm: Vm) -> Nest needs { Sys } fails { Throw } {
-    if vm.depth >= MAX_DEPTH_CALLS {
-        if vm.depth >= MAX_DEPTH_CALLS / 10 * 11 {
-            vm.err = vm.str(b"error in error handling")
-            vm.handled = true
-            fail Throw {}
-        }
-        if vm.depth == MAX_DEPTH_CALLS {
-            // Handlers for this very error still get a few levels.
-            vm.depth += 1
-            let e = vm.rt_error("C stack overflow")
-            vm.handle()
-            vm.depth -= 1
-            fail e
-        }
-    }
-    let n = Nest { nat: vm.nat, pend: vm.pend, depth: vm.x.frames.len(), level: vm.depth }
+    vm.check_depth()?
+    let n = Nest { nat: vm.nat, pend: vm.pend, depth: vm.x.frames.len(), level: vm.depth, pcalls: vm.x.pcalls }
     if n.nat != 0 {
         let f = n.pend
         f.kind = K_NAT
@@ -560,6 +577,7 @@ pub fn Vm.unnest(mut vm: Vm, n: Nest, ok: bool) needs { Sys } fails { Throw } {
     if !ok { vm.handle() }
     vm.depth = n.level
     vm.x.nested -= 1
+    vm.x.pcalls = n.pcalls
     vm.x.frames.truncate(n.depth)
     vm.nat = n.nat
     vm.pend = n.pend
@@ -691,6 +709,7 @@ fn Vm.unwind(mut vm: Vm) needs { Sys } fails { Throw } {
     }
     vm.close_ups(level)
     vm.x.frames.truncate(vm.x.frames.len() - 1)
+    vm.x.pcalls = p.kb
     vm.overflow = false
     // The room above the limit was only for the handler.
     if vm.x.stk.len() > MAX_STACK + SLACK { vm.x.stk.truncate(MAX_STACK + SLACK) }
@@ -721,7 +740,7 @@ pub fn Vm.finish(mut vm: Vm, fr: Frame, nr: u64) needs { Sys } fails { Throw } {
             // A loop that only calls through `pcall` or metamethods has no other safepoint.
             let i = vm.x.frames.len()
             if (vm.t.fresh > vm.t.limit || vm.s.fresh > vm.s.limit) && i > 0 && vm.x.frames[i - 1].kind == K_LUA {
-                vm.collect_at(if fr.want < 0 { vm.x.top } else { func + fr.want.to_u64() })
+                vm.collect_at((if fr.want < 0 { vm.x.top } else { func + fr.want.to_u64() }))?
             }
         }
         C_FRESH => {
@@ -744,6 +763,7 @@ pub fn Vm.finish(mut vm: Vm, fr: Frame, nr: u64) needs { Sys } fails { Throw } {
         }
         C_PCALL => {
             let p = vm.pop_frame()
+            vm.x.pcalls = p.kb
             let to = p.func.to_u64()
             vm.put(to, Value.bool(true))
             if func != to + 1 { for i in 0..nr { vm.put(to + 1 + i, vm.at(func + i)) } }
@@ -924,6 +944,7 @@ fn Exec.swap(mut a: Exec, mut b: Exec) {
     std.mem.swap(mut a.tbc, mut b.tbc)
     let top = a.top; a.top = b.top; b.top = top
     let nested = a.nested; a.nested = b.nested; b.nested = nested
+    let pcalls = a.pcalls; a.pcalls = b.pcalls; b.pcalls = pcalls
     // Hooks are rare.
     if a.hmask | b.hmask != 0 || a.in_hook || b.in_hook || a.hook.tag | b.hook.tag != NIL {
         let hook = a.hook; a.hook = b.hook; b.hook = hook
@@ -1063,6 +1084,7 @@ fn Vm.body_failed(mut vm: Vm) needs { Sys } fails { Throw } {
     let e = vm.err
     if killed && e.is_nil() {
         vm.x.frames.clear()
+        vm.x.pcalls = 0
         vm.x.top = 1
         return vm.back(T_DEAD, 1, 0)?
     }
@@ -1072,6 +1094,7 @@ fn Vm.body_failed(mut vm: Vm) needs { Sys } fails { Throw } {
     vm.thrs[co].err = e
     vm.x.top = vm.scratch()
     vm.x.nested = 0
+    vm.x.pcalls = 0
     vm.overflow = false
     vm.switch_to(vm.thrs[co].from)
     vm.thrs[vm.cur].status = T_RUNNING

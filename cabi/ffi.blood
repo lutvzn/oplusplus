@@ -163,6 +163,11 @@ pub fn opp_push_function(h: u64, f: std.ffi.CFn<fn(u64, u64) -> i32>, ctx: u64) 
     })
 }
 
+/// Lets scripts use about `bytes` of memory, or with 0 any amount. Beyond it they get the error
+/// "not enough memory", which `pcall` can catch. Callbacks' own memory does not count.
+@export("opp_limit_memory")
+pub fn opp_limit_memory(h: u64, bytes: u64) -> i32 { on(h, |mut s: State| -> i32 { s.vm.limit_memory(bytes); 0 }) }
+
 /// The number of values on the stack.
 @export("opp_top")
 pub fn opp_top(h: u64) -> i32 { on(h, |mut s: State| -> i32 { (s.vm.gc.pins.len() - s.base).to_i32() }) }

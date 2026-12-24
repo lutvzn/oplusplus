@@ -27,9 +27,9 @@ export -f one
 for b in opp opp-eager; do for t in "$W"/src/*.lua; do t=$(basename "$t" .lua); [ $t = heavy ] || echo $b $t; done; done |
   xargs -P 6 -L 1 bash -c 'one "$@"' _ | sort > "$W/results"
 echo "Lua's own tests, twice: $(grep -c ^pass "$W/results") pass"; grep -v ^pass "$W/results" && bad=1
-for b in "$W/ref/lua" out/opp out/opp-eager; do timeout 60 "$b" tests/jit.lua || bad=1; done
+for b in "$W/ref/lua" out/opp out/opp-eager; do for t in jit calls; do timeout 60 "$b" tests/$t.lua || { echo "FAIL $t.lua with $b"; bad=1; }; done; done
 tests/interrupt.sh out/opp out/opp-eager || bad=1
-for b in out/opp out/opp-eager; do for t in memory gc; do timeout 60 $b tests/$t.lua || bad=1; done; done
+for b in out/opp out/opp-eager; do for t in memory gc; do timeout 60 $b tests/$t.lua || bad=1; done; timeout 60 $b -m 64 tests/limit.lua || bad=1; done
 for f in bench/*.lua; do
   "$W/ref/lua" $f > "$W/want"
   for b in out/opp out/opp-eager; do timeout 60 $b $f 2>&1 | cmp -s - "$W/want" || { echo "FAIL $f with $b"; bad=1; }; done

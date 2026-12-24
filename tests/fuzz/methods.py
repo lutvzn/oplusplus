@@ -23,7 +23,7 @@ def body(names):
         elif q<.43: o.append("U = %s"%v())
         elif q<.48: o.append("G = %s"%v())
         elif q<.56: o.append("self.t[%s] = (%s) or 0"%(c(["1","2","#self.t + 1"]),v())) # no holes: # may then differ
-        elif q<.62: o.append("if p == %d then %s end"%(R.randint(1,60),c(["error('stop')","error({})","self = nil","p = nil","self.x = nil","collectgarbage()","trace()","p = 'z'","tweak(self)","coroutine.yield(p)","do return end"])))
+        elif q<.62: o.append("if p == %d then %s end"%(R.randint(1,60),c(["error('stop')","assert(false, 'stop')","error({})","self = nil","p = nil","self.x = nil","collectgarbage()","trace()","p = 'z'","tweak(self)","coroutine.yield(p)","do return end"])))
         elif q<.70: o.append("p = %s"%v())
         elif q<.75: o.append("if %s < %s then return %s end"%(v(1),v(1),v(1)))
         elif q<.80: o.append("local w = {x = p, %s} p = w.x"%v(1))

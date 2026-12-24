@@ -7,6 +7,7 @@ const source = (name: string) => (files[`./examples/${name.toLowerCase().replace
 <div class="terminal">
   <div class="tabs">
     {names.map((name,i) => <button data-code={source(name)} aria-pressed={i===0}>{name}</button>)}
+    <button id="share" title="Copy a link to this program">Share</button>
     <button id="run" title="Ctrl+Enter">Run ▸</button>
   </div>
   <div class="panes">
@@ -22,6 +23,7 @@ const source = (name: string) => (files[`./examples/${name.toLowerCase().replace
   const output = document.querySelector<HTMLElement>('#output')!;
   const status = document.querySelector<HTMLElement>('#status')!;
   const run = document.querySelector<HTMLButtonElement>('#run')!;
+  const share = document.querySelector<HTMLButtonElement>('#share')!;
   const programs = document.querySelectorAll<HTMLButtonElement>('[data-code]');
   let loading: Promise<[WebAssembly.Module, string]> | undefined;
   let worker: Worker | undefined;
@@ -80,6 +82,40 @@ const source = (name: string) => (files[`./examples/${name.toLowerCase().replace
   }
   const toggle = () => running ? end('Stopped.') : start();
   run.addEventListener('click', toggle);
+
+  // A link holds the whole program, compressed, after the #, which browsers don't send to the server.
+  const pipe = async (data: Blob, step: CompressionStream | DecompressionStream) =>
+    new Uint8Array(await new Response(data.stream().pipeThrough(step)).arrayBuffer());
+  async function link() {
+    const bytes = await pipe(new Blob([code.value]), new CompressionStream('deflate-raw'));
+    const text = btoa(Array.from(bytes, b => String.fromCharCode(b)).join(''));
+    return new URL('/playground/#code=' + text.replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', ''), location.href).href;
+  }
+  async function open() {
+    if (!location.hash.startsWith('#code=')) return;
+    try {
+      const text = atob(location.hash.slice(6).replaceAll('-', '+').replaceAll('_', '/'));
+      const bytes = await pipe(new Blob([Uint8Array.from(text, c => c.charCodeAt(0))]), new DecompressionStream('deflate-raw'));
+      if (running) end('Stopped.');
+      code.value = new TextDecoder().decode(bytes);
+      programs.forEach(p => p.setAttribute('aria-pressed', 'false'));
+      output.textContent = '';
+      status.textContent = 'Opened from a link. Press Run or Ctrl+Enter.';
+    } catch {
+      status.textContent = 'This link is damaged, so its program could not be opened.';
+    }
+  }
+  share.addEventListener('click', async () => {
+    const url = await link();
+    try {
+      await navigator.clipboard.writeText(url);
+      if (!running) status.textContent = 'Link copied.';
+    } catch {
+      prompt('Copy this link:', url);
+    }
+  });
+  addEventListener('hashchange', open);
+  open();
   code.addEventListener('keydown', e => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (!running) start(); }
   });

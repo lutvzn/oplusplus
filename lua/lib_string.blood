@@ -74,6 +74,8 @@ fn Vm.s_rep(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     if n <= 0 || l == 0 { return vm.ret_str(a, b"") }
     if l.to_i64() > std.i64.MAX / n { fail vm.error("resulting string too large") }
     if l * n.to_u64() > 0x7fffffff { fail vm.throw_str("not enough memory") }
+    let _ = vm.push(sep)
+    vm.fits(l * n.to_u64(), vm.x.top)?
     vm.buf.clear()
     vm.buf.reserve(l * n.to_u64())
     for i in 0..n.to_u64() {
@@ -186,6 +188,7 @@ fn Vm.s_gsub(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let literal = r.tag == STR && std.bytes.find_byte_opt(vm.s.view(r.bits), '%') is .None
     while n < max {
         if vm.try_match(mut m, s, p, si, pi)? is .Some(e) && e.to_i64() != last {
+            vm.fits(out.len(), vm.x.top)?
             n += 1
             if literal { out.push_bytes(vm.s.view(r.bits)); changed = true }
             else if r.tag == STR { vm.expand(mut out, m, s, r, si, e)?; changed = true }
@@ -345,6 +348,7 @@ pub fn Vm.s_format(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
         if next == n { break }
         if i < n && vm.s.view(f.bits)[i] == '%' { out.push_byte('%'); i += 1; continue }
         arg += 1
+        vm.fits(out.len(), vm.x.top)?
         if arg > a.n { fail vm.arg_error(arg, "no value") }
         let sp = Spec { left: false, plus: false, space: false, alt: false, zero: false, width: 0, prec: -1, any: false }
         i = vm.read_spec(f, i, mut sp)?
@@ -567,6 +571,7 @@ fn Vm.s_pack(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
         let op = vm.pack_next(mut h, total)?
         if h.size > MAX_LEN - total - h.pad { fail vm.arg_error(arg, "result too long") }
         total += h.pad + h.size
+        vm.fits(total, vm.x.top)?
         for _i in 0..h.pad { out.push_byte(0) }
         arg += 1
         match op {
