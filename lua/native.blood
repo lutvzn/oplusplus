@@ -358,7 +358,7 @@ pub fn Vm.native(mut vm: Vm, id: u32, a: Args) -> u64 needs { Sys } fails { Thro
             if id >= 144 && id <= 151 { return vm.s_arith(a, id - N_ARITH)? }
             if id >= N_BIT && id < N_BIT + 12 { return vm.bit_op(a, id - N_BIT)? }
             if id >= N_BUF && id < N_BUF + 19 { return vm.buffer(a, id - N_BUF)? }
-            if id >= N_JIT && id < N_JIT + 7 { return vm.jit_lib(a, id - N_JIT)? }
+            if id >= N_JIT && id < N_JIT + 8 { return vm.jit_lib(a, id - N_JIT)? }
             if id >= N_FFI && id < N_FFI + 30 { return vm.ffi(a, id - N_FFI)? }
             if id >= C_FIRST { return vm.run_c(a, id - C_FIRST)? }
             if id < HOST { fail vm.error("unknown native") }

@@ -72,6 +72,7 @@ pub fn Vm.use_mode(mut vm: Vm, mode: Mode) needs { Sys } fails { Throw } {
     if vm.mode.old || !mode.old { return }
     vm.mode = mode
     vm.set_global("newproxy", Value.obj(NAT, N_PROXY))
+    vm.set_global("library", Value.obj(NAT, N_JIT + 7))
     let b = vm.make_lib(BIT, N_BIT)
     vm.add_lib("bit", b)
     vm.run_prelude()?
@@ -82,12 +83,10 @@ pub fn Vm.use_mode(mut vm: Vm, mode: Mode) needs { Sys } fails { Throw } {
     vm.set_global("ffi_library", Value.obj(NAT, N_FFI + 23))
     let c = vm.make_lib(JIT, N_JIT)
     vm.set_global("jit_control", Value.obj(TAB, c.to_u32()))
-    let source = vm.str(JIT_LUA)
-    vm.set_global("jit_source", source)
-    let source = vm.str(BUFFER_LUA)
-    vm.set_global("buffer_source", source)
+    vm.set_global("library", Value.obj(NAT, N_JIT + 7))
     vm.run_jit_prelude()?
 }
+fn Vm.ready_str(mut vm: Vm, code: [u8], source: str) -> Value { if code.len() > 0 { vm.str(code) } else { vm.str(source) } }
 /// Runs the compiled `code`, or `source` where there is none.
 fn Vm.run_ready(mut vm: Vm, code: [u8], source: str, name: str) needs { Sys } fails { Throw } {
     let text = std.bytes.Bytes.with_capacity(code.len())
@@ -166,92 +165,39 @@ fn Vm.b_newproxy(mut vm: Vm, a: Args) -> u64 fails { Throw } {
 }
 
 const PRELUDE: str = r#"
-local G = _G
+local S, library = { G = _G }, library
 local debug, load, loadfile, cg, execute, running = debug, load, loadfile, collectgarbage, os.execute, coroutine.running
-local getinfo, getupvalue, exp = debug.getinfo, debug.getupvalue, math.exp
+local getinfo, getupvalue, upvaluejoin, exp = debug.getinfo, debug.getupvalue, debug.upvaluejoin, math.exp
 local type, error, pcall, tostring, next, rawget, rawset = type, error, pcall, tostring, next, rawget, rawset
+_G.library = nil
 _VERSION = "Lua 5.1"
 unpack = table.unpack
 
--- Environments. A function that uses no globals has no place for one, so it is only remembered.
-local envs = setmetatable({}, { __mode = "k" })
-local function env_at(f)
-  for i = 1, 255 do
-    local name, v = getupvalue(f, i)
-    if name == "_ENV" then return i, v elseif not name then return end
+-- What programs rarely use is in RARE, which is loaded when they do. A tail call, so that levels are as without it.
+-- It gets its own globals, as a program can change the real ones.
+local package, rare = package
+local own = { type = type, error = error, tostring = tostring, tonumber = tonumber, select = select, rawget = rawget, rawset = rawset, setmetatable = setmetatable, getmetatable = getmetatable }
+local function lazy(name)
+  return function(...)
+    rare = rare or load(library(2), "=[lua51]", "bt", own)(S, package, loadfile, cg, execute, getinfo, getupvalue, upvaluejoin)
+    return rare[name](...)
   end
 end
-local function target(f, what)
-  if type(f) == "function" then return f end
-  local level = tonumber(f)
-  if not level then error("bad argument #1 to '" .. what .. "' (number expected, got " .. type(f) .. ")", 3) end
-  if level < 0 then error("bad argument #1 to '" .. what .. "' (level must be non-negative)", 3) end
-  local info = getinfo(level + 2, "f")
-  if not info then error("bad argument #1 to '" .. what .. "' (invalid level)", 3) end
-  return info.func
-end
-function getfenv(f)
-  if f == nil then f = 1 elseif f == 0 then return G end
-  f = target(f, "getfenv")
-  local _, env = env_at(f)
-  return env or envs[f] or G
-end
-function setfenv(f, env)
-  if type(env) ~= "table" then error("bad argument #2 to 'setfenv' (table expected, got " .. type(env) .. ")", 2) end
-  if f == 0 then G = env return end
-  f = target(f, "setfenv")
-  if getinfo(f, "S").what == "C" then error("'setfenv' cannot change environment of given object", 2) end
-  local i = env_at(f)
-  if i then debug.upvaluejoin(f, i, function() return env end, 1) else envs[f] = env end
-  return f
-end
-function debug.getfenv(f) return type(f) == "function" and getfenv(f) or nil end
-function debug.setfenv(f, env) return setfenv(f, env) end
-function _G.load(f, name, mode, env) return load(f, name, mode, env or G) end
+getfenv, setfenv, debug.getfenv, debug.setfenv = lazy "getfenv", lazy "setfenv", lazy "debug_getfenv", lazy "debug_setfenv"
+_G.loadfile, dofile, module, package.seeall = lazy "loadfile", lazy "dofile", lazy "module", lazy "seeall"
+os.execute, gcinfo, table.setn = lazy "execute", lazy "gcinfo", lazy "setn"
+
+function _G.load(f, name, mode, env) return load(f, name, mode, env or S.G) end
 function loadstring(s, name)
   if type(s) ~= "string" and type(s) ~= "number" then error("bad argument #1 to 'loadstring' (string expected, got " .. (s == nil and "no value" or type(s)) .. ")", 2) end
-  return load(s .. "", name, "bt", G)
+  return load(s .. "", name, "bt", S.G)
 end
-function _G.loadfile(name, mode, env) return loadfile(name, mode, env or G) end
-function dofile(name)
-  local f, message = loadfile(name, "bt", G)
-  if not f then error(message, 0) end
-  return f()
-end
-
 -- Modules.
-local package = package
 package.loaders = package.searchers
 package.path = "./?.lua;/usr/local/share/lua/5.1/?.lua;/usr/local/share/lua/5.1/?/init.lua;/usr/local/lib/lua/5.1/?.lua;/usr/local/lib/lua/5.1/?/init.lua"
 package.cpath = "./?.so;/usr/local/lib/lua/5.1/?.so;/usr/local/lib/lua/5.1/loadall.so"
-function package.seeall(module)
-  local meta = getmetatable(module) or {}
-  setmetatable(module, meta)
-  meta.__index = G
-end
-function module(name, ...)
-  if type(name) ~= "string" then error("bad argument #1 to 'module' (string expected, got " .. (name == nil and "no value" or type(name)) .. ")", 2) end
-  local t = package.loaded[name]
-  if type(t) ~= "table" then
-    t = G
-    for part in name:gmatch("[^.]+") do
-      local inner = rawget(t, part)
-      if inner == nil then inner = {} rawset(t, part, inner) end
-      if type(inner) ~= "table" then error("name conflict for module '" .. name .. "'", 2) end
-      t = inner
-    end
-    package.loaded[name] = t
-  end
-  if t._NAME == nil then t._M, t._NAME, t._PACKAGE = t, name, name:match("^(.*%.)") or "" end
-  local caller = getinfo(2, "f")
-  if not caller or getinfo(2, "S").what == "C" then error("'module' not called from a Lua function", 2) end
-  setfenv(caller.func, t)
-  for i = 1, select('#', ...) do (select(i, ...))(t) end
-end
-
 -- Tables.
 function table.getn(t) return #t end
-function table.setn() error("'setn' is obsolete", 2) end
 function table.maxn(t)
   local most = 0
   for k in next, t do if type(k) == "number" and k > most then most = k end end
@@ -290,12 +236,6 @@ function coroutine.running()
   local co, main = running()
   return not main and co or nil
 end
-function os.execute(command)
-  if command == nil then return execute() and 1 or 0 end
-  local _, how, n = execute(command)
-  return how == "exit" and n * 256 or n
-end
-function gcinfo() local n = cg("count") return n - n % 1 end
 function collectgarbage(what, n)
   if what == "setpause" then return cg("param", "pause", n or 0) end
   if what == "setstepmul" then return cg("param", "stepmul", n or 0) end
@@ -348,10 +288,15 @@ fn Vm.jit_lib(mut vm: Vm, a: Args, op: u32) -> u64 needs { Sys } fails { Throw }
             vm.put(a.base + 2, Value.int(vm.hot[p].stack.to_i64()))
             4
         }
-        _ => {
+        6 => {
             let t = vm.need_table(a, 1)?
             vm.t.v[t].wipe()
             0
+        }
+        // The library code that is only loaded when a program first needs it.
+        _ => {
+            let v = match vm.need_int(a, 1)? { 0 => vm.str(JIT_LUA), 1 => vm.str(BUFFER_LUA), 2 => vm.rare(), _ => vm.jit_rare() }
+            vm.ret(a, v)
         }
     }
 }
@@ -373,9 +318,129 @@ pub fn Vm.take_samples(mut vm: Vm, n: u32, fast: bool) needs { Sys } fails { Thr
 }
 
 const JIT_PRELUDE: str = r#"
-local next, load, native, source, package, ffi_library, control, library = next, load, buffer, buffer_source, package, ffi_library, jit_control, jit_source
-local type, select, tostring, tonumber, error, getinfo, clear = type, select, tostring, tonumber, error, debug.getinfo, jit_control.clear
-buffer, buffer_source, _G.ffi_library, jit_control, jit_source = nil
+local next, load, native, package, ffi_library, control, library = next, load, buffer, package, ffi_library, jit_control, library
+local getinfo, clear = debug.getinfo, jit_control.clear
+buffer, _G.ffi_library, jit_control, _G.library = nil
+
+-- As in PRELUDE.
+local rare
+local own = { type = type, error = error, tostring = tostring, tonumber = tonumber, select = select, unpack = unpack }
+local function lazy(name)
+  return function(...)
+    rare = rare or load(library(3), "=[luajit]", "bt", own)(control, getinfo)
+    return rare[name](...)
+  end
+end
+jit = {
+  version = "LuaJIT 2.1.1795877850", version_num = 20199, arch = "x64",
+  os = package.config:sub(1, 1) == "\\" and "Windows" or io.open("/proc/self/stat") and "Linux" or "OSX",
+  on = lazy "on", off = lazy "off", flush = lazy "flush", opt = { start = lazy "start" },
+  -- Its events are about how LuaJIT compiles, which O++ does in another way, so none ever come.
+  attach = function() end,
+  security = lazy "security", status = lazy "status",
+}
+package.loaded.jit, package.loaded["jit.opt"] = jit, jit.opt
+for _, name in next, { "util", "profile", "zone", "p", "vmdef", "bcsave" } do
+  package.preload["jit." .. name] = function() return load(library(0), "=[jit]")(control)[name]() end
+end
+
+local create = table.create
+package.path = "./?.lua;/usr/local/share/luajit-2.1/?.lua;/usr/local/share/lua/5.1/?.lua;/usr/local/share/lua/5.1/?/init.lua"
+package.cpath = "./?.so;/usr/local/lib/lua/5.1/?.so;/usr/local/lib/lua/5.1/loadall.so"
+package.preload["table.new"] = function() return function(narr, nhash) return create(narr + 0, nhash + 0) end end
+package.preload["table.clear"] = function() return clear end
+
+package.preload.ffi = ffi_library
+package.preload["string.buffer"] = function() return load(library(1), "=[string.buffer]")(native) end
+
+-- What only other versions have, so that programs that look for them find the right version.
+utf8, warn, rawlen, table.pack, table.unpack, table.create, table.setn, string.pack, string.unpack, string.packsize, string.gfind = nil
+math.type, math.tointeger, math.ult, math.maxinteger, math.mininteger, math.mod, coroutine.close, debug.getuservalue, debug.setuservalue, package.searchers = nil
+"#
+
+/// Code for functions that are rarely used. Returns a table with them.
+const RARE: str = r#"
+local S, package, loadfile, cg, execute, getinfo, getupvalue, upvaluejoin = ...
+local M = {}
+
+-- Environments. A function that uses no globals has no place for one, so it is only remembered.
+local envs = setmetatable({}, { __mode = "k" })
+local function env_at(f)
+  for i = 1, 255 do
+    local name, v = getupvalue(f, i)
+    if name == "_ENV" then return i, v elseif not name then return end
+  end
+end
+local function target(f, what)
+  if type(f) == "function" then return f end
+  local level = tonumber(f)
+  if not level then error("bad argument #1 to '" .. what .. "' (number expected, got " .. type(f) .. ")", 3) end
+  if level < 0 then error("bad argument #1 to '" .. what .. "' (level must be non-negative)", 3) end
+  local info = getinfo(level + 2, "f")
+  if not info then error("bad argument #1 to '" .. what .. "' (invalid level)", 3) end
+  return info.func
+end
+function M.getfenv(f)
+  if f == nil then f = 1 elseif f == 0 then return S.G end
+  f = target(f, "getfenv")
+  local _, env = env_at(f)
+  return env or envs[f] or S.G
+end
+function M.setfenv(f, ...)
+  local env = ...
+  if type(env) ~= "table" then error("bad argument #2 to 'setfenv' (table expected, got " .. (select('#', ...) == 0 and "no value" or type(env)) .. ")", 2) end
+  if f == 0 then S.G = env return end
+  f = target(f, "setfenv")
+  if getinfo(f, "S").what == "C" then error("'setfenv' cannot change environment of given object", 2) end
+  local i = env_at(f)
+  if i then upvaluejoin(f, i, function() return env end, 1) else envs[f] = env end
+  return f
+end
+function M.debug_getfenv(f) return type(f) == "function" and M.getfenv(f) or nil end
+function M.debug_setfenv(f, env) return M.setfenv(f, env) end
+function M.loadfile(name, mode, env) return loadfile(name, mode, env or S.G) end
+function M.dofile(name)
+  local f, message = loadfile(name, "bt", S.G)
+  if not f then error(message, 0) end
+  return f()
+end
+
+function M.seeall(module)
+  local meta = getmetatable(module) or {}
+  setmetatable(module, meta)
+  meta.__index = S.G
+end
+function M.module(name, ...)
+  if type(name) ~= "string" then error("bad argument #1 to 'module' (string expected, got " .. (name == nil and "no value" or type(name)) .. ")", 2) end
+  local t = package.loaded[name]
+  if type(t) ~= "table" then
+    t = S.G
+    for part in name:gmatch("[^.]+") do
+      local inner = rawget(t, part)
+      if inner == nil then inner = {} rawset(t, part, inner) end
+      if type(inner) ~= "table" then error("name conflict for module '" .. name .. "'", 2) end
+      t = inner
+    end
+    package.loaded[name] = t
+  end
+  if t._NAME == nil then t._M, t._NAME, t._PACKAGE = t, name, name:match("^(.*%.)") or "" end
+  local caller = getinfo(2, "f")
+  if not caller or getinfo(2, "S").what == "C" then error("'module' not called from a Lua function", 2) end
+  M.setfenv(caller.func, t)
+  for i = 1, select('#', ...) do (select(i, ...))(t) end
+end
+
+function M.setn() error("'setn' is obsolete", 2) end
+function M.execute(command)
+  if command == nil then return execute() and 1 or 0 end
+  local _, how, n = execute(command)
+  return how == "exit" and n * 256 or n
+end
+function M.gcinfo() local n = cg("count") return n - n % 1 end
+return M
+"#
+const JIT_RARE: str = r#"
+local control, getinfo = ...
 
 local function setter(name, what)
   return function(f, inner)
@@ -407,12 +472,8 @@ local function start(...)
     elseif not (param and params:find(" " .. param .. " ", 1, true)) then error("unknown or malformed optimization flag '" .. s .. "'", 0) end
   end
 end
-jit = {
-  version = "LuaJIT 2.1.1795877850", version_num = 20199, arch = "x64",
-  os = package.config:sub(1, 1) == "\\" and "Windows" or io.open("/proc/self/stat") and "Linux" or "OSX",
-  on = setter("on", 1), off = setter("off", 0), flush = setter("flush", 2), opt = { start = start },
-  -- Its events are about how LuaJIT compiles, which O++ does in another way, so none ever come.
-  attach = function() end,
+return {
+  on = setter("on", 1), off = setter("off", 0), flush = setter("flush", 2), start = start,
   security = function(what) return ({ prng = 0, strhash = 1, strid = 0, mcode = 1 })[what] end,
   status = function()
     local on, newer = control.state()
@@ -421,23 +482,6 @@ jit = {
     return on, unpack(t)
   end,
 }
-package.loaded.jit, package.loaded["jit.opt"] = jit, jit.opt
-for _, name in next, { "util", "profile", "zone", "p", "vmdef", "bcsave" } do
-  package.preload["jit." .. name] = function() return load(library, "=[jit]")(control)[name]() end
-end
-
-local create = table.create
-package.path = "./?.lua;/usr/local/share/luajit-2.1/?.lua;/usr/local/share/lua/5.1/?.lua;/usr/local/share/lua/5.1/?/init.lua"
-package.cpath = "./?.so;/usr/local/lib/lua/5.1/?.so;/usr/local/lib/lua/5.1/loadall.so"
-package.preload["table.new"] = function() return function(narr, nhash) return create(narr + 0, nhash + 0) end end
-package.preload["table.clear"] = function() return clear end
-
-package.preload.ffi = ffi_library
-package.preload["string.buffer"] = function() return load(source, "=[string.buffer]")(native) end
-
--- What only other versions have, so that programs that look for them find the right version.
-utf8, warn, rawlen, table.pack, table.unpack, table.create, table.setn, string.pack, string.unpack, string.packsize, string.gfind = nil
-math.type, math.tointeger, math.ult, math.maxinteger, math.mininteger, math.mod, coroutine.close, debug.getuservalue, debug.setuservalue, package.searchers = nil
 "#
 
 // Compiled when it is first asked for.

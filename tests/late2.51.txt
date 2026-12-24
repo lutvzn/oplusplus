@@ -1,0 +1,2 @@
+true	false	tests/late2.lua:5: bad argument #2 to 'setfenv' (table expected, got number)
+late	1	nil
