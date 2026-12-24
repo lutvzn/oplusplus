@@ -1,0 +1,92 @@
+---
+// An editor with the named programs from examples/ and their output.
+const { names } = Astro.props;
+const files = import.meta.glob('./examples/*.lua', { query: '?raw', import: 'default', eager: true });
+const source = (name: string) => (files[`./examples/${name.toLowerCase().replaceAll(' ', '-')}.lua`] as string).trimEnd();
+---
+<div class="terminal">
+  <div class="tabs">
+    {names.map((name,i) => <button data-code={source(name)} aria-pressed={i===0}>{name}</button>)}
+    <button id="run" title="Ctrl+Enter">Run ▸</button>
+  </div>
+  <div class="panes">
+    <textarea id="code" aria-label="Lua program" spellcheck="false" autocapitalize="off" autocomplete="off" set:text={source(names[0])}></textarea>
+    <div>
+      <pre id="output" tabindex="0" role="log" aria-label="Output"></pre>
+      <small id="status" role="status">Press Run or Ctrl+Enter.</small>
+    </div>
+  </div>
+</div>
+<script>
+  const code = document.querySelector<HTMLTextAreaElement>('#code')!;
+  const output = document.querySelector<HTMLElement>('#output')!;
+  const status = document.querySelector<HTMLElement>('#status')!;
+  const run = document.querySelector<HTMLButtonElement>('#run')!;
+  const programs = document.querySelectorAll<HTMLButtonElement>('[data-code]');
+  let loading: Promise<[WebAssembly.Module, string]> | undefined;
+  let worker: Worker | undefined;
+  let scroll = 0;
+  // Counts up when a run starts or ends, so that one stopped while loading does not start.
+  let runs = 0;
+  let running = false;
+  function end(message: string) {
+    worker?.terminate();
+    worker = undefined;
+    running = false;
+    runs++;
+    run.textContent = 'Run ▸';
+    status.textContent = message;
+  }
+  async function start() {
+    running = true;
+    output.textContent = '';
+    run.textContent = 'Stop ■';
+    status.textContent = loading ? 'Running…' : 'Loading O++…';
+    const id = ++runs;
+    try {
+      loading ??= Promise.all([
+        WebAssembly.compileStreaming(fetch('/opp.wasm')),
+        fetch('/playground.js').then(async r => {
+          if (!r.ok) throw new Error(r.statusText);
+          return URL.createObjectURL(await r.blob());
+        }),
+      ]);
+      const [module, script] = await loading;
+      if (runs !== id) return;
+      const w = worker = new Worker(script);
+      w.onerror = () => { if (worker === w) end('The playground failed to start.'); };
+      status.textContent = 'Running…';
+      const began = performance.now();
+      w.onmessage = ({ data }) => {
+        if (worker !== w) return;
+        if (data.out) {
+          const add = document.createDocumentFragment();
+          for (const [fd, text] of data.out) {
+            const span = document.createElement('span');
+            if (fd === 2) span.className = 'error';
+            span.textContent = text;
+            add.append(span);
+          }
+          output.append(add);
+          // Once per frame: measuring the text after every message is slow.
+          scroll ||= requestAnimationFrame(() => { scroll = 0; output.scrollTop = output.scrollHeight; });
+        } else end(`${data.code ? `Ended with exit code ${data.code}` : 'Done'} in ${Math.round(performance.now() - began)} ms.`);
+      };
+      w.postMessage({ module, source: code.value });
+    } catch {
+      loading = undefined;
+      if (runs === id) end('O++ could not be loaded. Check your connection and try again.');
+    }
+  }
+  const toggle = () => running ? end('Stopped.') : start();
+  run.addEventListener('click', toggle);
+  code.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (!running) start(); }
+  });
+  programs.forEach(p => p.addEventListener('click', () => {
+    programs.forEach(q => q.setAttribute('aria-pressed', String(p === q)));
+    code.value = p.dataset.code!;
+    if (running) end('Stopped.');
+    start();
+  }));
+</script>
