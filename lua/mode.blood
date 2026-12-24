@@ -74,7 +74,7 @@ pub fn Vm.use_mode(mut vm: Vm, mode: Mode) needs { Sys } fails { Throw } {
     vm.set_global("newproxy", Value.obj(NAT, N_PROXY))
     let b = vm.make_lib(BIT, N_BIT)
     vm.add_lib("bit", b)
-    let _ = vm.eval(std.bytes.of_str(PRELUDE), "=[lua51]")?
+    vm.run_prelude()?
     if !mode.binary { return }
     vm.rng = TAUSWORTHE_START
     let b = vm.make_lib(BUFFER, N_BUF)
@@ -86,7 +86,15 @@ pub fn Vm.use_mode(mut vm: Vm, mode: Mode) needs { Sys } fails { Throw } {
     vm.set_global("jit_source", source)
     let source = vm.str(BUFFER_LUA)
     vm.set_global("buffer_source", source)
-    let _ = vm.eval(std.bytes.of_str(JIT_PRELUDE), "=[luajit]")?
+    vm.run_jit_prelude()?
+}
+/// Runs the compiled `code`, or `source` where there is none.
+fn Vm.run_ready(mut vm: Vm, code: [u8], source: str, name: str) needs { Sys } fails { Throw } {
+    let text = std.bytes.Bytes.with_capacity(code.len())
+    text.push_bytes(code)
+    if code.len() == 0 { text.push_str(source) }
+    let f = vm.load(move text, name, true, true)?
+    let _ = vm.call(f, [])?
 }
 pub fn Vm.use_lua51(mut vm: Vm) needs { Sys } fails { Throw } { vm.use_mode(LUA51)? }
 pub fn Vm.use_luajit(mut vm: Vm) needs { Sys } fails { Throw } { vm.use_mode(LUAJIT)? }
@@ -157,7 +165,7 @@ fn Vm.b_newproxy(mut vm: Vm, a: Args) -> u64 fails { Throw } {
     vm.ret(a, u)
 }
 
-priv const PRELUDE: str = r#"
+const PRELUDE: str = r#"
 local G = _G
 local debug, load, loadfile, cg, execute, running = debug, load, loadfile, collectgarbage, os.execute, coroutine.running
 local getinfo, getupvalue, exp = debug.getinfo, debug.getupvalue, math.exp
@@ -364,7 +372,7 @@ pub fn Vm.take_samples(mut vm: Vm, n: u32, fast: bool) needs { Sys } fails { Thr
     if !ok { fail Throw {} }
 }
 
-priv const JIT_PRELUDE: str = r#"
+const JIT_PRELUDE: str = r#"
 local next, load, native, source, package, ffi_library, control, library = next, load, buffer, buffer_source, package, ffi_library, jit_control, jit_source
 local type, select, tostring, tonumber, error, getinfo, clear = type, select, tostring, tonumber, error, debug.getinfo, jit_control.clear
 buffer, buffer_source, _G.ffi_library, jit_control, jit_source = nil

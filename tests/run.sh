@@ -25,6 +25,7 @@ echo "Lua's own tests, twice: $(grep -c ^pass "$W/results") pass"; grep -v ^pass
 # What Lua 5.1.5 prints for lua51.lua is in lua51.txt.
 ln -s "$root/out/opp" "$W/lua5.1"
 for b in "out/opp --lua51" "out/opp-eager --lua51" "$W/lua5.1"; do timeout 60 $b tests/lua51.lua 2>&1 | cmp - tests/lua51.txt && echo "Lua 5.1 mode is as Lua 5.1" || { echo "FAIL lua51.lua with $b"; bad=1; }; done
+tests/ready.sh | cmp - lua/ready.blood && echo "the compiled library code is up to date" || { echo "FAIL ready.sh: run tests/ready.sh make"; bad=1; }
 # What LuaJIT 2.1 prints for bit.lua is in bit.txt.
 for b in out/opp out/opp-eager; do timeout 60 $b --lua51 tests/bit.lua 2>&1 | cmp - tests/bit.txt && echo "bit is as in LuaJIT" || { echo "FAIL bit.lua with $b"; bad=1; }; done
 # What LuaJIT 2.1 prints for each is in a .txt file.
