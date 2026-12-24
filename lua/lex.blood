@@ -39,6 +39,11 @@ pub const TK_FLT: i64 = 289
 pub const TK_INT: i64 = 290
 pub const TK_NAME: i64 = 291
 pub const TK_STRING: i64 = 292
+/// Of LuaJIT: `?.`, `??`, `~>>` and `->`. `&&`, `||` and `!=` are `and`, `or` and `~=`, with `true` for a value.
+pub const TK_NAV: i64 = 293
+pub const TK_COAL: i64 = 294
+pub const TK_SAR: i64 = 295
+pub const TK_ARROW: i64 = 296
 
 priv const WORD_COUNT: u64 = 22
 
@@ -49,7 +54,7 @@ pub fn token_text(t: i64) -> str {
         268 => "local", 269 => "nil", 270 => "not", 271 => "or", 272 => "repeat", 273 => "return",
         274 => "then", 275 => "true", 276 => "until", 277 => "while", 278 => "//", 279 => "..",
         280 => "...", 281 => "==", 282 => ">=", 283 => "<=", 284 => "~=", 285 => "<<", 286 => ">>",
-        287 => "::", 288 => "<eof>", 289 => "<number>", 290 => "<integer>", 291 => "<name>", _ => "<string>",
+        287 => "::", 288 => "<eof>", 289 => "<number>", 290 => "<integer>", 291 => "<name>", 293 => "?.", 294 => "??", 295 => "~>>", 296 => "->", _ => "<string>",
     }
 }
 
@@ -69,10 +74,10 @@ pub struct Refused { pub line: u32 }
 @derive(Copy)
 pub struct Token { pub t: i64, pub v: Value }
 
-priv const EOZ: i64 = -1
+pub const EOZ: i64 = -1
 
 @inline(always)
-priv fn Comp.cur(c: Comp) -> i64 { if c.pos < c.src.len() { c.src.byte(c.pos).to_i64() } else { EOZ } }
+pub fn Comp.cur(c: Comp) -> i64 { if c.pos < c.src.len() { c.src.byte(c.pos).to_i64() } else { EOZ } }
 
 @inline(always)
 priv fn Comp.save(mut c: Comp) {
@@ -105,9 +110,10 @@ pub fn push_chunk_id(mut out: std.bytes.Bytes, src: [u8]) {
 
 priv fn Comp.push_token(mut c: Comp, t: i64) {
     if t >= 256 {
-        if t < TK_EOS { c.msg.push_byte('\'') }
+        let quoted = t < TK_EOS || t > TK_STRING || c.mode.old
+        if quoted { c.msg.push_byte('\'') }
         c.msg.push_str(token_text(t))
-        if t < TK_EOS { c.msg.push_byte('\'') }
+        if quoted { c.msg.push_byte('\'') }
     } else if t >= 32 && t < 127 {
         c.msg.push_byte('\'')
         c.msg.push_byte(t.to_u8())
@@ -129,7 +135,7 @@ pub fn Comp.lex_error(mut c: Comp, what: str, t: i64) -> Refused {
     c.msg.push_str(what)
     if t != 0 {
         c.msg.push_str(" near ")
-        if t >= TK_FLT {
+        if t >= TK_FLT && t <= TK_STRING {
             c.msg.push_byte('\'')
             c.msg.push_bytes(c.buf)
             c.msg.push_byte('\'')
@@ -197,6 +203,7 @@ priv fn Comp.scan(mut c: Comp) -> Token fails { Refused } {
             ' ' | '\t' | 11 | 12 => { c.pos += 1 }
             '-' => {
                 c.pos += 1
+                if c.cur() == 62 && c.mode.jit() { c.pos += 1; return Token { t: TK_ARROW, v: VNIL } }
                 if c.cur() != 45 { return Token { t: 45, v: VNIL } }
                 c.pos += 1
                 let long = false
@@ -233,7 +240,20 @@ priv fn Comp.scan(mut c: Comp) -> Token fails { Refused } {
                 return c.pair(62, TK_SHR, 62)
             }
             '/' => { c.pos += 1; return c.pair(47, TK_IDIV, 47) }
-            '~' => { c.pos += 1; return c.pair(61, TK_NE, 126) }
+            '~' => {
+                c.pos += 1
+                if c.mode.jit() && c.cur() == 62 && c.pos + 1 < c.src.len() && c.src.byte(c.pos + 1) == '>' { c.pos += 2; return Token { t: TK_SAR, v: VNIL } }
+                return c.pair(61, TK_NE, 126)
+            }
+            '!' | '&' | '|' | '?' | '#' if c.mode.jit() => {
+                if ch == 35 && (c.pos == 0 || c.src.byte(c.pos - 1) == '\n' || c.src.byte(c.pos - 1) == '\r') && c.line_directive()? { continue }
+                c.pos += 1
+                let yes = Value.bool(true)
+                if ch == 33 && c.cur() == 61 { c.pos += 1; return Token { t: TK_NE, v: yes } }
+                if ch == 63 && c.cur() == 46 { c.pos += 1; return Token { t: TK_NAV, v: VNIL } }
+                if ch != 33 && ch != 35 && c.cur() == ch { c.pos += 1; return Token { t: if ch == 38 { TK_AND } else if ch == 124 { TK_OR } else { TK_COAL }, v: yes } }
+                return Token { t: ch, v: VNIL }
+            }
             ':' => { c.pos += 1; return c.pair(58, TK_DBCOLON, 58) }
             '"' | '\'' => {
                 c.short_string(ch)?
@@ -256,7 +276,8 @@ priv fn Comp.scan(mut c: Comp) -> Token fails { Refused } {
                     while c.pos < c.src.len() && is_name(c.src.byte(c.pos)) { c.save() }
                     let id = c.s.intern(c.buf)
                     let w = c.s.ents[id].word
-                    if w != 0 { return Token { t: 255 + w.to_i64(), v: VNIL } }
+                    // `goto` is a name there unless a label follows.
+                    if w != 0 && !(c.mode.narrow() && 255 + w.to_i64() == TK_GOTO) { return Token { t: 255 + w.to_i64(), v: VNIL } }
                     return Token { t: TK_NAME, v: Value.string(id) }
                 }
                 if is_digit(b) { return c.numeral()? }
@@ -267,14 +288,75 @@ priv fn Comp.scan(mut c: Comp) -> Token fails { Refused } {
     }
 }
 
+priv fn Comp.blank(c: Comp, at: u64) -> bool { at < c.src.len() && (c.src.byte(at) == ' ' || c.src.byte(at) == '\t') }
+/// Reads `# 12 "name"` for the lines that follow, if this is that.
+pub fn Comp.line_directive(mut c: Comp) -> bool fails { Refused } {
+    let at = c.pos + 1
+    while c.blank(at) { at += 1 }
+    if at >= c.src.len() || !is_digit(c.src.byte(at)) { return false }
+    let line: i64 = 0
+    while at < c.src.len() && is_digit(c.src.byte(at)) {
+        if line >= 214748363 { fail c.lex_error("malformed line number directive", 0) }
+        line = line * 10 + (c.src.byte(at) - '0').to_i64()
+        at += 1
+    }
+    while c.blank(at) { at += 1 }
+    c.pos = at
+    if c.cur() == 34 {
+        c.short_string(34)?
+        let name = std.bytes.Bytes.new()
+        let first = c.buf.byte(1)
+        if first != '=' && first != '@' && first != ' ' { name.push_byte('@') }
+        name.push_bytes(c.buf.view_range(1, c.buf.len() - 1))
+        c.source = c.s.intern(name)
+        c.buf.clear()
+        at = c.pos
+        while c.blank(at) { at += 1 }
+        c.pos = at
+    }
+    if c.cur() == 10 || c.cur() == 13 { c.newline()? } else if c.cur() != EOZ { fail c.lex_error("malformed line number directive", 0) }
+    c.line = line
+    true
+}
+
+/// The 64-bit integer that `s`, which starts with a digit, is; or nil.
+@overflow(wrap)
+priv fn wide_int(s: [u8]) -> Value {
+    let n = s.len()
+    let base: u64 = 10
+    let i: u64 = 0
+    if n > 2 && s[0] == '0' { let c = s[1] | 0x20; if c == 'x' { base = 16; i = 2 } else if c == 'b' { base = 2; i = 2 } }
+    let r: u64 = 0
+    while i < n {
+        let d = hex_val(s[i]).to_u64()
+        if d >= base { return VNIL }
+        if r > (0xffffffffffffffff - d) / base { return VNIL }
+        r = r * base + d
+        i += 1
+    }
+    Value.int(r.to_i64())
+}
+
 priv fn Comp.numeral(mut c: Comp) -> Token fails { Refused } {
     let first = c.cur()
     let started = c.buf.len() > 0
     c.save()
     let hex = false
-    if first == 48 && !started && (c.cur() == 120 || c.cur() == 88) { hex = true; c.save() }
+    if c.mode.jit() {
+        // Without the underscores.
+        let ch = first
+        let power: i64 = 101
+        if first == 48 && !started {
+            while c.cur() == 95 { c.pos += 1 }
+            if c.cur() | 0x20 == 120 { power = 112 }
+        }
+        while c.cur() != EOZ && (is_name(c.cur().to_u8()) || c.cur() == 46 || (c.cur() == 45 || c.cur() == 43) && ch | 0x20 == power) {
+            if c.cur() == 95 { c.pos += 1 } else { ch = c.cur(); c.save() }
+        }
+    } else if first == 48 && !started && (c.cur() == 120 || c.cur() == 88) { hex = true; c.save() }
     loop {
         let ch = c.cur()
+        if c.mode.jit() { break }
         if (if hex { ch == 80 || ch == 112 } else { ch == 69 || ch == 101 }) {
             c.save()
             if c.cur() == 43 || c.cur() == 45 { c.save() }
@@ -285,7 +367,20 @@ priv fn Comp.numeral(mut c: Comp) -> Token fails { Refused } {
         }
     }
     let ch = c.cur()
-    if ch != EOZ && is_name_start(ch.to_u8()) { c.save() }
+    if c.mode.binary {
+        while c.cur() != EOZ && (is_name(c.cur().to_u8()) || c.cur() == 46) { c.save() }
+        for word in ["ull", "ll", "i"] {
+            let n = c.buf.len()
+            if n <= word.len() { continue }
+            let same = true
+            for i in 0..word.len() { if c.buf.byte(n - word.len() + i) | 0x20 != word.byte(i) { same = false } }
+            if !same { continue }
+            let digits = c.buf.view_of()[0..n - word.len()]
+            let v = if word == "i" { c.mode.number(digits) } else { wide_int(digits) }
+            if !v.is_num() { break }
+            return Token { t: TK_INT, v: if word == "i" { Value { tag: K_IMAG, bits: to_float(v).to_bits() } } else { Value { tag: if word == "ll" { K_I64 } else { K_U64 }, bits: v.bits } } }
+        }
+    } else if ch != EOZ && is_name_start(ch.to_u8()) { c.save() }
     let v = c.mode.number(c.buf)
     if v.is_nil() { fail c.lex_error("malformed number", TK_FLT) }
     Token { t: if v.tag == INT { TK_INT } else { TK_FLT }, v }

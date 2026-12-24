@@ -1,0 +1,69 @@
+"""A random LuaJIT program that works on C data in loops: python3 ffi.py SEED"""
+import random, sys
+R = random.Random(int(sys.argv[1]))
+pick, chance = R.choice, lambda p: R.random() < p
+INTS = ['int8_t', 'uint8_t', 'int16_t', 'uint16_t', 'int32_t', 'uint32_t']
+WIDE = ['int64_t', 'uint64_t']
+FLOATS = ['float', 'double']
+out = []
+p = out.append
+fields = [(f'f{i}', pick(INTS + WIDE + FLOATS + ['double', 'int32_t'])) for i in range(R.randint(2, 7))]
+kinds = [pick(INTS + WIDE + FLOATS) for _ in range(3)]
+p('local ffi = require "ffi"')
+p('ffi.cdef [[ int abs(int); double fmax(double, double); double sin(double); size_t strlen(const char *); int toupper(int);')
+p('  double ldexp(double, int); void *memset(void *, int, size_t); float fabsf(float); long labs(long);')
+p('  typedef struct { %s } S; typedef struct { S in; S *to; int n[4]; } T; ]]' % ' '.join(f'{t} {n};' for n, t in fields))
+p('local C, S = ffi.C, ffi.typeof "S"')
+p('local V V = ffi.metatype("struct { double x; int y; }", { __add = function(a, b) return V(a.x + b.x, a.y + b.y) end,')
+p('  __eq = function(a, b) return ffi.istype(V, a) and ffi.istype(V, b) and a.x == b.x end, __lt = function(a, b) return a.y < b.y end,')
+p('  __index = { sum = function(s, k) return s.x + s.y * k end } })')
+p('local s, t, str = S(), ffi.new("T"), ffi.new("char[16]", "hello") t.to = s')
+for i, k in enumerate(kinds): p(f'local a{i} = ffi.new("{k}[16]") for i = 0, 15 do a{i}[i] = i * {R.randint(1, 7)} end local p{i} = a{i} + 0')
+p('ffi.fill(str, 16) ffi.copy(str, "hello")')
+p('local n, m, w, u, v = 1, 2.5, 3LL, 4ULL, V(1, 2)')
+small = lambda: f'({num()}) % {pick([7, 16, 100, 127])}'
+def is_wide(t): return t in WIDE
+def index(): return pick(['i % 16', 'n % 16', str(R.randint(0, 15)), '(i * 3) % 16', 'i - i % 8 - i + 8'])
+def num(d=0):
+    c = [lambda: 'i', lambda: 'n', lambda: 'm', lambda: str(R.randint(-9, 9)), lambda: f't.n[{pick(["i % 4", "1"])}]', lambda: pick(['v.x', 'v.y', 'v:sum(2)'])]
+    for n, t in fields:
+        if not is_wide(t): c += [lambda n=n: f's.{n}', lambda n=n: f't.to.{n}', lambda n=n: f't["in"].{n}']
+    for j, k in enumerate(kinds):
+        if not is_wide(k): c += [lambda j=j: f'{pick("ap")}{j}[{index()}]'] * 2
+    c += [lambda: f'tonumber({wide(2)}) % 1000', lambda: f'S({", ".join("i" for _ in range(R.randint(1, len(fields))))}).{pick([n for n, t in fields if not is_wide(t)] or ["to"])}' if any(not is_wide(t) for _, t in fields) else 'i']
+    if d < 2: c += [lambda: f'({num(d+1)} {pick("+-*")} {num(d+1)}) % 1000'] * 3 + [
+        lambda: f'C.abs({num(d+1)} % 1000)', lambda: f'C.fmax({num(d+1)}, {num(d+1)})', lambda: f'C.toupper({num(d+1)} % 128)', lambda: f'C.fabsf({num(d+1)} % 64)',
+        lambda: f'C.ldexp({num(d+1)} % 100, {R.randint(-2, 3)})', lambda: 'C.sin(i)', lambda: 'tonumber(C.strlen(str))', lambda: f'tonumber(C.labs({num(d+1)} % 1000))']
+    return pick(c)()
+def wide(d=0):
+    c = [lambda: 'w', lambda: 'u', lambda: f'{R.randint(1, 99)}LL', lambda: f'ffi.new("int64_t", i)', lambda: 'ffi.cast("int64_t", i)']
+    for n, t in fields:
+        if is_wide(t): c += [lambda n=n: f's.{n}'] * 2
+    for j, k in enumerate(kinds):
+        if is_wide(k): c += [lambda j=j: f'a{j}[{index()}]'] * 2
+    if d < 2: c += [lambda: f'({wide(d+1)} {pick("+-*")} {pick([wide, lambda _: "i"])(d+1)})'] * 4 + [lambda: f'bit.{pick(["band", "bor", "bxor"])}({wide(d+1)}, 255LL)', lambda: f'bit.{pick(["lshift", "rshift", "arshift", "rol"])}({wide(d+1)}, {R.randint(0, 9)})', lambda: f'({wide(d+1)} / {R.randint(1, 9)})']
+    return pick(c)()
+def cond():
+    return pick([lambda: f'{num()} {pick(["<", "<=", ">", "==", "~="])} {num()}', lambda: f'{wide(1)} {pick(["<", "<=", "==", "~="])} {wide(1)}', lambda: f'w {pick(["<", "==", ">"])} {R.randint(0, 99)}',
+        lambda: 'v == V(i, 1)', lambda: 'v < V(1, i)', lambda: f'p0 + {R.randint(0, 3)} == a0 + i % 4', lambda: 't.to == nil', lambda: 'ffi.istype("S", s)'])()
+def stmt(d=0):
+    f, t = pick(fields)
+    j = R.randrange(3)
+    c = [lambda: f'n = {small()} n = n - n % 1', lambda: f'm = {num()}', lambda: f'w = {wide()}', lambda: f'u = u + {wide()}', lambda: f'v = v + V({num()}, {small()})', lambda: 'v = V(i, 2)',
+        lambda: f'{pick(["s", "t.to", "t["+chr(34)+"in"+chr(34)+"]"])}.{f} = {wide(1) if is_wide(t) else small()}', lambda: f'a{j}[{index()}] = {wide(1) if is_wide(kinds[j]) else small()}',
+        lambda: f'p{j}[{index()}] = {small()}', lambda: f't.n[i % 4] = {small()}', lambda: f'local q = p{j} + {pick(["i % 8", "3"])} m = m + (tonumber(q[1]) % 50)',
+        lambda: f'local q = S({small()}) q.{f} = {wide(1) if is_wide(t) else small()} m = m + tonumber(q.{f}) % 9' + (' last = q' if chance(.3) else ''), lambda: 'C.memset(str, 65 + i % 9, 7)',
+        lambda: 'local q = ffi.cast("uint8_t *", str) n = q[i % 5]']
+    if d < 2: c += [lambda: f'if {cond()} then {stmt(d+1)} else {stmt(d+1)} end'] * 3
+    return pick(c)()
+p('local last')
+p('local function show(...) local r = {...} for i = 1, select("#", ...) do local x = r[i] if type(x) == "number" then x = ("%.10g"):format(x) if x:find "nan" then x = "nan" end end io.write(tostring(x), " ") end print() end')
+p('local function state() show(n, m, w, u, v.x, v.y, ffi.string(str))')
+p('  show(%s)' % ', '.join(f's.{n}, t["in"].{n}' for n, _ in fields))
+p('  if last then show(%s) end' % ', '.join(f'last.{n}' for n, _ in fields))
+p('  for i = 0, 15 do show(a0[i], a1[i], a2[i], t.n[i % 4]) end end')
+for _ in range(3):
+    body = ' '.join(stmt() for _ in range(R.randint(1, 5)))
+    if chance(.5): p(f'local function f(k) for i = 1, k do {body} end end f(60) f({R.randint(100, 400)}) state()')
+    else: p(f'for i = 1, {R.randint(150, 500)} do {body} end state()')
+print('\n'.join(out))

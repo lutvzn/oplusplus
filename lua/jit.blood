@@ -52,11 +52,13 @@ priv const VM_FROM_AT: i64 = VM_AREA + 113 * 8
 priv const VM_EPOCH: i64 = VM_AREA + 114 * 8
 /// In `Vm.area`: `FLOATS`.
 pub const VM_FLOATS: i64 = VM_AREA + 111 * 8
-pub const VM_CONT: i64 = 1512
-pub const VM_HITS: i64 = 1536
-pub const VM_SIDE: i64 = 1560
-pub const VM_ENTS: i64 = 1608
-pub const VM_BLOB: i64 = 1632
+pub const VM_CONT: i64 = 1672
+pub const VM_HITS: i64 = 1696
+pub const VM_SIDE: i64 = 1720
+/// The userdata, of 64 bytes each.
+pub const VM_UDS: i64 = 1768
+pub const VM_ENTS: i64 = 1792
+pub const VM_BLOB: i64 = 1816
 pub const VM_DONE: i64 = 32
 /// The highest `rbp` and `r14` that leave room.
 pub const VM_STACK_LIMIT: i64 = 16
@@ -165,6 +167,10 @@ pub struct Jit {
     pub capture: u64
     pub next: u64
     pub random: u64
+    pub tausworthe: u64
+    /// The program turned the compiler off; all code is to go.
+    pub paused: bool
+    pub stale: bool
     /// Switches to a suspended coroutine, and back to the thread that resumed the current one.
     pub resume_co: u64
     /// Lists have packed cells; and the code that takes a value apart and puts one together.
@@ -175,7 +181,7 @@ pub struct Jit {
     pub modulo: u64
     /// The processor has FMA and BMI2.
     pub newer: bool
-    /// `Mode.loose_mod`.
+    /// `Mode.old`.
     pub loose: bool
     pub yield_co: u64
     /// Goes on in the frame at r14 after a comparison's metamethod; calls the metamethod of an operator, or `__call`.
@@ -187,7 +193,7 @@ pub struct Jit {
     pub t_flt: u64
 }
 
-pub fn Jit.new() -> Jit { Jit { off: false, used: 0, base: 0, heat: JIT_HEAT, enter: 0, exit: 0, chain: 0, place: 0, done: 0, chain_from: 0, resume: 0, special: 0, close: 0, capture: 0, next: 0, random: 0, resume_co: 0, packed: false, unpack: 0, pack: 0, modulo: 0, newer: false, loose: false, yield_co: 0, tested: 0, oper: 0, object: 0, t_int: 0, t_flt: 0 } }
+pub fn Jit.new() -> Jit { Jit { off: false, used: 0, base: 0, heat: JIT_HEAT, enter: 0, exit: 0, chain: 0, place: 0, done: 0, chain_from: 0, resume: 0, special: 0, close: 0, capture: 0, next: 0, random: 0, tausworthe: 0, paused: false, stale: false, resume_co: 0, packed: false, unpack: 0, pack: 0, modulo: 0, newer: false, loose: false, yield_co: 0, tested: 0, oper: 0, object: 0, t_int: 0, t_flt: 0 } }
 
 /// Whether machine code has to follow Windows' rules for calls.
 priv fn win64() -> bool { std.os.target() is .Windows }
@@ -455,6 +461,29 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64, fmod: u64) -> Vec<u8> {
     j.st(RBX, VM_RNG + 16, R8)
     j.shift(true, 0, R9, 45)
     j.st(RBX, VM_RNG + 24, R9)
+    j.b(0xc3)
+
+    // `Vm.next_tausworthe` in the same way.
+    g.tausworthe = j.buf.len()
+    j.movi(RAX, 0)
+    for i in 0..4 {
+        let (k, q, s) = TAUSWORTHE[i]
+        let at = VM_RNG + i.to_i64() * 8
+        j.ld(RCX, RBX, at)
+        j.mov(RDI, RCX)
+        j.shift(true, 4, RDI, q.to_u8())
+        j.rr(true, X_XOR, RDI, RCX)
+        j.shift(true, 5, RDI, (k - s).to_u8())
+        j.shift(true, 5, RCX, (64 - k).to_u8())
+        j.shift(true, 4, RCX, (64 - k + s).to_u8())
+        j.rr(true, X_XOR, RCX, RDI)
+        j.st(RBX, at, RCX)
+        j.rr(true, X_XOR, RAX, RCX)
+    }
+    j.shift(true, 4, RAX, 12)
+    j.shift(true, 5, RAX, 12)
+    j.movi(RCX, 0x3ff0000000000000)
+    j.rr(true, X_OR, RAX, RCX)
     j.b(0xc3)
 
     j.align(64)
@@ -1234,6 +1263,10 @@ priv enum Src { Reg(u64), K(Value) }
 priv struct Kid { id: u32, ups: Vec<UpDesc> }
 
 priv struct Gen {
+    /// Whole numbers that are too big, or -0, become floats: see `old_arith`.
+    old: bool
+    /// LuaJIT's random numbers.
+    tausworthe: bool
     j: Asm
     g: Jit
     code: Vec<u64>
@@ -1401,7 +1434,7 @@ priv fn Gen.redo(mut s: Gen, mut d: Draft) {
 /// Whether function `p` is short and simple enough to take the place of a call.
 priv fn Vm.pastes(vm: Vm, p: u64) -> bool {
     let h = vm.hot[p]
-    if h.ncode == 0 || h.ncode > 60 || h.flags & F_VARARG != 0 { return false }
+    if h.ncode == 0 || h.ncode > 60 || h.flags & (F_VARARG | F_SLOW) != 0 || (vm.mode.old && h.flags & F_OLD == 0) { return false }
     for i in 0..h.ncode.to_u64() {
         let c = vm.code[h.code.to_u64() + i]
         let fine = match i_op(c) {
@@ -1805,7 +1838,7 @@ pub fn Vm.jit_start(mut vm: Vm) needs { Native } {
         let g = Jit.new()
         g.packed = vm.t.packed
         g.newer = !OLD_CPU && Native.newer()
-        g.loose = vm.mode.loose_mod
+        g.loose = vm.mode.old
         let fmod = vm.libm_at(LM_FMOD)
         let code = shared(mut g, vm.t.ix.to_u64(), vm.mm[M_EQ].to_u64(), fmod)
         g.used = code.len()
@@ -1822,9 +1855,11 @@ pub fn Vm.jit_start(mut vm: Vm) needs { Native } {
     }
 }
 
-/// Drops machine code for packed lists once there are none; whether there was any.
+/// Drops machine code that must not run any more: for packed lists once there are none, and what `jit.off` or
+/// `jit.flush` is about. Whether there was any.
 @inline(always)
 pub fn Vm.settle(mut vm: Vm) -> bool {
+    if vm.jit.stale { vm.jit.stale = false; vm.drop_code(); return true }
     if !vm.jit.packed || vm.t.packed { return false }
     vm.jit.packed = false
     vm.drop_code()
@@ -1851,8 +1886,10 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
     let n = h.ncode.to_u64()
     let regs = h.stack.to_u64() + 1
     // shortcut: no code for enormous functions, give `infer` a sparse form if one is ever hot.
-    if n == 0 || n * regs > 1 << 21 { return }
+    if n == 0 || n * regs > 1 << 21 || h.flags & F_SLOW != 0 { return }
     let gen = Gen {
+        old: h.flags & F_OLD != 0,
+        tausworthe: vm.mode.binary,
         j: Asm.new((vm.jit.used + 63) & ~63u64), g: vm.jit
         code: [], ks: [], first: h.code.to_u64(), pc: 0, regs, orig: [], way_in: [], call: [], inl: [], was: [], temps: regs, odd: [], stubs: [], deep: [], via: [], proto: p, redone: [], place: [], mm: vm.mm, traced: [], counts: []
         facts: [], shared: Vec.filled<bool>(256, false), seen: [], upvals: [], names: [], count: NONE.to_u64()
@@ -1872,7 +1909,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
     let ties = vm.ties_of(p)
     vm.ties[ties].pasted = []
     vm.keep_traced(p)
-    if guess && h.flags & F_SPLIT == 0 { vm.paste(mut gen) }
+    if guess && h.flags & F_SPLIT == 0 && (!vm.mode.old || h.flags & F_OLD != 0) { vm.paste(mut gen) }
     for i in 0..gen.ks.len() {
         let k = gen.ks[i]
         gen.names.push(if k.tag == STR { inline_id(vm.s.view(k.bits)) } else { NONE })
@@ -2358,7 +2395,16 @@ priv fn Gen.go_meta(mut s: Gen) {
     } else { s.go_out(); return }
     if !s.may_src(x, TAB) && !s.may_src(y, TAB) { s.go_out(); return }
     s.event(ev, x, .Some(y))
+    let other = s.j.label()
     if ev < M_ARITH || ev >= M_LT {
+        if s.old {
+            // Both have to have the same one, as two tables with the same metatable do.
+            s.j.ri(false, X_CMP, RDI, TAB.to_i64()); s.j.jcc(CC_NE, other)
+            s.j.ri(false, X_CMP, R9, TAB.to_i64()); s.j.jcc(CC_NE, other)
+            s.j.mov(RAX, RSI); s.j.table(RAX); s.j.ldw(RCX, RAX, T_META)
+            s.j.mov(RAX, R8); s.j.table(RAX); s.j.rm(false, X_CMP, RCX, RAX, T_META); s.j.jcc(CC_NE, other)
+            s.j.movi(RAX, s.first + s.orig[s.pc])
+        }
         s.j.movi(R10, if i_k(i) { 1 } else { 0 })
         s.j.movi(R11, (K_LUA.to_i64() | C_TEST.to_i64() << 8).to_u64())
     } else {
@@ -2369,6 +2415,8 @@ priv fn Gen.go_meta(mut s: Gen) {
     // `Vm.scratch`: above the function's own registers.
     s.j.lea(RBP, RBP, rb(s.temps - 1))
     s.j.far(0xe9, s.g.oper)
+    s.j.bind(other)
+    if s.old { s.go_out() }
 }
 /// Loads what `Asm.oper_code` takes for metamethod `ev` of `x` and `y`.
 priv fn Gen.event(mut s: Gen, ev: u64, x: Src, y: Option<Src>) {
@@ -2985,10 +3033,8 @@ priv fn Gen.exact(mut s: Gen, x: u8, r: u64) {
         let fine = s.j.label()
         s.guard(r, INT, fine)
         s.get(RAX, r)
-        s.j.movi(RCX, 1 << 53)
-        s.j.rr(true, X_ADD, RAX, RCX)
-        s.j.shift(true, 5, RAX, 54)
-        s.leave(CC_NE)
+        s.j.wider(RAX, RAX, 53)
+        s.leave(CC_O)
         s.j.bind(fine)
     }
     s.num(x, .Reg(r))
@@ -3037,6 +3083,43 @@ priv fn Gen.dest(s: Gen, a: u64, t: u32, second: Src, temp: u8) -> u8 {
 }
 
 /// ADD, SUB and MUL. Tries the case seen last time first, then integers, then a mix.
+/// Leaves if `old_arith` gives a float instead of the integer in rax, `b` `op` `c`.
+priv fn Gen.exact_result(mut s: Gen, op: u8, b: u64, c: Src) {
+    if op == MUL {
+        s.leave(CC_O)
+        if !(c is .K(k) && k.bits.to_i64() > 0) {
+            let fine = s.j.label()
+            s.j.r(0, true, 0x85, RAX, RAX)
+            s.j.jcc(CC_NE, fine)
+            s.get(RAX, b)
+            s.int_op(RAX, BOR, c)
+            s.leave(CC_S)
+            s.j.movi(RAX, 0)
+            s.j.bind(fine)
+        }
+    }
+    s.j.wider(RDX, RAX, 53)
+    s.leave(CC_O)
+}
+/// How many bits the integer in `x` can have without the sign: 53, or less for constants and the index of a loop.
+@overflow(wrap)
+priv fn Gen.bits(s: Gen, x: Src) -> u64 {
+    match x {
+        .K(k) => 64 - (if k.bits.to_i64() < 0 { 0 - k.bits } else { k.bits }).leading_zeros()
+        .Reg(r) => {
+            for q in s.pc..std.num.min(s.code.len(), s.pc + 2000) {
+                let i = s.code[q]
+                if i_op(i) == OP_FORLOOP && i_a(i).to_u64() + 2 == r && q.to_i64() + 1 + i_sbx(i) <= s.pc.to_i64() { return 50 }
+            }
+            53
+        }
+    }
+}
+/// Whether `b` `op` `c` always is what `old_arith` gives.
+priv fn Gen.never_wide(s: Gen, op: u8, b: u64, c: Src) -> bool {
+    if op != MUL { return std.num.max(s.bits(.Reg(b)), s.bits(c)) < 53 }
+    c is .K(k) && k.bits.to_i64() > 0 && s.bits(.Reg(b)) + s.bits(c) <= 53
+}
 priv fn Gen.arith(mut s: Gen, op: u8, a: u64, b: u64, c: Src) {
     let sse: u32 = match op { ADD => 0x0f58, SUB => 0x0f5c, _ => 0x0f59 }
     let done = s.j.label()
@@ -3062,9 +3145,11 @@ priv fn Gen.arith(mut s: Gen, op: u8, a: u64, b: u64, c: Src) {
         let l = s.j.label()
         if whole { s.need(b, INT) } else { s.guard(b, INT, l) }
         if c is .Reg(r) { s.guard(r, INT, l) }
-        let d = s.dest(a, INT, c, RAX)
+        let check = s.old && !s.never_wide(op, b, c)
+        let d = if check { RAX } else { s.dest(a, INT, c, RAX) }
         if !s.in_home(d, b, INT) { s.get(d, b) }
         s.int_op(d, op, c)
+        if check { s.exact_result(op, b, c) }
         if d == RAX { s.put_int(a, RAX) }
         let sure = whole || s.fact(b) == INT && (match c { .Reg(r) => s.fact(r) == INT, .K(k) => k.tag == INT })
         if sure { s.j.bind(l); s.j.bind(done); return }
@@ -3154,7 +3239,7 @@ priv fn Asm.modulo(mut j: Asm, fmod: u64, fma: bool) {
     j.jmp(fix)
 }
 
-/// `Jit.modulo` for `Mode.loose_mod`: a - floor(a / b) * b, rounded after each step.
+/// `Jit.modulo` for `Mode.old`: a - floor(a / b) * b, rounded after each step.
 priv fn Asm.loose_modulo(mut j: Asm) {
     let keep: i64 = if win64() { 8 } else { -8 }
     j.m(0xf2, false, 0x0f11, 0, RSP, keep)
@@ -3405,6 +3490,12 @@ priv fn Gen.equal(mut s: Gen, i: u64, a: u64, b: u64) {
     s.float_eq(yes, no)
     // Only an integer and a float can still be equal, and INT ^ FLT is 7.
     s.j.bind(other)
+    if s.g.loose {
+        s.j.ri(false, X_CMP, RAX, UDATA.to_i64())
+        s.leave(CC_E)
+        s.j.ri(false, X_CMP, RCX, UDATA.to_i64())
+        s.leave(CC_E)
+    }
     s.j.rr(false, X_XOR, RAX, RCX)
     s.j.ri(false, X_CMP, RAX, (INT ^ FLT).to_i64())
     s.j.jcc(CC_NE, no)
@@ -3418,6 +3509,8 @@ priv fn Gen.equal(mut s: Gen, i: u64, a: u64, b: u64) {
 @overflow(wrap)
 priv fn Gen.equal_k(mut s: Gen, i: u64, a: u64, k: Value) {
     let (yes, no) = s.exits(i)
+    if k.tag == UDATA { s.j.rr(false, X_CMP, RAX, RAX); s.leave(CC_E) }
+    if s.g.loose && s.fact(a) >= 128 { s.j.mi(false, X_CMP, RBP, rt(a), UDATA.to_i64()); s.leave(CC_E) }
     if k.tag == INT || k.tag == FLT {
         let l = s.j.label()
         s.guard(a, k.tag, l)
@@ -3730,10 +3823,8 @@ priv fn Gen.fits(mut s: Gen, v: Src) -> bool {
             let ok = s.j.label()
             if s.fact(r) != INT { s.load_tag(R8, r); s.j.ri(false, X_CMP, R8, INT.to_i64()); s.j.jcc(CC_NE, ok) }
             s.get(RDX, r)
-            s.j.movi(RDI, 1 << 46)
-            s.j.rr(true, X_ADD, RDI, RDX)
-            s.j.shift(true, 5, RDI, 47)
-            s.leave(CC_NE)
+            s.j.wider(RDI, RDX, 46)
+            s.leave(CC_O)
             s.j.bind(ok)
         }
     }
@@ -3917,6 +4008,24 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.c_call(LM_ATAN2)
             s.put_float(a)
         }
+        N_RANDOM if s.tausworthe => {
+            if b > 1 { s.need(a + 1, INT) }
+            if b > 2 { s.need(a + 2, INT) }
+            s.shared_call(s.g.tausworthe)
+            s.j.r(0x66, true, 0x0f6e, 0, RAX)
+            s.num(1, .K(Value.float(1.0)))
+            s.j.r(0xf2, false, 0x0f5c, 0, 1)
+            if b == 1 { s.put_float(a) } else {
+                s.get(RSI, a + b - 1)
+                if b == 3 { s.int_rm(X_SUB, RSI, a + 1); s.j.ri(true, X_ADD, RSI, 1) }
+                s.j.r(0xf2, true, 0x0f2a, 1, RSI)
+                s.j.r(0xf2, false, 0x0f59, 0, 1)
+                s.j.r(0x66, false, 0x0f3a0b, 0, 0); s.j.b(9)
+                s.j.r(0xf2, true, 0x0f2c, RAX, 0)
+                if b == 3 { s.int_rm(X_ADD, RAX, a + 1) } else { s.j.ri(true, X_ADD, RAX, 1) }
+                s.put_int(a, RAX)
+            }
+        }
         N_RANDOM => {
             if b == 1 {
                 s.shared_call(s.g.random)
@@ -3977,7 +4086,7 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.j.r(0x66, false, 0x0f3a0b, 0, 0); s.j.b(if id == N_FLOOR { 9 } else { 10 })
             s.j.r(0xf2, true, 0x0f2c, RAX, 0)
             // What does not fit comes out as the smallest integer.
-            s.j.ri(true, X_CMP, RAX, 1)
+            if s.old { s.j.wider(RDX, RAX, 53) } else { s.j.ri(true, X_CMP, RAX, 1) }
             s.leave(CC_O)
             s.j.bind(done)
             s.put_int(a, RAX)
@@ -5030,6 +5139,7 @@ priv fn Gen.one(mut s: Gen, i: u64) {
                 s.guard(b, INT, float)
                 s.get(RAX, b)
                 s.j.r(0, true, 0xf7, 3, RAX)
+                if s.old { s.leave(CC_E) }
                 s.put_int(a, RAX)
                 if s.fact(b) == INT { s.j.bind(float); return }
                 s.j.jmp(next)
@@ -5090,6 +5200,7 @@ priv fn Gen.one(mut s: Gen, i: u64) {
             s.j.jcc(CC_E, yes)
             s.j.jmp(no)
             s.j.bind(l)
+            if s.g.loose { s.j.mi(false, X_CMP, RBP, rt(a), UDATA.to_i64()); s.leave(CC_E) }
             s.guard(a, FLT, no)
             s.num(0, .K(Value.int(i_sb(i))))
             s.float_op(0x66, 0x0f2e, 0, a)
@@ -5138,6 +5249,7 @@ priv fn Gen.one(mut s: Gen, i: u64) {
             s.get(RAX, a + 1)
             s.get(RCX, a)
             s.get(RSI, a + 2)
+            if s.old { for r in [RAX, RCX] { s.j.wider(RDX, r, 49); s.leave(CC_O) } }
             s.j.test(true, RSI)
             s.leave(CC_E)
             s.j.jcc(CC_S, down)

@@ -1,0 +1,1949 @@
+/// LuaJIT's `ffi`, after its lj_cparse.c, lj_cconv.c, lj_carith.c and lib_ffi.c. `ffi.blood` has what it builds on.
+///
+/// Whole numbers have 64 bits here and wrap around, so they are C's. A C type is a table, and the metatable of its data.
+/// `raw` is the type without `const`, which has its size, fields and so on: a struct may get them later.
+namespace opp
+
+const FFI_LUA: str = r#"
+local N = ...
+local new, ref, data, num, ctype, peek, poke, copy, fill = N.new, N.ref, N.data, N.num, N.ctype, N.peek, N.poke, N.copy, N.fill
+local text, toint, u64, fail, call, size_of_block, round = N.text, N.toint, N.u64, N.fail, N.call, N.size, N.round
+local type, next, select, tostring, error, pcall, unpack, pairs = type, next, select, tostring, error, pcall, unpack, pairs
+local find, sub, byte, char, format, concat, rep, lower = string.find, string.sub, string.byte, string.char, string.format, table.concat, string.rep, string.lower
+local setmetatable, debugmeta, strtonum, floor = setmetatable, debug.getmetatable, tonumber, math.floor
+local I8, U8, I16, U16, I32, U32, I64, F32, F64, BOOL = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+local windows = package.config:sub(1, 1) == "\\"
+
+-- Types.
+
+local types, M, index_of, newindex_of = {}, {}, nil, nil
+local parsed = {}
+local CT, VOID, INT, UINT, INT64, UINT64, DOUBLE, FLOAT, CHAR, CBOOL, COMPLEX, COMPLEXF
+
+local refto
+-- How something of type t is read, in one number, and as which type.
+local function code(t, n)
+  local r = t.raw
+  local how, pk, ty = 0, r.pk, nil
+  if pk then if r.kind ~= "num" or pk == I64 then how, ty = 1, t end
+  elseif r.kind == "array" or r.kind == "struct" then how, pk, ty = 2, 0, refto(t)
+  else return end
+  return pk | how << 8 | (t.const and 1 << 12 or 0) | n << 16, ty
+end
+local function access(t)
+  local s = t.kind == "ref" and t.child or t
+  local r = s.raw
+  if s == INT64 then t[6] = 1 elseif s == UINT64 then t[6] = 2 end
+  if t.kind == "ref" then t[6] = nil end
+  if r.kind == "ptr" and s == t then t[17] = true end
+  if (r.kind == "ptr" and s == t or r.kind == "array") and r.child.raw.size then
+    t[1], t[3] = code(r.child, r.child.raw.size)
+    if r.kind == "ptr" and s == r and r.child.raw.size > 0 then t[7] = r.child.raw.size end
+  end
+  if r.kind == "ptr" and s == t then s = r.child r = s.raw end
+  if r.kind == "struct" then t[2], t[4], t[5] = r.names, r.kinds, s.const or nil end
+end
+local function make(kind, size, align, t)
+  t = t or {}
+  t.kind, t.size, t.align, t.id = kind, size, align, #types + 1
+  t.raw = t.raw or t
+  types[t.id] = t
+  for k, v in next, M do t[k] = v end
+  t.__index, t.__newindex = index_of(t), newindex_of(t)
+  -- What the engine does without Lua: see the end of ffi.blood.
+  if kind == "struct" and t.raw == t then t.names, t.kinds = {}, {} end
+  access(t)
+  return t
+end
+local function qual(t, c, v)
+  c, v = c or t.const or false, v or t.volatile or false
+  if c == (t.const or false) and v == (t.volatile or false) then return t end
+  local r, key = t.raw, (c and "c" or "") .. (v and "v" or "")
+  r.quals = r.quals or {}
+  local q = r.quals[key]
+  if not q then
+    q = make(r.kind, r.size, r.align, { raw = r, const = c, volatile = v, child = r.child, wide = r.wide })
+    r.quals[key] = q
+  end
+  return q
+end
+local function ptr(t)
+  local p = t.pointer
+  if not p then p = make("ptr", 8, 8, { child = t, pk = I64 }) t.pointer = p end
+  return p
+end
+function refto(t)
+  if t.kind == "ref" then return t end
+  local p = t.reference
+  if not p then p = make("ref", 8, t.align or t.raw.align or 1, { child = t }) t.reference = p end
+  return p
+end
+local parsing = false
+local function too_big() if parsing then error("size of C type is unknown or too large", 0) end fail("size of C type is unknown or too large") end
+-- n is nil for a[], and "?" for a[?].
+local function array(t, n)
+  local all, key = t.arrays, n or ""
+  if not all then all = {} t.arrays = all end
+  local a = all[key]
+  if not a then
+    local size, known = t.raw.size, type(n) == "number"
+    if not size or t.raw.vla or known and (n < 0 or n * size > 0x7fffffff) then too_big() end
+    a = make("array", known and n * size or nil, t.align or t.raw.align, { child = t, n = n, vla = n == "?" })
+    all[key] = a
+  end
+  return a
+end
+local function deref(t) if t.kind == "ref" then return t.child end return t end
+
+local numbers = { [I8] = "char", [U8] = "unsigned char", [I16] = "short", [U16] = "unsigned short", [I32] = "int", [U32] = "unsigned int", [I64] = "int64_t", [F32] = "float", [F64] = "double", [BOOL] = "bool" }
+local function repr(t, name)
+  local pre, post, space, to = name or "", "", name ~= nil, false
+  local function word(s) pre, space = space and s .. " " .. pre or s .. pre, true end
+  local function quals(t, c, v) if v or t.volatile then word "volatile" end if c or t.const then word "const" end end
+  while true do
+    local r = t.raw
+    local kind = r.kind
+    if kind == "num" then
+      word(r.pk == I64 and r.unsigned and "uint64_t" or numbers[r.pk] or r.name)
+      quals(t) break
+    elseif kind == "void" then word "void" quals(t) break
+    elseif kind == "struct" or kind == "enum" then
+      word(r.name or tostring(r.id))
+      word(kind == "enum" and "enum" or r.union and "union" or "struct")
+      quals(t) break
+    elseif kind == "ctype" then word "ctype" break
+    elseif kind == "complex" then
+      if r.size == 8 then word "float" end
+      word "complex" quals(t) break
+    elseif kind == "vector" then
+      word(")))") pre = r.size .. pre space = false word("__attribute__((vector_size(")
+    elseif kind == "ptr" then quals(t) pre = "*" .. pre space, to = true, true
+    elseif kind == "ref" then pre = "&" .. pre space, to = true, true
+    elseif kind == "array" then
+      space = true
+      if to then to = false pre = "(" .. pre post = post .. ")" end
+      post = post .. "[" .. (r.n or "") .. "]"
+    else
+      space = true
+      if to then to = false pre = "(" .. pre post = post .. ")" end
+      post = post .. "()"
+    end
+    t = r.child
+  end
+  return pre .. post
+end
+local function name_of(v) local t = ctype(v) if t then return repr(t) end return type(v) end
+
+-- Conversions. In `conv` and what follows, `arg` is "2 to 'new'" when the value is that argument of a function.
+
+local store, load, callback, buffer_data
+
+local function bad(what, d, arg)
+  local msg = "cannot convert '" .. what .. "' to '" .. repr(d) .. "'"
+  if arg then msg = "bad argument #" .. arg .. " (" .. msg .. ")" end
+  fail(msg)
+end
+-- A whole number as type r has it.
+local function wrap(r, v)
+  local n = r.pk
+  if n == I32 then return ((v & 0xffffffff) ~ 0x80000000) - 0x80000000
+  elseif n == U32 then return v & 0xffffffff
+  elseif n == I64 then return v
+  elseif n == U8 then return v & 0xff
+  elseif n == I8 then return ((v & 0xff) ~ 0x80) - 0x80
+  elseif n == I16 then return ((v & 0xffff) ~ 0x8000) - 0x8000
+  end
+  return v & 0xffff
+end
+local function under(t)
+  local c = t.raw.child
+  local r = c.raw
+  return r.kind == "enum" and r.base or r, c.const or false, c.volatile or false
+end
+local same
+-- Whether s, a pointer or an array or a struct itself, can become pointer d.
+local function compatible(d, s, loose, exact)
+  if d.raw == s.raw then return true end
+  local dr, dc, dv = under(d)
+  local sr, sc, sv
+  if s.raw.kind == "struct" then sr, sc, sv = s.raw, s.const or false, s.volatile or false else sr, sc, sv = under(s) end
+  if exact then
+    if dc ~= sc or dv ~= sv then return false end
+  elseif not loose then
+    if sc and not dc or sv and not dv then return false end
+    if dr.kind == "void" or sr.kind == "void" then return true end
+  end
+  if dr.kind ~= sr.kind or dr.size ~= sr.size then return false end
+  if dr.kind == "num" then return (dr.fp or false) == (sr.fp or false) and (dr.bool or false) == (sr.bool or false)
+  elseif dr.kind == "ptr" or dr.kind == "array" then return compatible(dr, sr, false, true)
+  elseif dr.kind == "struct" then return dr == sr end
+  return true
+end
+-- What a piece of C data is without references: its type and its data, of an array or a struct the address.
+local function resolve(v, t)
+  local at = data(v)
+  if t.kind == "ref" then
+    t = t.child
+    local k = t.raw.kind
+    if k == "num" and t.raw.size <= 8 or k == "enum" or k == "ptr" then return t, peek(at, k == "ptr" and I64 or t.raw.pk) end
+    if k == "func" then return t, at end
+  elseif t.raw.fp and t.raw.size <= 8 then return t, num(v)
+  end
+  return t, at
+end
+
+-- The number that value v is as type d, which is a number, an enum or a pointer.
+local function conv(d, v, cast, arg)
+  local r, tv = d.raw, type(v)
+  local kind = r.kind
+  if tv == "number" then
+    if kind == "enum" then r = r.base kind = "num" end
+    if kind == "num" then
+      if r.fp then if r.size == 4 then return round(v) elseif r.size > 8 then bad("number", d, arg) end return v + 0.0
+      elseif r.bool then return v ~= 0 end
+      if r.size > 8 then bad("number", d, arg) end
+      return wrap(r, toint(v, r.pk == I64 and r.unsigned))
+    end
+    if cast then return toint(v) end
+    bad("number", d, arg)
+  elseif tv == "cdata" then
+    local s, x = resolve(v, ctype(v))
+    local sr = s.raw
+    if sr.kind == "func" then s = ptr(s) sr = s
+    elseif sr.kind == "enum" then sr = sr.base end
+    if kind == "enum" then r = r.base kind = "num" end
+    if kind == "num" then
+      if sr.kind == "complex" and not r.bool then x = peek(x, sr.child.pk) sr = sr.child end
+      if sr.kind == "num" and sr.size <= 8 and r.size <= 8 then
+        if sr.fp then
+          if r.bool then return x ~= 0 elseif r.fp then return r.size == 4 and round(x) or x end
+          return wrap(r, toint(x, r.pk == I64 and r.unsigned))
+        end
+        if x == true then x = 1 elseif x == false then x = 0 end
+        if r.bool then return x ~= 0 end
+        if r.fp then
+          x = sr.pk == I64 and sr.unsigned and u64(3, x) or x + 0.0
+          return r.size == 4 and round(x) or x
+        end
+        return wrap(r, x)
+      elseif cast and (sr.kind == "ptr" or sr.kind == "array") and not r.fp and not r.bool then return wrap(r, x) end
+    elseif sr.kind == "num" and not sr.fp then
+      if cast then return x == true and 1 or x or 0 end
+    elseif sr.kind == "ptr" or sr.kind == "array" or sr.kind == "struct" then
+      if cast then return x end
+      if compatible(d, s) then
+        if x == data(v) and not (sr.kind == "ptr" and ctype(v).kind == "ref") then
+          d[11] = d[11] or {}
+          d[11][ctype(v)] = true
+        end
+        return x
+      end
+    end
+    bad(repr(s), d, arg)
+  elseif tv == "nil" then
+    if kind == "ptr" then return 0 end
+    if cast and kind == "num" and not r.fp and not r.bool then return 0 end
+    bad("nil", kind == "enum" and r.base or d, arg)
+  elseif tv == "boolean" then
+    if kind == "enum" then r = r.base kind = "num" end
+    if kind == "num" then
+      if r.bool then return v end
+      if r.fp then return v and 1.0 or 0.0 end
+      return v and 1 or 0
+    end
+    bad("bool", d, arg)
+  elseif tv == "string" then
+    if kind == "enum" then local c = r.by[v] if c then return c end
+    elseif kind == "ptr" then
+      if cast then return text(v) end
+      local c, const = under(d)
+      if const and (c.kind == "void" or c.kind == "num" and c.size == 1 and not c.bool) then return text(v) end
+    elseif cast and not r.fp and not r.bool then return wrap(r, text(v)) end
+  elseif tv == "function" then
+    if kind == "ptr" and r.child.raw.kind == "func" then local at = callback(r.child.raw, v) if at then return at end end
+  elseif tv == "userdata" and kind == "ptr" then
+    local at = buffer_data(v)
+    if at then return at end
+  end
+  bad(tv, d, arg)
+end
+-- Such a number as a piece of C data.
+local function scalar(t, x) return ref(t, x) end
+
+function load(t, at)
+  local r = t.raw
+  local pk, kind = r.pk, r.kind
+  if kind == "num" and pk then
+    if pk ~= I64 then return peek(at, pk) end
+    return ref(t, peek(at, I64))
+  elseif pk then return ref(t, peek(at, pk))
+  elseif kind == "ref" then return load(t.child, peek(at, I64))
+  elseif kind == "array" or kind == "struct" then return ref(refto(t), at)
+  elseif kind == "func" then return ref(t, at)
+  end
+  if not r.size then too_big() end
+  local cd = new(t, r.size, r.align)
+  copy(cd, at, r.size)
+  return cd
+end
+
+local function too_many(d) fail("too many initializers for '" .. repr(d) .. "'") end
+local function set_bits(f, at, v)
+  local x
+  if f.type.raw.bool then x = conv(CBOOL, v) and 1 or 0 else x = conv(f.type.raw.unsigned and UINT or INT, v) end
+  local mask = ((1 << f.bits) - 1) << f.pos
+  poke(at, f.unit, 0, 1, (peek(at, f.unit) & ~mask) | (x << f.pos) & mask)
+end
+local function get_bits(f, at)
+  local x, n = peek(at, f.unit) >> f.pos & ((1 << f.bits) - 1), f.bits
+  if f.type.raw.bool then return x ~= 0 end
+  if not f.type.raw.unsigned then x = (x ~ (1 << n - 1)) - (1 << n - 1) end
+  return x
+end
+local function set_field(f, at, v) if f.bits then set_bits(f, at + f.at, v) else store(f.type, at + f.at, v) end end
+
+local function fill_rest(child, at, used, size)
+  local one = child.raw.size
+  if used == one then for i = one, size - 1, one do copy(at + i, at, one) end
+  else fill(at + used, size - used, 0) end
+end
+local function array_table(d, at, t)
+  local r = d.raw
+  local child, size, used, i = r.child, r.size, 0, t[0] == nil and 1 or 0
+  local one = child.raw.size
+  while true do
+    local v = t[i]
+    if v == nil then break end
+    if size and used >= size then too_many(d) end
+    store(child, at + used, v)
+    used, i = used + one, i + 1
+  end
+  if size then fill_rest(child, at, used, size) end
+end
+-- `i` is the next number to look for, or nil to go by names.
+local function struct_table(r, at, t, i)
+  for _, f in next, r.fields do
+    if f.sub then i = struct_table(f.sub, at + f.at, t, i)
+    elseif f.name then
+      local v
+      if i then
+        v = t[i]
+        if v == nil and i == 0 then i = 1 v = t[1] if v == nil then i = nil end end
+        if v == nil and i then break end
+        if i then i = i + 1 end
+      end
+      if not i then v = t[f.name] end
+      if v ~= nil then
+        set_field(f, at, v)
+        if r.union then break end
+      end
+    end
+  end
+  return i
+end
+
+function store(t, at, v, arg)
+  local r = t.raw
+  local pk, kind = r.pk, r.kind
+  if pk then return poke(at, pk, 0, 1, conv(t, v, false, arg)) end
+  local tv, s, x = type(v), nil, nil
+  if kind == "ref" then return store(t.child, peek(at, I64), v, arg) end
+  if tv == "cdata" then
+    s, x = resolve(v, ctype(v))
+    if kind == "struct" and s.raw == r and not r.vla
+      or kind == "array" and s.raw.kind == "array" and not r.vla and r.size and s.raw.size == r.size and compatible(t, s)
+      or (kind == "complex" or kind == "vector" or kind == "num") and s.raw.kind == kind and s.raw.size == r.size then
+      return copy(at, x, r.size)
+    end
+  end
+  if kind == "array" and tv == "string" and r.child.raw.kind == "num" and r.child.raw.size == 1 and not r.child.raw.bool then
+    local n = #v + 1
+    if r.size and r.size ~= 0 and r.size < n then n = r.size end
+    return copy(at, text(v), n)
+  elseif tv == "table" and (kind == "array" or kind == "complex" or kind == "vector") then return array_table(t, at, v)
+  elseif tv == "table" and kind == "struct" then
+    fill(at, r.size, 0)
+    struct_table(r, at, v, 0)
+    return
+  elseif kind == "complex" then
+    local c = r.child
+    if s and s.raw.kind == "complex" then
+      store(c, at, load(s.raw.child, x)) store(c, at + c.size, load(s.raw.child, x + s.raw.child.size))
+      return
+    elseif tv == "number" or s and s.raw.kind == "num" then store(c, at, v) return poke(at + c.size, c.pk, 0, 1, 0.0) end
+  elseif kind == "vector" and (tv == "number" or s and s.raw.kind == "num") then
+    store(r.child, at, v)
+    return fill_rest(r.child, at, r.child.raw.size, r.size)
+  end
+  bad(s and repr(s) or tv == "boolean" and "bool" or tv, t, arg)
+end
+
+local function struct_values(r, at, list, n, i)
+  for _, f in next, r.fields do
+    if f.sub then
+      i = struct_values(f.sub, at + f.at, list, n, i)
+      if r.union then break end
+    elseif f.name then
+      if i > n then break end
+      set_field(f, at, list[i])
+      i = i + 1
+      if r.union then break end
+    end
+  end
+  return i
+end
+-- Whether v initializes the first part of a t, not all of it.
+local function is_part(t, v)
+  local kind, tv = t.raw.kind, type(v)
+  if kind ~= "array" and kind ~= "struct" then return false end
+  if tv == "table" or tv == "string" and kind == "array" then return false end
+  return not (tv == "cdata" and deref(ctype(v)).raw == t.raw)
+end
+local function init(t, at, size, n, ...)
+  local r = t.raw
+  if n == 0 then return end
+  if n == 1 and not is_part(t, (...)) then
+    if r.kind == "array" and r.vla and type((...)) ~= "string" then
+      -- As if it had been declared with this size.
+      if type((...)) == "table" then
+        local v, used, one, i = (...), 0, r.child.raw.size, 0
+        if v[0] == nil then i = 1 end
+        while v[i] ~= nil do
+          if used >= size then too_many(t) end
+          store(r.child, at + used, v[i])
+          used, i = used + one, i + 1
+        end
+        return fill_rest(r.child, at, used, size)
+      end
+    elseif r.vla and type((...)) == "string" then
+      local n = #(...) + 1
+      return copy(at, text((...)), n < size and n or size)
+    elseif r.vla and type((...)) == "table" then struct_table(r, at, (...), 0) return end
+    return store(t, at, (...))
+  elseif r.kind == "array" or r.kind == "complex" or r.kind == "vector" then
+    local child = r.child
+    local one = child.raw.size
+    if n * one > size then too_many(t) end
+    for i = 1, n do store(child, at + (i - 1) * one, (select(i, ...))) end
+    fill_rest(child, at, n * one, size)
+  elseif r.kind == "struct" then
+    if struct_values(r, at, { ... }, n, 1) <= n then too_many(t) end
+  else too_many(t) end
+end
+
+-- The parser. It works on a list of tokens, so an inner declarator can be read after what follows it.
+
+local names, tags = {}, {}
+local keywords = {}
+for w in string.gmatch("void _Bool bool char int __int8 __int16 __int32 __int64 float double long short _Complex complex __complex __complex__ signed __signed __signed__ unsigned const __const __const__ volatile __volatile __volatile__ restrict __restrict __restrict__ inline __inline __inline__ typedef extern static auto register __extension__ __attribute __attribute__ asm __asm __asm__ __declspec __cdecl __thiscall __fastcall __stdcall __ptr32 __ptr64 struct union enum sizeof __alignof __alignof__", "%S+") do keywords[w] = w end
+for alias, w in next, { bool = "_Bool", complex = "_Complex", __complex = "_Complex", __complex__ = "_Complex", __signed = "signed", __signed__ = "signed",
+  __const = "const", __const__ = "const", __volatile = "volatile", __volatile__ = "volatile", __restrict = "restrict", __restrict__ = "restrict",
+  __inline = "inline", __inline__ = "inline", __attribute = "__attribute__", asm = "__asm__", __asm = "__asm__", __alignof = "__alignof__" } do keywords[alias] = w end
+local basic = {}
+for w in string.gmatch("void _Bool char int __int8 __int16 __int32 __int64 float double long short _Complex signed unsigned", "%S+") do basic[w] = true end
+local sizes = { _Bool = true, char = true, int = true, __int8 = true, __int16 = true, __int32 = true, __int64 = true, float = true, double = true }
+local storage = { typedef = true, extern = true, static = true, auto = true, register = true, inline = true }
+local escapes = { a = "\a", b = "\b", f = "\f", n = "\n", r = "\r", t = "\t", v = "\v", e = "\27" }
+local pairs_of = { ["||"] = 1, ["&&"] = 1, ["=="] = 1, ["!="] = 1, ["<="] = 1, [">="] = 1, ["<<"] = 1, [">>"] = 1, ["->"] = 1 }
+
+local function syntax(msg, tok)
+  if tok then msg = msg .. " near '" .. (tok.text or tok.t) .. "'" end
+  if tok and tok.line > 1 then msg = msg .. " at line " .. tok.line end
+  error(msg, 0)
+end
+local function expected(what, tok) syntax("'" .. what .. "' expected", tok) end
+
+local function tokens(src, params, first)
+  local list, n, at, line, used = {}, 0, 1, 1, first
+  local function add(t, v, s) n = n + 1 local tok = { t = t, v = v, text = s, line = line } list[n] = tok return tok end
+  while true do
+    local c = sub(src, at, at)
+    if c == "" or c == "\0" then break
+    elseif c == "\n" then line, at = line + 1, at + 1
+    elseif find(c, "[%s]") then at = at + 1
+    elseif c == "\\" and find(src, "^\r?\n", at + 1) then at = find(src, "\n", at, true) + 1 line = line + 1
+    elseif find(c, "[%a_\128-\255]") then
+      local _, e = find(src, "^[%w_\128-\255]+", at)
+      local w = sub(src, at, e)
+      add(keywords[w] or "ident", w, w)
+      at = e + 1
+    elseif find(c, "%d") then
+      local _, e = find(src, "^[%w_]+", at)
+      local w = sub(src, at, e)
+      local digits, suffix = string.match(w, "^(0[xX]%x+)([uUlL]*)$")
+      if not digits then digits, suffix = string.match(w, "^(%d+)([uUlL]*)$") end
+      if digits and find(digits, "^0%d") then digits = find(digits, "^[0-7]+$") and strtonum(digits, 8) or nil end
+      local v = digits and strtonum(digits)
+      if not v or v >= 2 ^ 32 then add("integer", nil, w).bad = true
+      else add("integer", v, w).unsigned = v >= 2 ^ 31 or find(suffix, "[uU]") ~= nil end
+      at = e + 1
+    elseif c == '"' or c == "'" then
+      local out, e = {}, at + 1
+      while true do
+        local d = sub(src, e, e)
+        if d == "" then syntax("unfinished string", { text = "<eof>", line = line }) end
+        if d == c then break end
+        e = e + 1
+        if d == "\\" then
+          d = sub(src, e, e)
+          e = e + 1
+          if d == "x" then
+            local _, last = find(src, "^%x*", e)
+            d = char((strtonum(sub(src, e, last), 16) or 0) & 255)
+            e = last + 1
+          elseif find(d, "[0-7]") then
+            local _, last = find(src, "^[0-7][0-7]?[0-7]?", e - 1)
+            d = char(strtonum(sub(src, e - 1, last), 8) & 255)
+            e = last + 1
+          else d = escapes[d] or d end
+        end
+        out[#out + 1] = d
+      end
+      local s = concat(out)
+      if c == '"' then add("string", s, s) else
+        if #s ~= 1 then expected("'", { text = s, line = line }) end
+        add("integer", (byte(s) ~ 0x80) - 0x80, s)
+      end
+      at = e + 1
+    elseif find(src, "^/%*", at) then
+      local _, e = find(src, "*/", at + 2, true)
+      e = e or #src
+      for _ in string.gmatch(sub(src, at, e), "\n") do line = line + 1 end
+      at = e + 1
+    elseif find(src, "^//", at) then at = find(src, "\n", at, true) or #src + 1
+    elseif c == "$" then
+      if used > params.n then syntax("wrong number of type parameters") end
+      local v = params[used]
+      used = used + 1
+      if type(v) == "string" then add("ident", v, v)
+      elseif type(v) == "number" then add("integer", toint(v), "$").unsigned = v >= 2 ^ 31
+      elseif type(v) == "cdata" then local t = ctype(v) add("$", t == CT and types[data(v)] or t, "$")
+      else error("bad argument #" .. used .. " to '" .. params.name .. "' (type parameter expected, got " .. type(v) .. ")", 0) end
+      at = at + 1
+    else
+      local two = sub(src, at, at + 1)
+      if pairs_of[two] then add(two, nil, two) at = at + 2 else add(c, nil, c) at = at + 1 end
+    end
+  end
+  add("<eof>")
+  if used <= params.n then syntax("wrong number of type parameters") end
+  return list
+end
+
+-- A parser's state: the tokens, the current one, `#pragma pack`, and what was named, to forget it after an error.
+local P, tok, pos, pack, added, implicit
+local function advance() pos = pos + 1 tok = P[pos] end
+local function opt(t) if tok.t == t then advance() return true end return false end
+local function check(t) if tok.t ~= t then expected(t, tok) end advance() end
+local function define(space, name, v) space[name] = v added[#added + 1] = { space, name } end
+
+local expression, declarator, specifiers, abstract
+local function is_type(t)
+  if t.t == "ident" then local n = names[t.v] return n ~= nil and n.typedef ~= nil end
+  return basic[t.t] or t.t == "$" or t.t == "const" or t.t == "volatile" or t.t == "struct" or t.t == "union" or t.t == "enum" or t.t == "restrict"
+    or t.t == "__attribute__" or t.t == "__extension__" or t.t == "__declspec" or storage[t.t] or t.t == "."
+end
+local function norm(v, u) if u then return v & 0xffffffff end return ((v & 0xffffffff) ~ 0x80000000) - 0x80000000 end
+
+local function unary()
+  local t = tok
+  if t.t == "integer" then
+    if t.bad then syntax("malformed number", t) end
+    advance()
+    return t.v, t.unsigned
+  elseif t.t == "ident" then
+    local n = names[t.v]
+    if not n or not n.const then syntax("unexpected symbol", t) end
+    advance()
+    return n.const, n.const >= 2 ^ 31
+  elseif opt("(") then
+    if is_type(tok) then
+      local d = abstract()
+      check(")")
+      local v, u = unary()
+      if d.raw.kind ~= "num" or d.raw.fp then syntax("invalid C type") end
+      if d.raw.bool then return v ~= 0 and 1 or 0, false end
+      return wrap(d.raw, v), d.raw.unsigned and d.raw.size >= 4 or false
+    end
+    local v, u = expression(0)
+    check(")")
+    return v, u
+  elseif opt("+") then return unary()
+  elseif opt("-") then local v, u = unary() return norm(-v, u), u
+  elseif opt("~") then local v, u = unary() return norm(~v, u), u
+  elseif opt("!") then return unary() == 0 and 1 or 0, false
+  elseif t.t == "sizeof" or t.t == "__alignof__" then
+    advance()
+    local d
+    if tok.t == "(" and is_type(P[pos + 1]) then advance() d = abstract() check(")")
+    elseif tok.t == "string" and t.t == "sizeof" then local n = #tok.v + 1 advance() return n, true
+    else expected("(", tok) end
+    if t.t == "__alignof__" then return d.raw.align or 1, true end
+    if not d.raw.size then syntax("size of C type is unknown or too large") end
+    return d.raw.size, true
+  end
+  syntax("unexpected symbol", t)
+end
+local levels = { ["?"] = 1, ["||"] = 2, ["&&"] = 3, ["|"] = 4, ["^"] = 5, ["&"] = 6, ["=="] = 7, ["!="] = 7, ["<"] = 8, [">"] = 8, ["<="] = 8, [">="] = 8,
+  ["<<"] = 9, [">>"] = 9, ["+"] = 10, ["-"] = 10, ["*"] = 11, ["/"] = 11, ["%"] = 11 }
+function expression(limit)
+  local a, au = unary()
+  while true do
+    local op = tok.t
+    local level = levels[op]
+    if not level or level <= limit then return a, au end
+    advance()
+    if op == "?" then
+      local x, xu = expression(0)
+      check(":")
+      local y, yu = expression(0)
+      a, au = a ~= 0 and x or a == 0 and y, xu or yu
+    else
+      local b, bu = expression(level)
+      local u = au or bu
+      if op == "<<" then a = norm(a << (b & 31), au)
+      elseif op == ">>" then a = a >> (b & 31) if not au then a = norm(a, false) end
+      elseif op == "||" then a, au = (a ~= 0 or b ~= 0) and 1 or 0, false
+      elseif op == "&&" then a, au = a ~= 0 and b ~= 0 and 1 or 0, false
+      else
+        a, b, au = norm(a, u), norm(b, u), u
+        if op == "|" then a = a | b elseif op == "^" then a = a ~ b elseif op == "&" then a = a & b
+        elseif op == "+" then a = norm(a + b, u) elseif op == "-" then a = norm(a - b, u) elseif op == "*" then a = norm(a * b, u)
+        elseif op == "/" or op == "%" then
+          if b == 0 then syntax("invalid value") end
+          local q = a // b
+          if q < 0 and q * b ~= a then q = q + 1 end
+          a = op == "/" and q or a - q * b
+        else
+          au = false
+          if op == "==" then a = a == b elseif op == "!=" then a = a ~= b elseif op == "<" then a = a < b
+          elseif op == ">" then a = a > b elseif op == "<=" then a = a <= b else a = a >= b end
+          a = a and 1 or 0
+        end
+      end
+    end
+  end
+end
+local function count() local v, u = expression(0) if v < 0 then syntax("size of C type is unknown or too large") end return v end
+
+local modes = { Q = 1, H = 2, S = 4, D = 8, T = 16 }
+-- Reads attributes and qualifiers into `a`.
+local function attributes(a)
+  while true do
+    local t = tok.t
+    if t == "const" then a.const = true advance()
+    elseif t == "volatile" then a.volatile = true advance()
+    elseif t == "restrict" or t == "__extension__" or t == "__cdecl" or t == "__thiscall" or t == "__fastcall" or t == "__stdcall" or t == "__ptr64" then advance()
+    elseif t == "__asm__" then
+      advance()
+      check("(")
+      local s = ""
+      while tok.t == "string" do s = s .. tok.v advance() end
+      a.symbol = s
+      check(")")
+    elseif t == "__attribute__" or t == "__declspec" then
+      advance()
+      check("(")
+      if t == "__attribute__" then check("(") end
+      while tok.t ~= ")" and tok.t ~= "<eof>" do
+        local w = string.match(tok.text or "", "^_*(.-)_*$")
+        advance()
+        if w == "aligned" or w == "align" then
+          local n = 16
+          if opt("(") then n = count() check(")") end
+          a.align = n
+        elseif w == "packed" then a.packed = true
+        elseif w == "vector_size" then check("(") a.vector = count() check(")")
+        elseif w == "mode" then
+          check("(")
+          local v, m = string.match(tok.v or "", "^_*V?(%d*)([QHSDT])[IF]_*$")
+          a.mode = m and modes[m]
+          if v and v ~= "" then a.vector = strtonum(v) * a.mode end
+          advance()
+          check(")")
+        elseif opt("(") then
+          local depth = 1
+          while depth > 0 and tok.t ~= "<eof>" do
+            if tok.t == "(" then depth = depth + 1 elseif tok.t == ")" then depth = depth - 1 end
+            advance()
+          end
+        end
+        if t == "__attribute__" and not opt(",") then break end
+      end
+      check(")")
+      if t == "__attribute__" then check(")") end
+    else return a end
+  end
+end
+
+local function field_type_size(t) return t.raw.size end
+local function layout(s, attr)
+  local bit, most, align = 0, 0, attr.align or 1
+  for _, f in next, s.fields do
+    local r = f.type.raw
+    local size, own = r.size, f.type.align or r.align or 1
+    if r.vla then s.vla = true end
+    if not size then
+      if r.kind ~= "array" or s.union then syntax("size of C type is unknown or too large") end
+      size = 0
+      if r.vla then s.last = f end
+    elseif r.vla then syntax("size of C type is unknown or too large") end
+    if f.packed or attr.packed then own = f.align or 1
+    elseif f.align and f.align > own then own = f.align end
+    if pack[#pack] and own > pack[#pack] then own = pack[#pack] end
+    local width, mask = f.width, own * 8
+    if width ~= 0 and own > align then align = own end
+    if s.union then bit = 0 end
+    local bits
+    if not width then
+      bits = size * 8
+      bit = (bit + mask - 1) // mask * mask
+      f.at = bit // 8
+    else
+      bits = width
+      if width == 0 or f.align or not (f.packed or attr.packed) and bit % mask + width > size * 8 then bit = (bit + mask - 1) // mask * mask end
+      if width == size * 8 and bit % mask == 0 then f.at = bit // 8
+      else
+        local unit = size * 8
+        if unit > mask and width <= mask then unit = mask end
+        f.bits, f.pos, f.at = width, bit % unit, bit // unit * unit // 8
+        f.unit = unit == 8 and U8 or unit == 16 and U16 or unit == 32 and U32 or I64
+        if f.pos + width > unit then syntax("NYI: packed bit fields") end
+      end
+    end
+    bit = bit + bits
+    if bit > most then most = bit end
+  end
+  s.align = align
+  s.size = (most + align * 8 - 1) // (align * 8) * align
+  -- Fields of nested nameless structs are found here too.
+  s.by = {}
+  for _, f in next, s.fields do
+    if f.sub then for name, g in next, f.sub.by do
+      s.by[name] = g.const and g or { name = name, type = g.type, at = g.at + f.at, bits = g.bits, pos = g.pos, unit = g.unit, pk = g.pk, constant = g.constant or f.type.const }
+    end elseif f.name then
+      local r = f.type.raw
+      if not f.bits and r.kind == "num" and r.pk and r.pk ~= I64 then f.pk = r.pk end
+      f.constant = f.type.const
+      s.by[f.name] = f
+    end
+  end
+  for name, v in next, s.constants do s.by[name] = { const = v } end
+end
+
+local function constant(t)
+  check("=")
+  local r = t.raw
+  if r.kind == "enum" then r = r.base end
+  if r.kind ~= "num" or r.fp or r.size > 4 or not t.const then syntax("invalid C type") end
+  local v = expression(0)
+  if r.bool then return v ~= 0 and 1 or 0 end
+  return wrap(r, v)
+end
+local function tag(kind, union, attr)
+  advance()
+  attributes(attr)
+  local s
+  if tok.t ~= "{" then
+    if tok.t ~= "ident" then expected("<identifier>", tok) end
+    local name = tok.v
+    s = tags[name]
+    if s then
+      if s.kind ~= kind or (s.union or false) ~= union then syntax("attempt to redefine '" .. name .. "'") end
+    else
+      if implicit then syntax("undeclared or implicit tag '" .. name .. "'") end
+      s = make(kind, nil, nil, { union = union or nil, name = name })
+      define(tags, name, s)
+    end
+    advance()
+    if tok.t == "{" and (s.size or s.busy) then syntax("attempt to redefine '" .. name .. "'") end
+  else s = make(kind, nil, nil, { union = union or nil }) end
+  return s
+end
+local function struct(union, attr)
+  local s = tag("struct", union, attr)
+  if not opt("{") then return s end
+  local own = { union = union, fields = {}, constants = {} }
+  s.busy = true
+  added[#added + 1] = { s, "busy" }
+  while tok.t ~= "}" do
+    local base, scl, a = specifiers("static")
+    if own.ended then expected("}", tok) end
+    while true do
+      local t, name, b = declarator(base, a, scl.static and "named" or "field")
+      if scl.static then own.constants[name] = constant(t)
+      else
+        local f, r = { name = name, type = t, width = b.width, align = b.align, packed = b.packed }, t.raw
+        if b.width then
+          if r.kind == "enum" then r = r.base end
+          if r.kind ~= "num" or r.fp or b.width == 0 and name or r.size > 4 and b.width ~= r.size * 8 or b.width > (r.bool and 1 or r.size * 8) then syntax("invalid value", { text = ":", line = tok.line }) end
+        else
+          if r.kind == "array" and not r.size then own.ended = true end
+          if not name then
+            if r.kind == "struct" and not r.vla then f.sub = r
+            elseif r.kind == "enum" and r.by then for k, v in next, r.by do own.constants[k] = v end
+            elseif r.kind ~= "enum" then expected("<identifier>", tok) end
+          end
+        end
+        if name or f.sub or b.width then own.fields[#own.fields + 1] = f end
+      end
+      if not opt(",") then break end
+    end
+    check(";")
+  end
+  check("}")
+  attributes(attr)
+  layout(own, attr)
+  for k, v in next, own do s[k] = v end
+  s.busy = nil
+  local simple = not (s.union or s.vla)
+  local plan = {}
+  for name, f in next, s.by do
+    local n, ty
+    if f.type and not f.bits then n, ty = code(f.type, f.at) end
+    if n and f.constant then n = n | 1 << 12 end
+    s.names[name], s.kinds[name] = n or false, ty
+  end
+  for i, f in next, s.fields do
+    if not f.name or f.bits or (s.names[f.name] or 0x200) >> 8 & 15 > 1 then simple = false else plan[i] = f.name end
+  end
+  s.names[2], s.names[3], s.names[4] = simple and plan or nil, s.size, s.align
+  if s.pointer then access(s.pointer) end
+  for _, q in next, s.quals or {} do q.size, q.align = s.size, s.align if q.pointer then access(q.pointer) end end
+  return s
+end
+local function enum(attr)
+  local s = tag("enum", false, attr)
+  if not opt("{") then return s end
+  local v, u, by, base = 0, false, {}, UINT
+  repeat
+    local name, at = tok.v, tok
+    if tok.t ~= "ident" then expected("<identifier>", tok) end
+    if names[name] then syntax("attempt to redefine '" .. name .. "'") end
+    advance()
+    if opt("=") then
+      v = expression(0)
+      if v < 0 then base = INT end
+    end
+    by[name] = v
+    define(names, name, { const = v })
+    v = v + 1
+    if v == 2 ^ 32 then v = 0 end
+  until not opt(",") or tok.t == "}"
+  check("}")
+  s.by, s.base, s.size, s.align, s.pk = by, base, 4, 4, base.pk
+  return s
+end
+
+-- Declaration specifiers: the type, the storage class, and attributes that go to all declarators.
+function specifiers(allowed)
+  local seen, scl, a, t, size, sized = {}, {}, {}, nil, nil, nil
+  while true do
+    attributes(a)
+    local k = tok.t
+    if storage[k] then
+      if k ~= "inline" and not (allowed and find(allowed, k, 1, true)) then syntax("bad storage class", tok) end
+      scl[k] = true
+      advance()
+    elseif basic[k] then
+      if t or sized and sizes[k] then break end
+      sized = sized or sizes[k]
+      local bytes = k == "char" and 1 or string.match(k, "^__int(%d+)$")
+      if k == "long" and seen.long then seen.longlong = true end
+      if k == "__int8" or k == "__int16" or k == "__int32" or k == "__int64" then size = bytes // 8 end
+      seen[k] = true
+      advance()
+    elseif t or next(seen) then break
+    elseif k == "struct" or k == "union" then t = struct(k == "union", a)
+    elseif k == "enum" then t = enum(a)
+    elseif k == "$" then t = tok.v advance()
+    elseif k == "ident" and names[tok.v] and names[tok.v].typedef then t = names[tok.v].typedef advance()
+    else break end
+  end
+  if seen._Complex then t = seen.float and COMPLEXF or COMPLEX
+  elseif t then
+  elseif seen.void then t = VOID
+  elseif seen._Bool then t = CBOOL
+  elseif seen.double then t = seen.long and types.longdouble or DOUBLE
+  elseif seen.float then t = FLOAT
+  elseif next(seen) then
+    if seen.char then size = 1 elseif seen.short then size = 2 elseif seen.longlong then size = 8
+    elseif seen.long then size = windows and 4 or 8 end
+    size = a.mode or size or 4
+    t = types[(seen.unsigned and "u" or "s") .. size]
+  else syntax("declaration specifier expected", tok) end
+  if a.mode and t.raw.kind == "num" and not t.raw.fp then t = types[(t.raw.unsigned and "u" or "s") .. a.mode] end
+  if a.const or a.volatile then t = qual(t, a.const, a.volatile) end
+  a.const, a.volatile, a.mode = nil, nil, nil
+  return t, scl, a
+end
+
+local function parameters(result)
+  local list, vararg = {}, false
+  if tok.t ~= ")" then
+    repeat
+      if opt(".") then check(".") check(".") vararg = true break end
+      local base, _, a = specifiers("register")
+      local t = declarator(base, a, "either")
+      local kind = t.raw.kind
+      if kind == "void" then break
+      elseif kind == "array" then t = ptr(t.raw.child)
+      elseif kind == "func" then t = ptr(t) end
+      list[#list + 1] = t
+    until not opt(",")
+  end
+  check(")")
+  if tok.t == "{" then
+    -- A function's body is of no interest.
+    local depth = 0
+    repeat
+      if tok.t == "{" then depth = depth + 1 elseif tok.t == "}" then depth = depth - 1 elseif tok.t == "<eof>" then expected("}", tok) end
+      advance()
+    until depth == 0
+    pos = pos - 1
+    tok = { t = ";", line = tok.line }
+    P[pos] = tok
+  end
+  return make("func", nil, 8, { child = result, params = list, vararg = vararg })
+end
+local function suffixes(t)
+  if opt("[") then
+    attributes({})
+    local n
+    if opt("?") then n = "?" elseif tok.t ~= "]" then n = count() end
+    check("]")
+    return array(suffixes(t), n)
+  elseif opt("(") then return parameters(t) end
+  return t
+end
+-- `mode`: "named" needs a name, "abstract" refuses one, "either" and "field" take both; a field can have a width.
+function declarator(t, inherited, mode)
+  local a, name = { align = inherited.align, packed = inherited.packed, vector = inherited.vector, symbol = inherited.symbol }, nil
+  local function inner(t)
+    while true do
+      attributes(a)
+      if a.const or a.volatile then t = qual(t, a.const, a.volatile) a.const, a.volatile = nil, nil end
+      if opt("*") then
+        if a.vector then t = types.vector(t, a.vector) a.vector = nil end
+        t = ptr(t)
+      elseif opt("&") or opt("&&") then t = refto(t)
+      else break end
+    end
+    if tok.t == "(" and not (mode ~= "named" and (P[pos + 1].t == ")" or is_type(P[pos + 1]) and P[pos + 1].t ~= "__attribute__")) then
+      local start, depth = pos + 1, 0
+      repeat
+        if tok.t == "(" then depth = depth + 1 elseif tok.t == ")" then depth = depth - 1 elseif tok.t == "<eof>" then expected(")", tok) end
+        advance()
+      until depth == 0
+      t = suffixes(t)
+      local after = pos
+      pos = start - 1
+      advance()
+      t = inner(t)
+      check(")")
+      pos = after - 1
+      advance()
+      return t
+    elseif tok.t == "ident" then
+      if mode == "abstract" then expected("<eof>", tok) end
+      name = tok.v
+      advance()
+    elseif mode == "named" then expected("<identifier>", tok) end
+    return suffixes(t)
+  end
+  t = inner(t)
+  if mode == "field" and opt(":") then a.width = count() end
+  attributes(a)
+  if a.const or a.volatile then t = qual(t, a.const, a.volatile) end
+  if a.vector then t = types.vector(t, a.vector) end
+  return t, name, a
+end
+local function aligned(t, n)
+  if not n or n == t.raw.align then return t end
+  return make(t.kind, t.size, n, { raw = t.raw, child = t.child, wide = t.wide, const = t.const })
+end
+function abstract()
+  local base, _, a = specifiers()
+  local t, _, a = declarator(base, a, "abstract")
+  return aligned(t, a.align)
+end
+
+local function pragma(line)
+  advance()
+  if tok.t == "ident" and tok.v == "pack" and tok.line == line then
+    advance()
+    check("(")
+    if tok.t == "ident" then
+      if tok.v == "push" then pack[#pack + 1] = pack[#pack] or false
+      elseif tok.v == "pop" then pack[#pack] = nil
+      else syntax("unexpected symbol", tok) end
+      advance()
+      opt(",")
+    end
+    if tok.t == "integer" then
+      if #pack == 0 then pack[1] = false end
+      pack[#pack] = tok.v ~= 0 and tok.v or 1
+      advance()
+    elseif P[pos - 1].t == "(" then pack = {} end
+    check(")")
+  else while tok.t ~= "<eof>" and tok.line == line do advance() end end
+end
+local function declarations()
+  local first = true
+  while tok.t ~= "<eof>" do
+    if opt(";") then first = false
+    elseif tok.t == '#' then
+      local line = tok.line
+      advance()
+      if tok.t == "ident" and tok.v == "pragma" then pragma(line)
+      elseif tok.t == "integer" or tok.t == "ident" and tok.v == "line" then while tok.t ~= "<eof>" and tok.line == line do advance() end
+      else syntax("unexpected symbol", tok) end
+    else
+      local base, scl, attr = specifiers("typedef extern static")
+      local kind = base.raw.kind
+      if not ((tok.t == ";" or tok.t == "<eof>") and (kind == "struct" or kind == "enum")) then
+        repeat
+          local t, name, a = declarator(base, attr, "named")
+          local known = names[name]
+          if scl.typedef then
+            t = aligned(t, a.align)
+            if not known then define(names, name, { typedef = t }) end
+          elseif t.raw.kind == "func" then
+            if not known then t.name = name define(names, name, { func = t, symbol = a.symbol }) end
+          elseif scl.static then
+            local v = constant(t)
+            if not known then define(names, name, { const = v }) end
+          elseif not known then define(names, name, { var = t, symbol = a.symbol }) end
+        until not opt(",")
+      end
+      if tok.t == "<eof>" and first then break end
+      first = false
+      check(";")
+    end
+  end
+end
+
+-- Runs `f` on a source. The state is saved, as a finalizer may come in between.
+local function parse(f, src, params, first, no_implicit)
+  local old = { P, tok, pos, pack, added, implicit, parsing }
+  parsing = true
+  local ok, r = pcall(function()
+    P, pack, added, implicit = nil, {}, {}, no_implicit
+    P = tokens(src, params, first)
+    pos = 0
+    advance()
+    local r = f()
+    if tok.t ~= "<eof>" then expected("<eof>", tok) end
+    return r
+  end)
+  if not ok and added then for i = #added, 1, -1 do added[i][1][added[i][2]] = nil end end
+  P, tok, pos, pack, added, implicit, parsing = old[1], old[2], old[3], old[4], old[5], old[6], old[7]
+  if not ok then
+    if type(r) == "string" then fail(r) end
+    error(r, 0)
+  end
+  return r
+end
+
+-- The operators and what else C data does.
+
+-- What metamethod `name` is for a type, or a pointer to it.
+local function method(t, name)
+  local r = deref(t).raw
+  if r.kind == "ptr" then r = r.child.raw end
+  local mt = r.meta
+  if mt then return mt[name] end
+end
+
+local function field(cd, t, k)
+  -- Finds element or field k: its field, or type, and its address; else nil and the type to look further in.
+  local at = data(cd)
+  if t.kind == "ref" then t = t.child end
+  local r, tk = t.raw, type(k)
+  if tk == "cdata" then
+    local kt, x = resolve(k, ctype(k))
+    local kr = kt.raw
+    if kr.kind == "enum" then kr = kr.base end
+    if kr.kind == "num" and not kr.fp and not kr.bool then k, tk = x, "number" end
+  end
+  if tk == "number" then
+    local kind = r.kind
+    if kind == "ptr" or kind == "array" or kind == "complex" or kind == "vector" then
+      local child = r.child
+      local size = child.raw.size
+      if not size then too_big() end
+      k = toint(k)
+      if kind == "complex" then k = k & 1 end
+      return child, at + k * size, kind == "complex" or kind == "vector"
+    end
+  elseif tk == "string" then
+    if r.kind == "ptr" and r.child.raw.kind == "struct" then t = r.child r = t.raw end
+    if r.kind == "struct" then
+      local f = r.by and r.by[k]
+      if f then return f, f.at and at + f.at, t.const end
+    elseif r.kind == "complex" and (k == "re" or k == "im") then return r.child, k == "re" and at or at + r.child.size, true
+    elseif r.kind == "ctype" then
+      local s = types[at]
+      if s.raw.kind == "ptr" then s = s.raw.child end
+      r = s.raw
+      local f = r.kind == "struct" and r.by and r.by[k]
+      if f and f.const then return f end
+      return nil, s
+    end
+  end
+  if r.kind == "ptr" and r.child.raw.kind == "struct" then t = r.child end
+  return nil, t
+end
+local function no_member(t, k)
+  if type(k) == "string" then fail("'" .. repr(t) .. "' has no member named '" .. k .. "'") end
+  fail("'" .. repr(t) .. "' cannot be indexed with '" .. name_of(k) .. "'")
+end
+local callback_methods = {}
+local function index(cd, k)
+  local t = ctype(cd)
+  local f, at = field(cd, t, k)
+  if f then
+    if f.const and not f.raw then return f.const end
+    if f.raw then return load(f, at) end
+    if f.pk then return peek(at, f.pk) end
+    if f.bits then return get_bits(f, at) end
+    return load(f.type, at)
+  end
+  local h = method(at, "__index")
+  if h == nil then
+    local r = t.raw
+    if r.kind == "ptr" and r.child.raw.kind == "func" and callback_methods[k] then return callback_methods[k] end
+    no_member(at, k)
+  end
+  if type(h) == "function" then return h(cd, k) end
+  local v = h[k]
+  if v == nil then no_member(at, k) end
+  return v
+end
+local function newindex(cd, k, v)
+  local t = ctype(cd)
+  local f, at, constant = field(cd, t, k)
+  if f then
+    if constant or f.const or f.constant then fail("attempt to write to constant location") end
+    if f.raw then return store(f, at, v) end
+    if f.bits then return set_bits(f, at, v) end
+    return store(f.type, at, v)
+  end
+  if at.const then fail("attempt to write to constant location") end
+  local h = method(at, "__newindex")
+  if h == nil then no_member(at, k) end
+  if type(h) == "function" then h(cd, k, v) else h[k] = v end
+end
+-- Plain numbers in arrays, and fields of structs, without the detours.
+function index_of(t)
+  local s = deref(t)
+  local r = s.raw
+  local kind = r.kind
+  if (kind == "ptr" or kind == "array") and t.kind ~= "ref" or kind == "array" then
+    local c = r.child.raw
+    local pk, size = c.pk, c.size
+    if c.kind == "num" and pk and pk ~= I64 then
+      return function(cd, k) if type(k) == "number" then return peek(cd, pk, k, size) end return index(cd, k) end
+    end
+    if kind == "ptr" then r = c kind = c.kind end
+  end
+  if kind == "struct" then
+    return function(cd, k)
+      local by = r.by
+      local f = by and by[k]
+      if f then
+        local pk = f.pk
+        if pk then return peek(cd, pk, f.at) end
+      end
+      return index(cd, k)
+    end
+  end
+  return index
+end
+function newindex_of(t)
+  local s = deref(t)
+  local r = s.raw
+  local kind = r.kind
+  if kind == "ptr" or kind == "array" then
+    local c = r.child.raw
+    local pk, size = c.pk, c.size
+    if c.kind == "num" and pk and pk ~= BOOL and not (pk == I64 and c.unsigned) and not r.child.const then
+      return function(cd, k, v) if type(k) == "number" and type(v) == "number" then poke(cd, pk, k, size, v) else newindex(cd, k, v) end end
+    end
+    if kind == "ptr" then s = r.child r = c kind = c.kind end
+  end
+  if kind == "struct" and not s.const then
+    return function(cd, k, v)
+      local by = r.by
+      local f = by and by[k]
+      if f and type(v) == "number" then
+        local pk = f.pk
+        if pk and pk ~= BOOL and not f.constant then return poke(cd, pk, f.at, 1, v) end
+      end
+      newindex(cd, k, v)
+    end
+  end
+  return newindex
+end
+
+-- An operand as a raw type and a value; nil if it has none.
+local function operand(v, other)
+  local tv = type(v)
+  if tv == "number" then return DOUBLE, v
+  elseif tv == "cdata" then
+    local t, x = resolve(v, ctype(v))
+    local r = t.raw
+    if r.kind == "func" then r = ptr(t) elseif r.kind == "enum" then r = r.base end
+    if x == true then x = 1 elseif x == false then x = 0 end
+    return r, x
+  elseif tv == "nil" then return ptr(VOID), 0
+  elseif tv == "string" and type(other) == "cdata" then
+    local r = deref(ctype(other)).raw
+    if r.kind == "enum" and r.by[v] then return r.base, r.by[v] end
+  end
+end
+local function powi(x, k, unsigned)
+  if k == 0 then return 1 end
+  if not unsigned and k < 0 then
+    if x == 0 then return 0x7fffffffffffffff elseif x == 1 then return 1 elseif x == -1 then return k & 1 ~= 0 and -1 or 1 end
+    return 0
+  end
+  local y = 1
+  while k ~= 0 do
+    if k & 1 ~= 0 then y = y * x end
+    x, k = x * x, k >> 1
+  end
+  return y
+end
+local least = 0x8000000000000000
+local function int64(op, a, b, u)
+  if op == "add" then return a + b elseif op == "sub" then return a - b elseif op == "mul" then return a * b
+  elseif op == "unm" then return -a elseif op == "pow" then return powi(a, b, u)
+  elseif b == 0 then return least end
+  if u then return u64(op == "div" and 0 or 1, a, b) end
+  if b == -1 then return op == "div" and -a or 0 end
+  local q = a // b
+  if q < 0 and q * b ~= a then q = q + 1 end
+  if op == "div" then return q end
+  return a - q * b
+end
+local function pointer(r) return r.kind == "ptr" or r.kind == "array" end
+
+local function via_method(name, a, b)
+  local ta, tb = ctype(a), ctype(b)
+  local h = ta and method(ta, name)
+  if h == nil then h = tb and method(tb, name) end
+  return h
+end
+local function complain(op, a, b)
+  local x, y = name_of(a), name_of(b)
+  local function is_enum(v) local t = ctype(v) return t and deref(t).raw.kind == "enum" end
+  if type(a) == "string" and is_enum(b) then fail("cannot convert 'string' to '" .. y .. "'")
+  elseif type(b) == "string" and is_enum(a) then fail("cannot convert 'string' to '" .. x .. "'") end
+  if op == "len" then fail("attempt to get length of '" .. x .. "'")
+  elseif op == "concat" then fail("attempt to concatenate '" .. x .. "' and '" .. y .. "'")
+  elseif op == "lt" or op == "le" then fail("attempt to compare '" .. x .. "' with '" .. y .. "'") end
+  fail("attempt to perform arithmetic on '" .. x .. "' and '" .. y .. "'")
+end
+
+local function arith(op)
+  local name = "__" .. op
+  local order = op == "lt" or op == "le"
+  return function(a, b)
+    if op == "unm" then b = a end
+    local x, i = operand(a, b)
+    local y, j = operand(b, a)
+    if x and y then
+      if x.kind == "num" and y.kind == "num" and x.size <= 8 and y.size <= 8 then
+        local u = x.pk == I64 and x.unsigned or y.pk == I64 and y.unsigned or false
+        i, j = toint(i, u), toint(j, u)
+        if op == "lt" then if u then return u64(2, i, j) end return i < j
+        elseif op == "le" then if u then return not u64(2, j, i) end return i <= j end
+        return ref(u and UINT64 or INT64, int64(op, i, j, u))
+      end
+      if pointer(x) then
+        if pointer(y) and (order or op == "sub") then
+          if compatible(x, y, true) then
+            if op == "lt" then return u64(2, i, j) elseif op == "le" then return not u64(2, j, i) end
+            local size = x.child.raw.size
+            if size and size ~= 0 then
+              local d = i - j
+              return d >= 0 and d // size or -(-d // size)
+            end
+          end
+        elseif y.kind == "num" and (op == "add" or op == "sub") then
+          local size = x.child.raw.size
+          j = toint(j)
+          if size then return ref(ptr(x.child), op == "add" and i + j * size or i - j * size) end
+        end
+      elseif op == "add" and x.kind == "num" and pointer(y) then
+        local size = y.child.raw.size
+        if size then return ref(ptr(y.child), j + toint(i) * size) end
+      end
+    end
+    local h = via_method(name, a, b)
+    if h ~= nil then return h(a, b) end
+    complain(op, a, b)
+  end
+end
+for op in string.gmatch("add sub mul div mod pow unm lt le", "%a+") do M["__" .. op] = arith(op) end
+function M.__eq(a, b)
+  local x, i = operand(a, b)
+  local y, j = operand(b, a)
+  if x and y then
+    if x.kind == "num" and y.kind == "num" and x.size <= 8 and y.size <= 8 then
+      local u = x.pk == I64 and x.unsigned or y.pk == I64 and y.unsigned or false
+      return toint(i, u) == toint(j, u)
+    elseif pointer(x) and pointer(y) then return i == j end
+  end
+  local h = via_method("__eq", a, b)
+  if h ~= nil then return h(a, b) end
+  return x ~= nil and y ~= nil and x.kind ~= "num" and y.kind ~= "num" and i == j
+end
+function M.__len(a)
+  local h = via_method("__len", a)
+  if h ~= nil then return h(a) end
+  complain("len", a)
+end
+function M.__concat(a, b)
+  local h = via_method("__concat", a, b)
+  if h ~= nil then return h(a, b) end
+  complain("concat", a, b)
+end
+M.__metatable, M.__name = "ffi", "cdata"
+
+local function number_text(x)
+  if x ~= x then return "nan" elseif x == 1 / 0 then return "inf" elseif x == -1 / 0 then return "-inf" end
+  return format("%.14g", x)
+end
+function M.__tostring(cd)
+  local t = ctype(cd)
+  if t == CT then return "ctype<" .. repr(types[data(cd)]) .. ">" end
+  local s, x = resolve(cd, t)
+  local r = s.raw
+  if r.kind == "complex" then
+    local re, im = peek(x, r.child.pk), peek(x, r.child.pk, r.child.size)
+    local b = number_text(im)
+    if im ~= im then b = "nan" end
+    return number_text(re) .. (sub(b, 1, 1) == "-" and "" or "+") .. b .. (find(b, "%d$") and "i" or "I")
+  elseif r.pk == I64 and r.kind == "num" then return r.unsigned and u64(4, x) .. "ULL" or format("%d", x) .. "LL"
+  elseif r.kind == "enum" then return "cdata<" .. repr(t) .. ">: " .. ((x & 0xffffffff ~ 0x80000000) - 0x80000000)
+  end
+  local inner = r.kind == "ptr" and r.child or s
+  if inner.raw.kind == "struct" or inner.raw.kind == "vector" then
+    local h = method(inner, "__tostring")
+    if h ~= nil then return h(cd) end
+  end
+  -- shortcut: a number of up to 4 bytes is not in memory here, so what it prints as its address is its value.
+  if r.fp and r.size <= 8 then x = data(cd) elseif x == true then x = 1 elseif x == false then x = 0 end
+  return "cdata<" .. repr(t) .. ">: " .. (x == 0 and (r.pk == I64 and r.kind == "ptr" or r.kind == "func") and "NULL" or format("0x%08x", x))
+end
+for _, name in next, { "__pairs", "__ipairs" } do
+  M[name] = function(cd)
+    local h = via_method(name, cd)
+    if h == nil then fail("'" .. repr(ctype(cd)) .. "' has no '" .. name .. "' metamethod") end
+    return h(cd)
+  end
+end
+
+-- Calls of C functions.
+
+-- Which registers the pieces of a struct go into, or nil for memory.
+local function classes(r)
+  if r.kind == "complex" then return r.size == 16 and { "d", "d" } or { "d" } end
+  if windows then return (r.size == 1 or r.size == 2 or r.size == 4 or r.size == 8) and { "i" } or nil end
+  if r.size > 16 or r.size == 0 then return nil end
+  local c, ok = {}, true
+  local function walk(t, at)
+    local r = t.raw
+    if r.kind == "struct" then for _, f in next, r.fields do walk(f.type, at + f.at) end
+    elseif r.kind == "array" then for i = 0, (r.n or 0) - 1 do walk(r.child, at + i * r.child.raw.size) end
+    elseif r.kind == "complex" then walk(r.child, at) walk(r.child, at + r.child.size)
+    else
+      if at % (r.align or 1) ~= 0 or r.size > 8 then ok = false end
+      local i = at // 8 + 1
+      c[i] = (not r.fp or c[i] == "i") and "i" or "d"
+    end
+  end
+  walk(r, 0)
+  if not ok then return nil end
+  if r.size > 8 then c[1], c[2] = c[1] or "d", c[2] or "d" end
+  return c
+end
+local function nyi() fail("NYI: cannot call this C function (yet)") end
+-- How a parameter is passed: a letter if it is one word.
+local function way(t, quiet)
+  local r = t.raw
+  if r.kind == "num" then
+    if r.size > 8 then if quiet then return end nyi() end
+    return r.fp and (r.size == 4 and "f" or "d") or "i"
+  elseif r.pk or r.kind == "ref" then return "i" end
+end
+-- Adds the words of a struct or complex number to a call.
+local function pass(t, v, sig, args, n, arg, keep)
+  local r = t.raw
+  if r.kind ~= "struct" and r.kind ~= "complex" or not r.size then nyi() end
+  local cd = new(r, r.size < 16 and 16 or r.size, 16)
+  store(t, data(cd), v, arg)
+  keep[#keep + 1] = cd
+  local c = classes(r)
+  if not c and windows then sig[#sig + 1] = "i" args[n + 1] = data(cd) return n + 1 end
+  if c and #c == 2 then sig[#sig + 1] = "2" end
+  for i = 0, (r.size + 7) // 8 - 1 do
+    n = n + 1
+    sig[#sig + 1] = c and c[i + 1] or "s"
+    args[n] = peek(cd, I64, i * 8)
+  end
+  return n
+end
+local live = 0
+local function prepare(f)
+  local r = f.child.raw
+  local back, wrapper, sig = nil, false, {}
+  if r.kind == "void" then back = "v"
+  elseif r.kind == "num" then
+    if r.size > 8 then nyi() end
+    back, wrapper = char(48 + r.pk), r.pk == I64
+  elseif r.kind == "ref" then back, wrapper = "7", true
+  elseif r.pk then back, wrapper = char(48 + r.pk), true
+  elseif r.kind ~= "struct" and r.kind ~= "complex" or not r.size then nyi() end
+  f.simple = back ~= nil and not f.vararg
+  for i, p in next, f.params do
+    local w = way(p)
+    if not w then f.simple = false else sig[i] = w end
+  end
+  f.back, f.wrapper = back, wrapper
+  if f.simple then
+    f.sig = back .. concat(sig)
+    -- For the engine, which makes the simple calls.
+    for i, p in next, f.params do
+      p = p.kind == "ref" and ptr(p.child) or p
+      local w = p.raw
+      sig[i] = w.kind == "num" and char(48 + w.pk) or w.kind == "ptr" and "0" or "?"
+      if w.kind == "ptr" then
+        local c, const = under(p)
+        if const and (c.kind == "void" or c.kind == "num" and c.size == 1 and not c.bool) then p[12] = true end
+      end
+    end
+    local ok = concat(sig)
+    if not find(ok, "?", 1, true) and r.kind ~= "ref" and #sig <= 8 then
+      for _, t in next, { f, f.pointer or f } do
+        if r.kind ~= "enum" then t[9], t[10], t[8] = f.params, f.child, (r.kind == "ptr" and "0" or back) .. ok end
+      end
+    end
+  end
+  f.ready = true
+end
+local function slow_call(f, at, n, ...)
+  local sig, args, words, keep, params, result, c = { f.back }, {}, 0, {}, f.params, nil, nil
+  local r = f.child.raw
+  if not f.back then
+    result, c = new(f.child, r.size < 16 and 16 or r.size, r.align), classes(r)
+    if c then sig[1] = #c == 2 and c[1] == c[2] and (c[1] == "i" and "I" or "D") or c[1] == "d" and #c == 1 and "D" or "x"
+    else sig[1], sig[2], args[1], words = "v", "i", data(result), 1 end
+  end
+  for i = 1, n do
+    local v, t = (select(i, ...)), params[i]
+    local arg = i .. " to '" .. (f.name or "?") .. "'"
+    if not t then
+      if not f.vararg then fail("wrong number of arguments for function call") end
+      local tv = type(v)
+      if tv == "number" then t = DOUBLE elseif tv == "string" then t = types.text elseif tv == "boolean" then t = CBOOL
+      elseif tv == "cdata" then
+        t = ctype(v)
+        local s = deref(t)
+        local k = s.raw.kind
+        if k == "array" then t = ptr(s.raw.child) elseif k == "struct" or k == "func" then t = ptr(s)
+        elseif s.raw.fp and s.raw.size == 4 then t = DOUBLE else t = s end
+      else t = ptr(VOID) end
+    end
+    local w = way(t)
+    if w then
+      words = words + 1
+      sig[#sig + 1] = w
+      args[words] = conv(t.kind == "ref" and ptr(t.child) or t, v, false, arg)
+    else words = pass(t, v, sig, args, words, arg, keep) end
+  end
+  if n < #params then fail("wrong number of arguments for function call") end
+  if words > 120 then nyi() end
+  if not c then
+    local x = call(at, concat(sig), live > 0, unpack(args, 1, words))
+    if result then return result end
+    if f.wrapper then return load(f.child, 0, x) end
+    return x
+  end
+  local i1, i2, d1, d2 = call(at, concat(sig), live > 0, unpack(args, 1, words))
+  for i, class in next, c do
+    local w
+    if class == "i" then w = i1 i1 = i2 else w = d1 d1 = d2 end
+    poke(result, I64, (i - 1) * 8, 1, w)
+  end
+  return result
+end
+-- A pointer, enum or 64-bit number that came back.
+local function wrapped(f, x)
+  local t = f.child
+  if t.kind == "ref" then return load(t.child, x) end
+  return ref(t, x)
+end
+local function invoke(f, at, ...)
+  if not f.ready then prepare(f) end
+  local n, params = select('#', ...), f.params
+  if f.simple and n == #params and n <= 4 then
+    local a, b, c, d = ...
+    local x
+    local function one(i, v)
+      local p = params[i]
+      if type(v) == "number" and p.kind == "num" and p.pk == F64 then return v + 0.0 end
+      if p.kind == "ref" then p = ptr(p.child) end
+      return conv(p, v, false, i .. " to '" .. (f.name or "?") .. "'")
+    end
+    if n == 0 then x = call(at, f.sig, live > 0)
+    else
+      -- First, as that can make the first callback.
+      a = one(1, a)
+      if n > 1 then b = one(2, b) end
+      if n > 2 then c = one(3, c) end
+      if n > 3 then d = one(4, d) end
+      if n == 1 then x = call(at, f.sig, live > 0, a)
+      elseif n == 2 then x = call(at, f.sig, live > 0, a, b)
+      elseif n == 3 then x = call(at, f.sig, live > 0, a, b, c)
+      else x = call(at, f.sig, live > 0, a, b, c, d) end
+    end
+    if f.back == "v" then return end
+    if f.wrapper then return wrapped(f, x) end
+    return x
+  end
+  if f.wrapper then
+    local back = f.wrapper
+    f.wrapper = false
+    local ok, x = pcall(slow_call, f, at, n, ...)
+    f.wrapper = back
+    if not ok then error(x, 0) end
+    return wrapped(f, x)
+  end
+  if f.back == "v" then slow_call(f, at, n, ...) return end
+  return slow_call(f, at, n, ...)
+end
+
+local create
+function M.__call(cd, ...)
+  local t = ctype(cd)
+  if t == CT then
+    local s = types[data(cd)]
+    local h = method(s, "__new")
+    if h ~= nil then return h(cd, ...) end
+    return create(s, ...)
+  end
+  local s, at = resolve(cd, t)
+  local r = s.raw
+  if r.kind == "ptr" and r.child.raw.kind == "func" then r = r.child.raw end
+  if r.kind == "func" then return invoke(r, at, ...) end
+  local h = method(t, "__call")
+  if h ~= nil then return h(cd, ...) end
+  fail("'" .. repr(r.kind == "ptr" and r.child or t) .. "' is not callable")
+end
+
+-- Callbacks.
+
+local slots, slot_of = {}, {}
+function callback(f, fn)
+  local r = f.child.raw
+  if f.vararg or not (r.kind == "void" or r.pk) then return end
+  for _, p in next, f.params do if not way(p, true) then return end end
+  local i = 0
+  while slots[i] do i = i + 1 end
+  local at = N.thunk(i, live)
+  if at == 0 then fail(i == 0 and "no support for callbacks on this OS" or "too many callbacks") end
+  slots[i], slot_of[at] = { f = f, fn = fn }, i
+  live = live + 1
+  N.thunk(nil, live)
+  return at
+end
+local function called_back(slot, ints, floats, rest, out)
+  local s = slots[slot]
+  if not s then error("bad callback", 0) end
+  local args, ni, nf, ns, n = {}, 0, 0, 0, #s.f.params
+  for i = 1, n do
+    local p, at = s.f.params[i], nil
+    if windows then at = i > 4 and rest + (i - 5) * 8 or (p.raw.fp and floats or ints) + (i - 1) * 8
+    elseif p.raw.fp then
+      if nf < 8 then at = floats + nf * 8 nf = nf + 1 end
+    elseif ni < 6 then at = ints + ni * 8 ni = ni + 1 end
+    if not at then at = rest + ns * 8 ns = ns + 1 end
+    args[i] = load(p, at)
+  end
+  local r = s.f.child
+  if r.raw.kind == "void" then s.fn(unpack(args, 1, n)) return end
+  local x = conv(r, (s.fn(unpack(args, 1, n))))
+  if r.raw.fp then poke(out, r.raw.pk, 8, 1, x) else poke(out, I64, 0, 1, x == true and 1 or x or 0) end
+end
+local function callback_slot(cd)
+  local t = ctype(cd)
+  local slot = t and t.raw.kind == "ptr" and slot_of[data(cd)]
+  if not slot or not slots[slot] then fail("bad callback") end
+  return slot
+end
+function callback_methods.free(cd) slots[callback_slot(cd)] = nil live = live - 1 N.thunk(nil, live) end
+function callback_methods.set(cd, fn)
+  local slot = callback_slot(cd)
+  if type(fn) ~= "function" then fail("bad argument #2 to 'set' (function expected, got " .. name_of(fn) .. ")") end
+  slots[slot].fn = fn
+end
+
+-- The library.
+
+local ffi = {}
+local function argument(i, name, what, v, n)
+  fail("bad argument #" .. i .. " to '" .. name .. "' (" .. what .. " expected, got " .. ((n and n < i or not n and v == nil) and "no value" or type(v)) .. ")")
+end
+local no_params = { n = 0 }
+local function type_arg(name, v, params)
+  if type(v) == "string" then
+    local t = parsed[v]
+    if t and (not params or params.n < 2) then return t end
+    t = parse(abstract, v, params or no_params, params and 2 or 1, true)
+    if not params or params.n < 2 then parsed[v] = t end
+    return t
+  elseif type(v) ~= "cdata" then argument(1, name, "C type", v) end
+  if params and params.n >= 2 then fail("bad argument #1 to '" .. name .. "' (wrong number of type parameters)") end
+  local t = ctype(v)
+  if t == CT then return types[data(v)] end
+  return t
+end
+local function int_arg(name, i, v, n)
+  if n < i then fail("bad argument #" .. i .. " to '" .. name .. "' (value expected)") end
+  return conv(INT, v, false, i .. " to '" .. name .. "'")
+end
+local function block(t, size)
+  local r = t.raw
+  local cd = new(t, size, t.align or r.align or 1)
+  return cd
+end
+local function vla_size(r, n)
+  local size
+  if r.kind == "struct" then size = r.size + r.last.type.raw.child.raw.size * n else size = r.child.raw.size * n end
+  if n < 0 or size > 0x7fffffff then fail("bad argument #1 to 'new' (size of C type is unknown or too large)") end
+  return size
+end
+local function finalizer(t, cd)
+  local h = method(t, "__gc")
+  if h ~= nil and t.raw.kind == "struct" then N.gc(cd, h) end
+  return cd
+end
+function create(t, ...)
+  local r = t.raw
+  local kind = r.kind
+  if kind == "num" and r.pk or kind == "enum" and r.pk or kind == "ptr" then
+    local n = select('#', ...)
+    if n > 1 then too_many(t) end
+    if n == 0 then return ref(t, r.fp and 0.0 or 0) end
+    return ref(t, conv(t, (...)))
+  end
+  if r.vla then
+    local n = select('#', ...)
+    local size = vla_size(r, int_arg("new", 2, (...), n + 1))
+    local cd = block(t, size)
+    init(t, data(cd), size, n - 1, select(2, ...))
+    return finalizer(t, cd)
+  end
+  local size = r.size
+  if not size or kind == "func" or kind == "void" then fail("bad argument #1 to 'new' (size of C type is unknown or too large)") end
+  if kind == "ref" then return ref(t, 0) end
+  local cd = block(t, size)
+  local n = select('#', ...)
+  if n > 0 then init(t, data(cd), size, n, ...) end
+  return finalizer(t, cd)
+end
+function ffi.new(...)
+  if select('#', ...) == 0 then argument(1, "new", "C type", nil, 0) end
+  return create(type_arg("new", (...)), select(2, ...))
+end
+function ffi.cast(t, ...)
+  t = type_arg("cast", t)
+  if select('#', ...) == 0 then fail("bad argument #2 to 'cast' (value expected)") end
+  local r, v = t.raw, (...)
+  if r.kind == "ref" then
+    if ctype(v) == t then return v end
+    return ref(t, conv(ptr(t.child), v, true, nil))
+  end
+  if not r.pk then fail("bad argument #1 to 'cast' (invalid C type)") end
+  if ctype(v) == t then return v end
+  return ref(t, conv(t, v, true))
+end
+function ffi.typeof(...)
+  if select('#', ...) == 0 then argument(1, "typeof", "C type", nil, 0) end
+  return ref(CT, type_arg("typeof", (...), { n = select('#', ...), name = "typeof", ... }).id)
+end
+function ffi.cdef(...)
+  local s = (...)
+  if type(s) == "number" then s = tostring(s) end
+  if type(s) ~= "string" then argument(1, "cdef", "string", s, select('#', ...)) end
+  parse(declarations, s, { n = select('#', ...), name = "cdef", ... }, 2, false)
+end
+function ffi.sizeof(...)
+  local v, count = ...
+  local t = deref(type_arg("sizeof", v))
+  local r = t.raw
+  if r.vla then
+    if type(v) == "cdata" and ctype(v) ~= CT then return size_of_block(v) end
+    return vla_size(r, int_arg("sizeof", 2, count, select('#', ...)))
+  end
+  return r.size
+end
+function ffi.alignof(v) local t = type_arg("alignof", v) return t.align or t.raw.align or 1 end
+function ffi.offsetof(v, name)
+  local r = deref(type_arg("offsetof", v)).raw
+  if type(name) ~= "string" then argument(2, "offsetof", "string", name) end
+  local f = r.kind == "struct" and r.by and r.by[name]
+  if not f or not f.at then return end
+  if f.bits then return f.at, f.pos, f.bits end
+  return f.at
+end
+function ffi.istype(t, ...)
+  t = deref(type_arg("istype", t))
+  if select('#', ...) == 0 then fail("bad argument #2 to 'istype' (value expected)") end
+  local s = ctype((...))
+  if not s then return false end
+  if s == CT then s = types[data((...))] end
+  s = deref(s)
+  local a, b = t.raw, s.raw
+  if a == b then return true end
+  if a.kind == b.kind and a.size == b.size then
+    if a.kind == "ptr" or a.kind == "array" then return compatible(a, b, true)
+    elseif a.kind == "num" then return a.pk == b.pk and (a.unsigned or false) == (b.unsigned or false) end
+  end
+  return a.kind == "struct" and b.kind == "ptr" and b.child.raw == a
+end
+function ffi.errno(...) if select('#', ...) == 0 then return N.errno() end return N.errno(int_arg("errno", 1, (...), 1)) end
+function ffi.string(...)
+  local v, n = ...
+  if select('#', ...) == 0 then fail("bad argument #1 to 'string' (value expected)") end
+  if n ~= nil then
+    n = int_arg("string", 2, n, 2)
+    return N.string(conv(types.address, v, false, "1 to 'string'"), n)
+  end
+  local at = conv(types.text, v, false, "1 to 'string'")
+  local t = deref(ctype(v) or types.text).raw
+  return N.string(at)
+end
+function ffi.copy(...)
+  local to, from, len = ...
+  local n = select('#', ...)
+  if n < 2 then fail("bad argument #" .. n + 1 .. " to 'copy' (value expected)") end
+  to = conv(types.pointer, to, false, "1 to 'copy'")
+  if type(from) == "string" and n < 3 then len = #from + 1 else len = int_arg("copy", 3, len, n) end
+  copy(to, conv(types.address, from, false, "2 to 'copy'"), len & 0xffffffff)
+end
+function ffi.fill(...)
+  local to, len, c = ...
+  local n = select('#', ...)
+  if n < 1 then fail("bad argument #1 to 'fill' (value expected)") end
+  to = conv(types.pointer, to, false, "1 to 'fill'")
+  fill(to, int_arg("fill", 2, len, n) & 0xffffffff, c ~= nil and int_arg("fill", 3, c, 3) or 0)
+end
+ffi.os, ffi.arch = jit.os, jit.arch
+local abis = { ["64bit"] = true, fpu = true, hardfp = true, le = true, gc64 = true, win = windows }
+function ffi.abi(s) if type(s) ~= "string" then argument(1, "abi", "string", s) end return abis[s] or false end
+function ffi.metatype(t, mt)
+  t = type_arg("metatype", t)
+  local r = t.raw
+  if type(mt) ~= "table" then argument(2, "metatype", "table", mt) end
+  if r.kind ~= "struct" and r.kind ~= "complex" and r.kind ~= "vector" then fail("bad argument #1 to 'metatype' (invalid C type)") end
+  if r.meta then fail("cannot change a protected metatable") end
+  r.meta = mt
+  if r.names then r.names[1] = mt end
+  return ref(CT, t.id)
+end
+function ffi.gc(...)
+  local cd, f = ...
+  local t = ctype(cd)
+  if not t then argument(1, "gc", "cdata", cd, select('#', ...)) end
+  if select('#', ...) < 2 then fail("bad argument #2 to 'gc' (value expected)") end
+  local kind = t.raw.kind
+  if kind ~= "ptr" and kind ~= "struct" and kind ~= "array" and kind ~= "ref" then fail("bad argument #1 to 'gc' (invalid C type)") end
+  N.gc(cd, f)
+  return cd
+end
+function ffi.typeinfo(id)
+  local t = types[conv(INT, id, false, "1 to 'typeinfo'")]
+  if t then return { size = t.raw.size, name = t.raw.name } end
+end
+
+-- Libraries: userdata, as in LuaJIT.
+local function library(handle)
+  local known, simple, u = {}, {}, newproxy(true)
+  local mt = debugmeta(u)
+  mt[13] = simple
+  local function symbol(name)
+    if type(name) ~= "string" then argument(2, "__index", "string", name) end
+    local s = known[name]
+    if s then return s end
+    local n = names[name]
+    if not n or n.typedef then fail("missing declaration for symbol '" .. name .. "'") end
+    if n.const then s = n else
+      local at, why = N.find(handle, n.symbol or name)
+      if not at then fail(windows and "cannot resolve symbol '" .. name .. "': " .. why or why) end
+      if n.func then s = { func = ref(n.func, at) } else s = { var = n.var, at = at } end
+    end
+    known[name] = s
+    simple[name] = s.func or s.const
+    return s
+  end
+  function mt.__index(_, name)
+    local s = known[name] or symbol(name)
+    if s.func then return s.func elseif s.const then return s.const end
+    return load(s.var, s.at)
+  end
+  function mt.__newindex(_, name, v)
+    local s = symbol(name)
+    if not s.var or s.var.const then fail("attempt to write to constant location") end
+    store(s.var, s.at, v)
+  end
+  return u
+end
+ffi.C = library(0)
+function ffi.load(name, global)
+  if type(name) ~= "string" then argument(1, "load", "string", name) end
+  local path = name
+  if not windows and not find(name, "/", 1, true) then
+    if not find(name, ".", 1, true) then path = path .. (jit.os == "OSX" and ".dylib" or ".so") end
+    if sub(name, 1, 3) ~= "lib" then path = "lib" .. path end
+  end
+  local h, why = N.open(path, global)
+  if not h then
+    -- What the C compiler links with can be a text that names the library.
+    local file = string.match(why, "^(.-): invalid ELF header") or string.match(why, "^(.-): file too short")
+    local f = file and io.open(file, "rb")
+    local s = f and f:read(4096)
+    if f then f:close() end
+    local real = s and (string.match(s, "GROUP%s*%(%s*([^%s%)]+)") or string.match(s, "INPUT%s*%(%s*([^%s%)]+)"))
+    if real then h, why = N.open(real, global) end
+    if not h then fail(windows and "cannot load module '" .. name .. "': " .. why or why) end
+  end
+  return library(h)
+end
+
+-- What the rest of the program needs.
+
+local hooks = { back = called_back }
+function hooks.lib() return ffi end
+function hooks.tonumber(cd)
+  local t = deref(ctype(cd)).raw
+  if t.kind == "enum" then t = t.base end
+  if t.kind ~= "num" and t.kind ~= "complex" then return nil end
+  local s, x = resolve(cd, ctype(cd))
+  if t.pk == I64 and not t.unsigned and x >= -0x20000000000000 and x <= 0x20000000000000 then return x end
+  return conv(DOUBLE, cd)
+end
+function hooks.literal(x, kind)
+  local cd
+  if kind == 2 then
+    cd = new(COMPLEX, 16, 8)
+    poke(cd, F64, 8, 1, x)
+  else cd = ref(kind == 1 and UINT64 or INT64, x) end
+  return cd
+end
+-- 1 and so on as in the `bit` library: bnot band bor bxor lshift rshift arshift rol ror bswap tohex, after tobit.
+function hooks.bit(op, ...)
+  local id
+  local function operand(i, v)
+    if type(v) ~= "cdata" then return bit.tobit(v) & (i and 0xffffffff or -1) end
+    local t = deref(ctype(v)).raw
+    if t.kind == "enum" then t = t.base end
+    if t.pk == I64 and t.unsigned then id = UINT64 elseif not id then id = INT64 end
+    return conv(id, v, false, i and i .. " to 'bit'" or nil)
+  end
+  local function whole(v, own)
+    if type(v) == "number" then return op >= 5 and op <= 9 and bit.tobit(v) & 0xffffffff or bit.tobit(v) end
+    return operand(nil, v)
+  end
+  local n = select('#', ...)
+  local a, b = ...
+  if op >= 2 and op <= 4 then
+    for i = 1, n do if type((select(i, ...))) == "cdata" then operand(i, (select(i, ...))) end end
+    local x = whole(a)
+    for i = 2, n do
+      local y = whole((select(i, ...)))
+      if op == 2 then x = x & y elseif op == 3 then x = x | y else x = x ~ y end
+    end
+    return ref(id, x)
+  elseif op >= 5 and op <= 9 then
+    local x, own
+    if type(a) == "cdata" then x = operand(1, a) own = id else x = a end
+    if type(b) == "cdata" then b = operand(2, b) end
+    b = toint(b)
+    if not own then return bit[op == 5 and "lshift" or op == 6 and "rshift" or op == 7 and "arshift" or op == 8 and "rol" or "ror"](x, b & 31) end
+    b = b & 63
+    if op == 9 then b = -b & 63 end
+    if op == 5 then x = x << b elseif op == 6 then x = x >> b
+    elseif op == 7 then x = x < 0 and ~(~x >> b) or x >> b
+    elseif b ~= 0 then x = x << b | x >> (64 - b) end
+    return ref(own, x)
+  end
+  if type(a) ~= "cdata" then
+    -- Only the number of digits is C data.
+    return bit.tohex(a, toint(operand(2, b)))
+  end
+  local x = operand(1, a)
+  if op == 0 then return ((x & 0xffffffff) ~ 0x80000000) - 0x80000000
+  elseif op == 1 then return ref(id, ~x)
+  elseif op == 10 then
+    local y = 0
+    for i = 0, 7 do y = y << 8 | (x >> i * 8 & 255) end
+    return ref(id, y)
+  end
+  local digits = b ~= nil and toint(type(b) == "cdata" and operand(2, b) or b) or 16
+  local s = format(digits < 0 and "%016X" or "%016x", x)
+  if digits < 0 then digits = -digits end
+  if digits > 254 then digits = 254 end
+  return digits > 16 and rep("0", digits - 16) .. s or sub(s, 17 - digits)
+end
+
+function buffer_data(v) return nil end
+hooks.ref, hooks.set_buffer_data = ref, function(f) buffer_data = f end
+
+local function basic_type(kind, size, t) return make(kind, size, size, t) end
+CT = basic_type("ctype", 4, {})
+CT[15], CT[16], hooks.types = types, parsed, CT
+VOID = make("void", nil, 1, {})
+CBOOL = basic_type("num", 1, { pk = BOOL, bool = true, unsigned = true })
+for i, size in next, { 1, 2, 4, 8 } do
+  types["s" .. size] = basic_type("num", size, { pk = i * 2 - 1, wide = size == 8 or nil })
+  types["u" .. size] = basic_type("num", size, { pk = size == 8 and I64 or i * 2, unsigned = true, wide = size == 8 or nil })
+end
+CHAR, INT, UINT, INT64, UINT64 = types.s1, types.s4, types.u4, types.s8, types.u8
+access(INT64) access(UINT64)
+FLOAT = basic_type("num", 4, { pk = F32, fp = true })
+DOUBLE = basic_type("num", 8, { pk = F64, fp = true })
+types.longdouble = basic_type("num", 16, { fp = true, name = "long double" })
+types.s16, types.u16 = basic_type("num", 16, { name = "int128_t" }), basic_type("num", 16, { name = "uint128_t", unsigned = true })
+COMPLEX, COMPLEXF = make("complex", 16, 8, { child = DOUBLE }), make("complex", 8, 4, { child = FLOAT })
+function types.vector(t, size)
+  local all = t.vectors or {}
+  t.vectors = all
+  all[size] = all[size] or make("vector", size, size < 16 and size or 16, { child = t, n = size // t.raw.size })
+  return all[size]
+end
+types.pointer, types.address, types.text = ptr(VOID), ptr(qual(VOID, true)), ptr(qual(CHAR, true))
+local function typedef(name, t) names[name] = { typedef = t } end
+for _, name in next, { "va_list", "__builtin_va_list", "__gnuc_va_list" } do typedef(name, types.pointer) end
+for _, name in next, { "ptrdiff_t", "ssize_t", "intptr_t", "int64_t" } do typedef(name, INT64) end
+for _, name in next, { "size_t", "uintptr_t", "uint64_t" } do typedef(name, UINT64) end
+for i = 0, 2 do
+  typedef("int" .. (8 << i) .. "_t", types["s" .. (1 << i)])
+  typedef("uint" .. (8 << i) .. "_t", types["u" .. (1 << i)])
+end
+typedef("wchar_t", windows and types.u2 or INT)
+typedef("int128_t", types.s16) typedef("uint128_t", types.u16)
+hooks.int64, hooks.uint64, hooks.complex, hooks.bytes = INT64, UINT64, COMPLEX, type_arg("cast", "uint8_t *")
+COMPLEX[18] = true
+function hooks.address(v)
+  local ok, at = pcall(conv, types.address, v, false)
+  return ok and at or repr(ctype(v))
+end
+for name, own in next, { new = "make", string = "chars", cast = "cast", copy = "copies", fill = "fills", istype = "istype" } do
+  hooks[own], ffi[name] = ffi[name], N[own]
+end
+return hooks
+"#

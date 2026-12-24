@@ -196,13 +196,24 @@ fn Vm.b_next(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
 /// An error without a position.
 pub fn Vm.error_plain(mut vm: Vm, msg: str) -> Throw { vm.throw_str(msg) }
 
+/// The argument of `pairs` and `ipairs`: in older versions a table, or what has a metamethod.
+pub fn Vm.need_iterable(mut vm: Vm, a: Args) -> Value fails { Throw } {
+    let v = vm.arg(a, 1)
+    if vm.mode.old && v.tag != TAB && !vm.is_cdata(v) && vm.metamethod(v, M_PAIRS).is_nil() { let _ = vm.need_table(a, 1)? }
+    vm.need_any(a, 1)?
+}
 fn Vm.b_pairs(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
-    let v = vm.need_any(a, 1)?
+    let v = vm.need_iterable(a)?
     let m = vm.metamethod(v, M_PAIRS)
     if m.is_nil() {
         vm.put(a.base + 2, VNIL)
         return vm.ret3(a, Value.obj(NAT, N_NEXT), v, VNIL) + 1
     }
+    vm.pairs_by(a, m, v)?
+}
+
+/// `pairs` or `ipairs` of a value with a metamethod for it.
+fn Vm.pairs_by(mut vm: Vm, a: Args, m: Value, v: Value) -> u64 needs { Sys } fails { Throw } {
     vm.stand_in(K_PASS)
     let p = a.base + 1
     vm.put(p, m)
@@ -282,13 +293,15 @@ fn Vm.b_select(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
 fn Vm.b_tonumber(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     if vm.arg(a, 2).none_or_nil() {
         let v = vm.need_any(a, 1)?
+        if vm.is_cdata(v) { let f = vm.ffi_hook("tonumber")?; let x = vm.call1(f, v, VNIL)?; return vm.ret(a, x) }
         return vm.ret(a, vm.to_num(v))
     }
     let base = vm.need_int(a, 2)?
     let v = vm.arg(a, 1)
     if v.tag != STR { fail vm.arg_type_error(a, 1, "string") }
     if base < 2 || base > 36 { fail vm.arg_error(2, "base out of range") }
-    vm.ret(a, in_base(vm.bytes(v), base.to_u64()))
+    let n = in_base(vm.bytes(v), base.to_u64())
+    vm.ret(a, if vm.mode.old && !n.is_nil() { n.rounded() } else { n })
 }
 
 @overflow(wrap)
@@ -512,7 +525,7 @@ fn Vm.t_concat(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
         vm.fits(out.len(), vm.x.top)?
         let v = if plain { vm.t.v[t.bits].get_int(i) } else { vm.get(t, Value.int(i))? }
         if v.tag == STR { out.push_bytes(vm.s.view(v.bits)) }
-        else if v.is_num() { push_num(mut out, v, vm.mode.old) }
+        else if v.is_num() { push_num(mut out, v, vm.mode) }
         else { let ty = vm.type_of(v); fail vm.error("invalid value ($ty) at index $i in table for 'concat'") }
         if i == last { break }
         out.push_bytes(vm.s.view(sep.bits))
@@ -702,7 +715,7 @@ fn Vm.p_searchpath(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let dir = vm.opt_str(a, 4, b"/")?
     match search_path(vm.text(name.bits.to_u32()), vm.text(path.bits.to_u32()), vm.text(sep.bits.to_u32()), vm.text(dir.bits.to_u32())) {
         .Ok(f) => vm.ret_str(a, f),
-        .Err(e) => { let m = vm.str(e); vm.ret2(a, VNIL, m) }
+        .Err(e) => { let m = vm.str(if vm.mode.old { "\n\t$e" } else { e }); vm.ret2(a, VNIL, m) }
     }
 }
 
@@ -739,17 +752,20 @@ fn Vm.p_lua_file(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     }
 }
 
-/// Modules in C are looked for, to report where, but cannot be loaded.
+// Modules in C need a way to leave C functions that is only there for systems other than Windows.
+priv fn open_module(file: str, global: bool) -> u64 needs { Native } { if std.os.target() is .Windows { 0 } else { Native.c_open(file, global) } }
+priv fn why_not() -> str needs { Native } { if std.os.target() is .Windows { "C modules are not supported on this platform" } else { Native.c_why() } }
+
 fn Vm.p_loadlib(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let path = vm.need_str(a, 1)?
     let name = vm.need_str(a, 2)?
     let file = vm.text(path.bits.to_u32())
     let symbol = vm.text(name.bits.to_u32())
-    let lib = Native.c_open(file, symbol == "*")
+    let lib = open_module(file, symbol == "*")
     if lib != 0 && symbol == "*" { return vm.ret(a, Value.bool(true)) }
     let f = if lib == 0 { 0 } else { Native.c_find(lib, symbol) }
     if f != 0 { let id = vm.c_id(f); return vm.ret(a, Value.obj(NAT, id)) }
-    vm.ret3(a, VNIL, vm.str(Native.c_why()), vm.str(if lib == 0 { b"open" } else { b"init" }))
+    vm.ret3(a, VNIL, vm.str(why_not()), vm.str(if lib == 0 { b"open" } else { b"init" }))
 }
 
 fn Vm.p_c_file(mut vm: Vm, a: Args, root: bool) -> u64 needs { Sys } fails { Throw } {
@@ -765,10 +781,10 @@ fn Vm.p_c_file(mut vm: Vm, a: Args, root: bool) -> u64 needs { Sys } fails { Thr
             // `luaopen_a_b` for a.b; what comes before a hyphen does not count.
             let parts = std.text.split(mod, "-")
             let symbol = "luaopen_${parts[parts.len() - 1].replace(".", "_")}"
-            let lib = Native.c_open(file, false)
+            let lib = open_module(file, false)
             let f = if lib == 0 { 0 } else { Native.c_find(lib, symbol) }
             if f == 0 && lib != 0 && root { return vm.ret_str(a, "no module '$mod' in file '$file'") }
-            if f == 0 { fail vm.error("error loading module '$mod' from file '$file':\n\t${Native.c_why()}") }
+            if f == 0 { fail vm.error("error loading module '$mod' from file '$file':\n\t${why_not()}") }
             let id = vm.c_id(f)
             vm.ret2(a, Value.obj(NAT, id), vm.str(file))
         }
@@ -780,7 +796,7 @@ fn Vm.p_require(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let loaded = vm.loaded.to_u64()
     let v = vm.t.v[loaded].get(name)
     if !v.falsy() { return vm.ret(a, v) }
-    let list = vm.package_field("searchers")
+    let list = vm.package_field(if vm.mode.old { "loaders" } else { "searchers" })
     if list.tag != TAB { fail vm.error("'package.searchers' must be a table") }
     let msg = std.bytes.Bytes.new()
     let i: i64 = 1

@@ -21,11 +21,15 @@ fn Vm.find_local(mut vm: Vm, thr: u32, i: u64, n: i64) -> Option<(u32, u64)> {
         if n < 0 {
             let p = vm.proto_of(f)
             if vm.hot[p].flags & F_VARARG != 0 && vm.hot[p].flags & F_VATAB == 0 && f.pc > vm.hot[p].code && -n <= f.nvar.to_i64() {
-                return .Some((vm.s.intern(b"(vararg)"), f.base.to_u64() - f.nvar.to_u64() + (-n - 1).to_u64()))
+                return .Some((vm.s.intern(std.bytes.of_str(if vm.mode.old { "(*vararg)" } else { "(vararg)" })), f.base.to_u64() - f.nvar.to_u64() + (-n - 1).to_u64()))
             }
             return .None
         }
         if n > 0 {
+            // The hidden variable after the parameters of a function with `...`.
+            let h = vm.hot[vm.proto_of(f)]
+            let hidden = if vm.mode.old && h.flags & F_VARARG != 0 && n > h.params.to_i64() { vm.local_at(vm.proto_of(f), h.params.to_u64(), vm.rel_pc(f)) } else { 0 }
+            let n = if hidden != 0 && std.bytes.eq(vm.s.view(hidden.to_u64()), b"(vararg table)") { n + 1 } else { n }
             let id = vm.local_at(vm.proto_of(f), (n - 1).to_u64(), vm.rel_pc(f))
             if id != 0 { return .Some((id, f.base.to_u64() + (n - 1).to_u64())) }
         }

@@ -1,8 +1,6 @@
 /// Language modes: Lua 5.5, Lua 5.1 and LuaJIT. The engine is the same for all; a `Mode` says which rules the parser and
 /// the library follow. The functions that only some versions have are in Lua, below.
-///
-/// shortcut: numbers stay integers and floats in all modes, so whole numbers wrap around at 2^63 where 5.1 would round
-/// them; numerals read as floats would fix that, at a cost in speed.
+/// Numbers are integers and floats in all of them: `old_arith` hides that from programs for older versions.
 namespace opp
 
 /// The rules in which the modes differ. A new version of the language gets its own constant below, and a field here for
@@ -11,14 +9,14 @@ namespace opp
 pub struct Mode {
     /// Those of Lua 5.1, which LuaJIT shares.
     pub old: bool
-    /// Numerals like 0b101.
+    /// The syntax that LuaJIT has beyond 5.1, such as 0b101, `a ?? b` and `x -> x + 1`.
     pub binary: bool
-    /// `%` on floats rounds after each step, as LuaJIT does it.
-    pub loose_mod: bool
+    /// Whole numbers wrap around at 2^63 all the same, for the library's own code.
+    pub wraps: bool
 }
-pub const LUA55: Mode = Mode { old: false, binary: false, loose_mod: false }
-pub const LUA51: Mode = Mode { old: true, binary: false, loose_mod: false }
-pub const LUAJIT: Mode = Mode { old: true, binary: true, loose_mod: true }
+pub const LUA55: Mode = Mode { old: false, binary: false, wraps: false }
+pub const LUA51: Mode = Mode { old: true, binary: false, wraps: false }
+pub const LUAJIT: Mode = Mode { old: true, binary: true, wraps: false }
 
 /// The mode that a program's name or a script's first line asks for.
 pub fn mode_for(text: str) -> Mode {
@@ -27,18 +25,47 @@ pub fn mode_for(text: str) -> Mode {
     else { LUA55 }
 }
 
+/// Whether `//`, `&` and the like are refused, or in LuaJIT are for 32 bits.
+pub fn Mode.narrow(m: Mode) -> bool { m.old && !m.wraps }
+/// Whether there is what `binary` says.
+pub fn Mode.jit(m: Mode) -> bool { m.binary && !m.wraps }
 /// The number that `text` is, or nil.
 pub fn Mode.number(m: Mode, text: [u8]) -> Value {
     let v = str_to_num(text)
-    if !m.binary || !v.is_nil() { return v }
+    if m.old && !m.wraps && v.tag == INT {
+        // Hexadecimal digits are read again as a float, for as many as there are.
+        let hex = false
+        for c in text { if c | 0x20 == 'x' { hex = true } }
+        if !hex { return v.rounded() }
+        let n = text.len()
+        while n > 0 && is_space(text[n - 1]) { n -= 1 }
+        let b = std.bytes.Bytes.new()
+        b.push_bytes(text[0..n])
+        b.push_bytes(b"p0")
+        let f = str_to_num(b.view_of())
+        return if f.as_float().abs() < 9007199254740992.0 { v } else { f }
+    }
+    if !m.old || !v.is_nil() { return v }
     let i: u64 = 0
     while i < text.len() && is_space(text[i]) { i += 1 }
     let neg = i < text.len() && text[i] == '-'
     if i < text.len() && (neg || text[i] == '+') { i += 1 }
+    let end = text.len()
+    while end > i && is_space(text[end - 1]) { end -= 1 }
+    if end - i == 3 || end - i == 8 {
+        let word = std.bytes.Bytes.new()
+        for c in text[i..end] { word.push_byte(c | 0x20) }
+        if std.bytes.eq(word, b"nan") { return Value.float(std.f64.NAN) }
+        if std.bytes.eq(word, b"inf") || std.bytes.eq(word, b"infinity") { return Value.float(if neg { std.f64.NEG_INFINITY } else { std.f64.INFINITY }) }
+    }
+    if !m.binary { return VNIL }
     if i + 2 >= text.len() || text[i] != '0' || text[i + 1] | 0x20 != 'b' || !is_digit(text[i + 2]) { return VNIL }
     let n = in_base(text[i + 2..text.len()], 2)
-    if neg && n.tag == INT { Value.int(0 - n.as_int()) } else { n }
+    if neg && n.tag == INT { Value.int(0 - n.as_int()) } else { n.rounded() }
 }
+/// `v`, or the float for it if it is an integer that no float has exactly.
+@overflow(wrap)
+pub fn Value.rounded(v: Value) -> Value { if v.tag == INT && (v.bits + (1 << 53)) >= 1 << 54 { Value.float(v.as_int().to_f64()) } else { v } }
 
 /// Uses `mode` for all code that is loaded from now on. Lua 5.1 and LuaJIT can't be left again.
 pub fn Vm.use_mode(mut vm: Vm, mode: Mode) needs { Sys } fails { Throw } {
@@ -49,8 +76,14 @@ pub fn Vm.use_mode(mut vm: Vm, mode: Mode) needs { Sys } fails { Throw } {
     vm.add_lib("bit", b)
     let _ = vm.eval(std.bytes.of_str(PRELUDE), "=[lua51]")?
     if !mode.binary { return }
+    vm.rng = TAUSWORTHE_START
     let b = vm.make_lib(BUFFER, N_BUF)
     vm.set_global("buffer", Value.obj(TAB, b.to_u32()))
+    vm.set_global("ffi_library", Value.obj(NAT, N_FFI + 23))
+    let c = vm.make_lib(JIT, N_JIT)
+    vm.set_global("jit_control", Value.obj(TAB, c.to_u32()))
+    let source = vm.str(JIT_LUA)
+    vm.set_global("jit_source", source)
     let source = vm.str(BUFFER_LUA)
     vm.set_global("buffer_source", source)
     let _ = vm.eval(std.bytes.of_str(JIT_PRELUDE), "=[luajit]")?
@@ -73,7 +106,8 @@ fn Vm.bit_arg(mut vm: Vm, a: Args, i: u64) -> i64 fails { Throw } {
 }
 
 /// LuaJIT's `bit` library: works on 32 bits and returns them as a signed number.
-fn Vm.bit_op(mut vm: Vm, a: Args, op: u32) -> u64 fails { Throw } {
+fn Vm.bit_op(mut vm: Vm, a: Args, op: u32) -> u64 needs { Sys } fails { Throw } {
+    if vm.mode.binary && vm.wide_bits(a, op)? { let v = vm.at(vm.x.top); return vm.ret(a, v) }
     let x = vm.bit_arg(a, 1)?
     match op {
         1 => { x = x ^ 0xffffffff }
@@ -127,7 +161,7 @@ priv const PRELUDE: str = r#"
 local G = _G
 local debug, load, loadfile, cg, execute, running = debug, load, loadfile, collectgarbage, os.execute, coroutine.running
 local getinfo, getupvalue, exp = debug.getinfo, debug.getupvalue, math.exp
-local type, error, assert, next, rawget, rawset = type, error, assert, next, rawget, rawset
+local type, error, pcall, tostring, next, rawget, rawset = type, error, pcall, tostring, next, rawget, rawset
 _VERSION = "Lua 5.1"
 unpack = table.unpack
 
@@ -166,7 +200,10 @@ end
 function debug.getfenv(f) return type(f) == "function" and getfenv(f) or nil end
 function debug.setfenv(f, env) return setfenv(f, env) end
 function _G.load(f, name, mode, env) return load(f, name, mode, env or G) end
-function loadstring(s, name) return load(s, name, "bt", G) end
+function loadstring(s, name)
+  if type(s) ~= "string" and type(s) ~= "number" then error("bad argument #1 to 'loadstring' (string expected, got " .. (s == nil and "no value" or type(s)) .. ")", 2) end
+  return load(s .. "", name, "bt", G)
+end
 function _G.loadfile(name, mode, env) return loadfile(name, mode, env or G) end
 function dofile(name)
   local f, message = loadfile(name, "bt", G)
@@ -185,6 +222,7 @@ function package.seeall(module)
   meta.__index = G
 end
 function module(name, ...)
+  if type(name) ~= "string" then error("bad argument #1 to 'module' (string expected, got " .. (name == nil and "no value" or type(name)) .. ")", 2) end
   local t = package.loaded[name]
   if type(t) ~= "table" then
     t = G
@@ -249,143 +287,175 @@ function os.execute(command)
   local _, how, n = execute(command)
   return how == "exit" and n * 256 or n
 end
-function gcinfo() return cg("count") // 1 end
+function gcinfo() local n = cg("count") return n - n % 1 end
 function collectgarbage(what, n)
   if what == "setpause" then return cg("param", "pause", n or 0) end
   if what == "setstepmul" then return cg("param", "stepmul", n or 0) end
-  return cg(what, n)
+  local ok, r = pcall(cg, what, n)
+  if not ok then error("bad argument #1 to 'collectgarbage' (invalid option '" .. tostring(what) .. "')", 2) end
+  return r
 end
 "#
 
-priv const BUFFER: str = "new put putf get skip set reset __tostring __len"
-priv const JIT_PRELUDE: str = r#"
-local next, load, native, source, package = next, load, buffer, buffer_source, package
-buffer, buffer_source = nil
+priv const BUFFER: str = "new put putf get skip set reset __tostring __len putcdata reserve commit ref encode decode free pack unpack init"
+priv const JIT: str = "set state sample running each_sample sizes clear"
 
-local on = true
+/// The native functions of `jit_control` in the code below.
+fn Vm.jit_lib(mut vm: Vm, a: Args, op: u32) -> u64 needs { Sys } fails { Throw } {
+    let v = vm.arg(a, 1)
+    match op {
+        // `set(what, f, how)` turns the compiler off, on or, with 2, drops what it made: for all if `f` is nil, else for
+        // that function, with 1 also for the ones inside, or with 2 only for those.
+        0 => {
+            let what = vm.need_int(a, 1)?
+            let f = vm.arg(a, 2)
+            if f.tag != FN || vm.clos[f.bits].proto >= NATIVE {
+                if what == 0 && !vm.jit.off { vm.jit.off = true; vm.jit.paused = true }
+                if what == 1 && vm.jit.paused { vm.jit.off = false; vm.jit.paused = false }
+            } else {
+                let how = vm.need_int(a, 3)?
+                let list: Vec<u32> = [vm.clos[f.bits].proto]
+                let i: u64 = 0
+                while i < list.len() {
+                    let p = list[i].to_u64()
+                    if how > 0 { for k in 0..vm.protos[p].nkids.to_u64() { list.push(vm.kid(vm.protos[p], k)) } }
+                    if what == 0 && (i > 0 || how < 2) { vm.hot[p].flags |= F_SLOW }
+                    if what == 1 && (i > 0 || how < 2) { vm.hot[p].flags &= ~F_SLOW; vm.hot[p].heat = 0 }
+                    i += 1
+                }
+            }
+            vm.jit.stale = vm.jit.used != 0
+            0
+        }
+        // Whether the compiler is on, and whether for a newer processor.
+        1 => vm.ret2(a, Value.bool(!vm.jit.off), Value.bool(Native.newer())),
+        2 => { let ms = vm.need_int(a, 1)?; let ok = Native.sample(mut vm, std.num.clamp(ms, 0, 1000000).to_u32()); vm.ret(a, Value.bool(ok)) }
+        3 => vm.ret(a, Value.obj(THR, vm.cur)),
+        4 => { vm.set_field(vm.registry.to_u64(), "samples", v); 0 }
+        // The number of instructions, constants and inner functions, and of the registers.
+        5 => {
+            if v.tag != FN || vm.clos[v.bits].proto >= NATIVE { return 0 }
+            let p = vm.clos[v.bits].proto.to_u64()
+            let _ = vm.ret3(a, Value.int(vm.hot[p].ncode.to_i64()), Value.int(vm.hot[p].nk.to_i64()), Value.int(vm.protos[p].nkids.to_i64()))
+            vm.put(a.base + 2, Value.int(vm.hot[p].stack.to_i64()))
+            4
+        }
+        _ => {
+            let t = vm.need_table(a, 1)?
+            vm.t.v[t].wipe()
+            0
+        }
+    }
+}
+
+/// Calls the function for `jit.profile`: `n` samples are due, and `fast` if they are for machine code.
+pub fn Vm.take_samples(mut vm: Vm, n: u32, fast: bool) needs { Sys } fails { Throw } {
+    let f = vm.field(vm.registry.to_u64(), "samples")
+    if f.is_nil() { return }
+    let old = vm.x.top
+    let p = vm.scratch()
+    vm.ensure(p + 3)?
+    vm.put(p, f)
+    vm.put(p + 1, Value.int(n.to_i64()))
+    let state = vm.str(if fast { "N" } else { "I" })
+    vm.put(p + 2, state)
+    let ok = try { let _ = vm.call_at(p, 2, 0)?; true } catch { Throw { .. } => false }
+    vm.x.top = old
+    if !ok { fail Throw {} }
+}
+
+priv const JIT_PRELUDE: str = r#"
+local next, load, native, source, package, ffi_library, control, library = next, load, buffer, buffer_source, package, ffi_library, jit_control, jit_source
+local type, select, tostring, tonumber, error, getinfo, clear = type, select, tostring, tonumber, error, debug.getinfo, jit_control.clear
+buffer, buffer_source, _G.ffi_library, jit_control, jit_source = nil
+
+local function setter(name, what)
+  return function(f, inner)
+    if f == nil then return control.set(what) end
+    -- shortcut: there is no way to drop one trace, so that drops them all.
+    if what == 2 and type(f) == "number" then return control.set(2) end
+    if f == true then f = getinfo(2, "f").func
+    elseif type(f) ~= "function" then error("bad argument #1 to '" .. name .. "' (function expected, got " .. type(f) .. ")", 2) end
+    control.set(what, f, inner and 1 or inner == false and 2 or 0)
+  end
+end
+-- O++ has its own optimizations and always uses them all. This only keeps account of what was asked for.
+local names = { "fold", "cse", "dce", "fwd", "dse", "narrow", "loop", "abc", "sink", "fuse" }
+local levels = { fold = 1, cse = 1, dce = 1, narrow = 2, loop = 2, fwd = 3, dse = 3, abc = 3, sink = 3, fuse = 3 }
+local params = " maxtrace maxrecord maxirconst maxside maxsnap minstitch hotloop hotexit tryside instunroll loopunroll callunroll recunroll sizemcode maxmcode "
+local opts = {}
+local function level(n) for i = 1, #names do opts[names[i]] = levels[names[i]] <= n end end
+level(3)
+local function start(...)
+  if select('#', ...) == 0 then level(3) end
+  for i = 1, select('#', ...) do
+    local s = tostring((select(i, ...)))
+    local sign, name = s:match("^([+-]?)(%a+)$")
+    local on = sign ~= "-"
+    if name and levels[name] == nil and name:sub(1, 2) == "no" then on, name = false, name:sub(3):gsub("^%-", "") end
+    local param = s:match("^(%a+)=%d+$")
+    if s:match("^%d$") then level(tonumber(s))
+    elseif name and levels[name] then opts[name] = on
+    elseif not (param and params:find(" " .. param .. " ", 1, true)) then error("unknown or malformed optimization flag '" .. s .. "'", 0) end
+  end
+end
 jit = {
-  version = "LuaJIT 2.1.0", version_num = 20199, arch = "x64",
+  version = "LuaJIT 2.1.1795877850", version_num = 20199, arch = "x64",
   os = package.config:sub(1, 1) == "\\" and "Windows" or io.open("/proc/self/stat") and "Linux" or "OSX",
-  -- O++ decides itself what to compile, so these only keep up appearances.
-  on = function(f) if f == nil then on = true end end, off = function(f) if f == nil then on = false end end,
-  flush = function() end, status = function() return on end, opt = { start = function() end },
+  on = setter("on", 1), off = setter("off", 0), flush = setter("flush", 2), opt = { start = start },
+  -- Its events are about how LuaJIT compiles, which O++ does in another way, so none ever come.
+  attach = function() end,
+  security = function(what) return ({ prng = 0, strhash = 1, strid = 0, mcode = 1 })[what] end,
+  status = function()
+    local on, newer = control.state()
+    local t = { "SSE3", "SSE4.1", newer and "BMI2" or nil }
+    for i = 1, #names do if opts[names[i]] then t[#t + 1] = names[i] end end
+    return on, unpack(t)
+  end,
 }
 package.loaded.jit, package.loaded["jit.opt"] = jit, jit.opt
+for _, name in next, { "util", "profile", "zone", "p", "vmdef", "bcsave" } do
+  package.preload["jit." .. name] = function() return load(library, "=[jit]")(control)[name]() end
+end
 
 local create = table.create
+package.path = "./?.lua;/usr/local/share/luajit-2.1/?.lua;/usr/local/share/lua/5.1/?.lua;/usr/local/share/lua/5.1/?/init.lua"
+package.cpath = "./?.so;/usr/local/lib/lua/5.1/?.so;/usr/local/lib/lua/5.1/loadall.so"
 package.preload["table.new"] = function() return function(narr, nhash) return create(narr + 0, nhash + 0) end end
--- shortcut: gives the table's memory back, where LuaJIT keeps it; a native function could too.
-package.preload["table.clear"] = function() return function(t) for k in next, t do t[k] = nil end end end
+package.preload["table.clear"] = function() return clear end
 
+package.preload.ffi = ffi_library
 package.preload["string.buffer"] = function() return load(source, "=[string.buffer]")(native) end
+
+-- What only other versions have, so that programs that look for them find the right version.
+utf8, warn, rawlen, table.pack, table.unpack, table.create, table.setn, string.pack, string.unpack, string.packsize, string.gfind = nil
+math.type, math.tointeger, math.ult, math.maxinteger, math.mininteger, math.mod, coroutine.close, debug.getuservalue, debug.setuservalue, package.searchers = nil
 "#
 
 // Compiled when it is first asked for.
 priv const BUFFER_LUA: str = r#"
-local type, next, error, tostring, select, floor, rawget = type, next, error, tostring, select, math.floor, rawget
-local pack, unpack, sub, byte, char, concat = string.pack, string.unpack, string.sub, string.byte, string.char, table.concat
-local getmetatable, native = debug.getmetatable, ...
-local encode_into
-local function size(n)
-  if n < 0xe0 then return char(n) elseif n < 0x1fe0 then n = n - 0xe0 return char(0xe0 + n // 256, n % 256) end
-  return pack("<BI4", 0xff, n)
-end
-function encode_into(out, v, depth)
-  local t = type(v)
-  if t == "number" then out[#out + 1] = pack("<Bd", 7, v)
-  elseif t == "string" then out[#out + 1] = size(#v + 32) out[#out + 1] = v
-  elseif t == "nil" then out[#out + 1] = "\0"
-  elseif t == "boolean" then out[#out + 1] = v and "\2" or "\1"
-  elseif t == "table" then
-    if depth == 100 then error("too deep to serialize", 0) end
-    local n, rest = #v, 0
-    for k in next, v do if not (type(k) == "number" and k >= 1 and k <= n and floor(k) == k) then rest = rest + 1 end end
-    out[#out + 1] = char(8 + (rest > 0 and 1 or 0) + (n > 0 and 4 or 0))
-    if n > 0 then out[#out + 1] = size(n + 1) end
-    if rest > 0 then out[#out + 1] = size(rest) end
-    for i = 1, n do encode_into(out, rawget(v, i), depth + 1) end
-    if rest > 0 then
-      for k, x in next, v do
-        if not (type(k) == "number" and k >= 1 and k <= n and floor(k) == k) then encode_into(out, k, depth + 1) encode_into(out, x, depth + 1) end
-      end
-    end
-  else error("cannot serialize '" .. t .. "'", 0) end
-end
-local function encode(v) local out = {} encode_into(out, v, 0) return concat(out) end
-
-local function short() error("unexpected end of buffer", 0) end
-local function read_size(s, at)
-  local n = byte(s, at)
-  if not n then short() end
-  if n < 0xe0 then return n, at + 1 end
-  if n < 0xff then return (n - 0xe0) * 256 + (byte(s, at + 1) or short()) + 0xe0, at + 2 end
-  if #s < at + 4 then short() end
-  return unpack("<I4", s, at + 1)
-end
-local function decode_at(s, at, depth)
-  local tag = byte(s, at)
-  if not tag then short() end
-  if tag >= 32 then
-    local n
-    n, at = read_size(s, at)
-    n = n - 32
-    if at + n - 1 > #s then short() end
-    return sub(s, at, at + n - 1), at + n
-  elseif tag == 0 then return nil, at + 1
-  elseif tag == 1 then return false, at + 1
-  elseif tag == 2 then return true, at + 1
-  elseif tag == 6 then if #s < at + 4 then short() end return unpack("<i4", s, at + 1)
-  elseif tag == 7 then if #s < at + 8 then short() end return unpack("<d", s, at + 1)
-  elseif tag >= 8 and tag <= 13 then
-    if depth == 100 then error("too deep to serialize", 0) end
-    local t, n, rest, from = {}, 0, 0, tag >= 12 and 1 or 0
-    at = at + 1
-    if tag >= 10 then n, at = read_size(s, at) end
-    if tag % 2 == 1 then rest, at = read_size(s, at) end
-    for i = from, n - 1 do t[i], at = decode_at(s, at, depth + 1) end
-    for _ = 1, rest do
-      local k, v
-      k, at = decode_at(s, at, depth + 1)
-      if k == nil or k ~= k then error("bad table key in buffer", 0) end
-      v, at = decode_at(s, at, depth + 1)
-      t[k] = v
-    end
-    return t, at
-  end
-  error("unsupported tag in buffer", 0)
-end
-
+local native = ...
+local type, next, tostring, getmetatable = type, next, tostring, debug.getmetatable
 local meta = { __metatable = "buffer", __tostring = native.__tostring, __len = native.__len }
-local new, put, get, skip = native.new, native.put, native.get, native.skip
-local B = { put = put, putf = native.putf, get = get, skip = skip, set = native.set, reset = native.reset, free = native.reset, tostring = native.__tostring }
-meta.__index = B
+local B = {}
+for name, f in next, native do if not string.find("new pack unpack init __tostring __len", name, 1, true) then B[name] = f end end
+B.tostring, meta.__index = native.__tostring, B
 function meta.__concat(a, b)
   if getmetatable(a) == meta then a = tostring(a) end
   if getmetatable(b) == meta then b = tostring(b) end
   return a .. b
 end
-function B:encode(v) return put(self, encode(v)) end
-function B:decode()
-  local s = tostring(self)
-  local v, at = decode_at(s, 1, 0)
-  skip(self, at - 1)
-  return v
-end
-local lib = {}
-function lib.new(size, options)
-  if type(size) == "table" then size, options = nil, size end
-  if options and (options.dict or options.metatable) then error("O++ has no 'dict' and 'metatable' for buffers yet", 2) end
-  return new(meta)
-end
-function lib.encode(...)
-  if select('#', ...) == 0 then error("bad argument #1 to 'encode' (value expected)", 2) end
-  return encode((...))
-end
-function lib.decode(s)
-  if type(s) ~= "string" then s = tostring(s) end
-  local v, at = decode_at(s, 1, 0)
-  if at <= #s then error("left-over data in buffer", 0) end
-  return v
-end
-return lib
+-- As in LuaJIT, a dictionary itself gets the way back from what is in it.
+local ready = setmetatable({}, { __mode = "k" })
+native.init(meta, function(dict, kind)
+  if not ready[dict] then
+    for i = 1, #dict do
+      local v = dict[i]
+      if type(v) == kind then if dict[v] == nil then dict[v] = i - 1 end elseif v ~= false then return end
+    end
+    ready[dict] = true
+  end
+  return true
+end)
+return { new = native.new, encode = native.pack, decode = native.unpack }
 "#

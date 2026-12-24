@@ -1,0 +1,272 @@
+/* LuaJIT's ffi: memory, calls of C functions, and Lua functions that C can call. See lua/ffi.blood.
+   Part of capi.c, as a callback asks the interpreter in the same way as a C module does. */
+#include <errno.h>
+
+/* As in lua/ffi.blood. */
+enum { I8 = 1, U8, I16, U16, I32, U32, I64, F32, F64, BOOL };
+
+uint64_t opp_f_new(uint64_t n, uint64_t align) {
+  void *p = NULL;
+#ifndef _WIN32
+  if (align > 16) { if (posix_memalign(&p, align, n ? n : 1)) return 0; memset(p, 0, n); return (uint64_t)(uintptr_t)p; }
+#endif
+  (void)align;
+  p = calloc(1, n ? n : 1);
+  return (uint64_t)(uintptr_t)p;
+}
+#define READ(T) { T x; memcpy(&x, p, sizeof x); return (uint64_t)x; }
+uint64_t opp_f_peek(uint64_t at, uint32_t kind) {
+  const void *p = (const void *)(uintptr_t)at;
+  switch (kind) {
+    case I8: READ(int8_t) case U8: READ(uint8_t) case I16: READ(int16_t) case U16: READ(uint16_t)
+    case I32: READ(int32_t) case U32: READ(uint32_t)
+    case F32: { float x; double d; uint64_t r; memcpy(&x, p, 4); d = x; memcpy(&r, &d, 8); return r; }
+    case BOOL: { uint8_t x; memcpy(&x, p, 1); return x != 0; }
+    default: READ(uint64_t)
+  }
+}
+void opp_f_poke(uint64_t at, uint32_t kind, uint64_t v) {
+  static const uint8_t size[] = { 0, 1, 1, 2, 2, 4, 4, 8, 4, 8, 1 };
+  if (kind == F32) { double d; float x; memcpy(&d, &v, 8); x = (float)d; v = 0; memcpy(&v, &x, 4); }
+  memcpy((void *)(uintptr_t)at, &v, size[kind]);
+}
+void opp_f_copy(uint64_t to, uint64_t from, uint64_t n) { if (n) memmove((void *)(uintptr_t)to, (void *)(uintptr_t)from, n); }
+void opp_f_fill(uint64_t to, uint64_t n, int32_t c) { if (n) memset((void *)(uintptr_t)to, c, n); }
+uint64_t opp_f_strlen(uint64_t at) { return strlen((const char *)(uintptr_t)at); }
+
+uint64_t opp_f_single(uint64_t x) { double d; float f; uint32_t r; memcpy(&d, &x, 8); f = (float)d; memcpy(&r, &f, 4); return r; }
+uint64_t opp_f_double(uint64_t x) { double d; float f; memcpy(&f, &x, 4); d = f; memcpy(&x, &d, 8); return x; }
+
+/* What a `string.buffer` has; see lua/buffer.blood. Those that can run out of memory give 0 then, and the others 1. */
+typedef struct { uint8_t *text; uint64_t cap, read, end; } Buf;
+#define B Buf *b = (Buf *)(uintptr_t)at
+uint64_t opp_b_new(void) { return (uint64_t)(uintptr_t)calloc(1, sizeof(Buf)); }
+void opp_b_clear(uint64_t at) { B; free(b->text); memset(b, 0, sizeof *b); }
+void opp_b_free(uint64_t at) { opp_b_clear(at); free((void *)(uintptr_t)at); }
+uint64_t opp_b_room(uint64_t at, uint64_t n) {
+  B;
+  if (b->cap - b->end >= n) return 1;
+  /* What was read makes room, unless it is too little to be worth it. */
+  if (b->read > b->cap / 8) {
+    memmove(b->text, b->text + b->read, b->end - b->read);
+    b->end -= b->read;
+    b->read = 0;
+    if (b->cap - b->end >= n) return 1;
+  }
+  uint64_t cap = b->cap ? b->cap : 32;
+  if (n > 0x7fffff00 || b->end + n > 0x7fffff00) return 0;
+  while (cap - b->end < n) cap *= 2;
+  uint8_t *p = realloc(b->text, cap);
+  if (!p) return 0;
+  b->text = p;
+  b->cap = cap;
+  return 1;
+}
+uint64_t opp_b_put(uint64_t at, const uint8_t *s, uint64_t n) {
+  B;
+  if (b->cap - b->end < n && !opp_b_room(at, n)) return 0;
+  if (n) memcpy(b->text + b->end, s, n);
+  b->end += n;
+  return 1;
+}
+uint64_t opp_b_from(uint64_t at, uint64_t from, uint64_t n) { return opp_b_put(at, (const uint8_t *)(uintptr_t)from, n); }
+static uint64_t put_int(uint64_t at, int64_t x) {
+  char t[40];
+  int i = sizeof t;
+  /* Numbers are doubles there, and shown with 14 digits. */
+  if (x >= 100000000000000 || x <= -100000000000000) return opp_b_put(at, (uint8_t *)t, (uint64_t)snprintf(t, sizeof t, "%.14g", (double)x));
+  uint64_t u = x < 0 ? 0 - (uint64_t)x : (uint64_t)x;
+  do t[--i] = (char)('0' + u % 10); while (u /= 10);
+  if (x < 0) t[--i] = '-';
+  return opp_b_put(at, (uint8_t *)t + i, sizeof t - (uint64_t)i);
+}
+uint64_t opp_b_skip(uint64_t at, int64_t n) {
+  B;
+  if (n < 0) return 0;
+  b->read = (uint64_t)n < b->end - b->read ? b->read + (uint64_t)n : b->end;
+  if (b->read == b->end) b->read = b->end = 0;
+  return 1;
+}
+uint64_t opp_b_reset(uint64_t at) { B; b->read = b->end = 0; return 1; }
+/* The same for compiled loops: the arguments are c[1] and so on, and the result goes to c[0]. */
+static void loop_put(uint64_t *c) { c[0] = opp_b_from(c[1], c[2], c[3]); }
+static void loop_int(uint64_t *c) { c[0] = put_int(c[1], (int64_t)c[2]); }
+static void loop_skip(uint64_t *c) { c[0] = opp_b_skip(c[1], (int64_t)c[2]); }
+static void loop_reset(uint64_t *c) { c[0] = opp_b_reset(c[1]); }
+uint64_t opp_b_at(uint32_t which) {
+  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset };
+  return (uint64_t)(uintptr_t)all[which];
+}
+
+static __thread int last_error;
+int32_t opp_f_errno(int32_t set, int32_t v) { int old = last_error; if (set) last_error = v; return old; }
+
+/* `sig` says where each of the `n` words goes: i, an integer register; d, a floating-point one; s, the stack. Two words
+   after a 2 go into registers together or not at all. `kind` is I or D when both result registers are of that class. */
+#define MAX_WORDS 128
+typedef struct { uint64_t fn, n, w[MAX_WORDS]; char kind, sig[2 * MAX_WORDS]; uint64_t out[4]; } Call;
+
+static void do_call(Call *c) {
+  void *fn = (void *)(uintptr_t)c->fn;
+  uint64_t s[MAX_WORDS] = { 0 }, k = 0;
+  errno = last_error;
+#ifdef _WIN32
+  /* A variadic call has each of the first four in both kinds of register. */
+  double f[4];
+  for (; k < c->n; k++) s[k] = c->w[k];
+  memcpy(f, s, sizeof f);
+#define HEAD f[0], f[1], f[2], f[3]
+#define S4(i) s[i], s[i + 1], s[i + 2], s[i + 3]
+#define S16(i) S4(i), S4(i + 4), S4(i + 8), S4(i + 12)
+#define GO(T) (k <= 4 ? ((T (*)(double, ...))fn)(HEAD) : k <= 8 ? ((T (*)(double, ...))fn)(HEAD, S4(4)) \
+  : k <= 20 ? ((T (*)(double, ...))fn)(HEAD, S16(4)) \
+  : ((T (*)(double, ...))fn)(HEAD, S16(4), S16(20), S16(36), S16(52), S16(68), S16(84), S16(100), S4(116), S4(120), S4(124)))
+  if (c->kind == 'D') { double d = GO(double); memcpy(&c->out[2], &d, 8); } else c->out[0] = GO(uint64_t);
+#else
+  typedef struct { uint64_t w[8]; } S8;
+  typedef struct { uint64_t w[32]; } S32;
+  typedef struct { uint64_t w[MAX_WORDS]; } SAll;
+  typedef struct { uint64_t a, b; } II;
+  typedef struct { uint64_t a; double b; } ID;
+  typedef struct { double a, b; } DD;
+  uint64_t g[6] = { 0 }, ng = 0, nf = 0, ns = 0;
+  double f[8] = { 0 };
+  int both = 0;
+  for (const char *p = c->sig; *p; p++) {
+    char where = *p;
+    if (where == '2') {
+      uint64_t ints = (p[1] == 'i') + (p[2] == 'i');
+      both = ng + ints <= 6 && nf + 2 - ints <= 8 ? 0 : 2;
+      continue;
+    }
+    if (both > 0) { where = 's'; both--; }
+    if (where == 'i' && ng < 6) g[ng++] = c->w[k++];
+    else if (where == 'd' && nf < 8) memcpy(&f[nf++], &c->w[k++], 8);
+    else s[ns++] = c->w[k++];
+  }
+#define HEAD g[0], g[1], g[2], g[3], g[4], g[5], f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]
+  /* A struct this big goes on the stack, which is where the words that are left belong. */
+#define GO(T) (ns == 0 ? ((T (*)(uint64_t, ...))fn)(HEAD) : ns <= 8 ? ((T (*)(uint64_t, ...))fn)(HEAD, *(S8 *)s) \
+  : ns <= 32 ? ((T (*)(uint64_t, ...))fn)(HEAD, *(S32 *)s) : ((T (*)(uint64_t, ...))fn)(HEAD, *(SAll *)s))
+  if (c->kind == 'I') { II r = GO(II); c->out[0] = r.a; c->out[1] = r.b; }
+  else if (c->kind == 'D') { DD r = GO(DD); memcpy(&c->out[2], &r, 16); }
+  else { ID r = GO(ID); c->out[0] = r.a; memcpy(&c->out[2], &r.b, 8); }
+#endif
+  last_error = errno;
+}
+/* A call as machine code makes it: c[0] is the function and then what it returned, 1 to 6 are the arguments, 7 has the
+   result's kind, or 0, how many arguments there are, and a bit for each that is a float. */
+void opp_f_direct(uint64_t *c) {
+  void *fn = (void *)(uintptr_t)c[0];
+  uint64_t n = c[7] >> 8 & 255, floats = c[7] >> 16, x;
+  struct { uint64_t a; double b; } r = { 0, 0 };
+  errno = last_error;
+#ifdef _WIN32
+  double f[6] = { 0 };
+  memcpy(f, c + 1, n * 8);
+  (void)floats;
+  if ((c[7] & 255) == F32 || (c[7] & 255) == F64) r.b = ((double (*)(double, ...))fn)(f[0], f[1], f[2], f[3], f[4], f[5]);
+  else r.a = ((uint64_t (*)(double, ...))fn)(f[0], f[1], f[2], f[3], f[4], f[5]);
+#else
+  typedef struct { uint64_t a; double b; } ID;
+  uint64_t g[6] = { 0 }, ng = 0, nf = 0;
+  double f[6] = { 0 };
+  for (uint64_t i = 0; i < n; i++) if (floats >> i & 1) memcpy(&f[nf++], &c[1 + i], 8); else g[ng++] = c[1 + i];
+  ID q = ((ID (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, double, double, double, double, double, double))fn)
+    (g[0], g[1], g[2], g[3], g[4], g[5], f[0], f[1], f[2], f[3], f[4], f[5]);
+  r.a = q.a; r.b = q.b;
+#endif
+  last_error = errno;
+  memcpy(&x, &r.b, 8);
+  switch (c[7] & 255) {
+    case I8: x = (uint64_t)(int8_t)r.a; break;
+    case U8: x = (uint8_t)r.a; break;
+    case I16: x = (uint64_t)(int16_t)r.a; break;
+    case U16: x = (uint16_t)r.a; break;
+    case I32: x = (uint64_t)(int32_t)r.a; break;
+    case U32: x = (uint32_t)r.a; break;
+    case F32: x = opp_f_double(x); break;
+    case F64: break;
+    case BOOL: x = (r.a & 255) != 0; break;
+    default: x = r.a;
+  }
+  c[0] = x;
+}
+uint64_t opp_f_direct_at(void) { return (uint64_t)(uintptr_t)opp_f_direct; }
+
+static __thread Call waiting;
+/* What a call runs on a stack of its own, so that C can call Lua from there. */
+static int run_waiting(lua_State *L) {
+  Call c = waiting;
+  (void)L;
+  do_call(&c);
+  memcpy(waiting.out, c.out, sizeof c.out);
+  return 0;
+}
+/* Makes the call, or, to `wait`, prepares it and returns the C function that will. */
+uint64_t opp_f_call(uint64_t fn, const char *sig, const uint64_t *w, uint64_t n, uint64_t *out, int32_t wait) {
+  Call here, *c = wait ? &waiting : &here;
+  if (n > MAX_WORDS) n = MAX_WORDS;
+  c->fn = fn;
+  c->n = n;
+  memcpy(c->w, w, n * 8);
+  c->kind = sig[0];
+  snprintf(c->sig, sizeof c->sig, "%s", sig + 1);
+  memset(c->out, 0, sizeof c->out);
+  if (wait) return (uint64_t)(uintptr_t)run_waiting;
+  do_call(c);
+  memcpy(out, c->out, sizeof c->out);
+  return 0;
+}
+void opp_f_result(uint64_t *out) { memcpy(out, waiting.out, sizeof waiting.out); }
+
+/* Callbacks: one function for each, all that a new one needs is its number. */
+#if SUPPORTED
+typedef struct { uint64_t a; double b; } Back;
+static Back call_back(uint64_t number, uint64_t *g, double *f, uint64_t *s) {
+  Back r = { 0, 0 };
+  int e = errno;
+  if (!cur) { fputs("opp: C called back into Lua from outside of a call of it\n", stderr); abort(); }
+  uint64_t *q = cur->r;
+  q[1] = number;
+  q[2] = (uint64_t)(uintptr_t)g;
+  q[3] = (uint64_t)(uintptr_t)f;
+  q[4] = (uint64_t)(uintptr_t)s;
+  q[5] = (uint64_t)(uintptr_t)&r;
+  ask(cur, C_CALLBACK);
+  errno = e;
+  return *(volatile Back *)&r;
+}
+#define EIGHT(X, a, b) X(a, b, 0) X(a, b, 1) X(a, b, 2) X(a, b, 3) X(a, b, 4) X(a, b, 5) X(a, b, 6) X(a, b, 7)
+#define ALL64(X, a) EIGHT(X, a, 0) EIGHT(X, a, 1) EIGHT(X, a, 2) EIGHT(X, a, 3) EIGHT(X, a, 4) EIGHT(X, a, 5) EIGHT(X, a, 6) EIGHT(X, a, 7)
+#ifdef _WIN32
+/* Argument i is in g[i], or in f[i] if it is a float among the first four. The caller has left room for those before the rest. */
+uint64_t opp_win_back(uint64_t number, uint64_t *g, double *f) {
+  Back r = call_back(number, g, f, g + 4);
+  f[0] = r.b;
+  return r.a;
+}
+extern char opp_win_backs[];
+#define ONE(a, b, c) "movl $0" #a #b #c ",%eax\njmp opp_win_go\n.p2align 4\n"
+__asm__(
+  ".text\n.p2align 4\nopp_win_go:\nmovq %rcx,8(%rsp)\nmovq %rdx,16(%rsp)\nmovq %r8,24(%rsp)\nmovq %r9,32(%rsp)\nsubq $88,%rsp\n"
+  "movsd %xmm0,40(%rsp)\nmovsd %xmm1,48(%rsp)\nmovsd %xmm2,56(%rsp)\nmovsd %xmm3,64(%rsp)\n"
+  "movl %eax,%ecx\nleaq 96(%rsp),%rdx\nleaq 40(%rsp),%r8\ncall opp_win_back\nmovsd 40(%rsp),%xmm0\naddq $88,%rsp\nret\n"
+  ".p2align 4\n.globl opp_win_backs\nopp_win_backs:\n" ALL64(ONE, 0) ALL64(ONE, 1) ALL64(ONE, 2) ALL64(ONE, 3));
+uint64_t opp_f_back(uint64_t number) { return number < 256 ? (uint64_t)(uintptr_t)(opp_win_backs + 16 * number) : 0; }
+#else
+typedef struct { uint64_t w[16]; } Rest;
+#define ONE(a, b, c) static Back back_##a##b##c(uint64_t g0, uint64_t g1, uint64_t g2, uint64_t g3, uint64_t g4, uint64_t g5, \
+    double f0, double f1, double f2, double f3, double f4, double f5, double f6, double f7, Rest s) { \
+  uint64_t g[] = { g0, g1, g2, g3, g4, g5 }; double f[] = { f0, f1, f2, f3, f4, f5, f6, f7 }; \
+  return call_back(0##a##b##c, g, f, s.w); }
+#define NAME(a, b, c) back_##a##b##c,
+ALL64(ONE, 0) ALL64(ONE, 1) ALL64(ONE, 2) ALL64(ONE, 3)
+uint64_t opp_f_back(uint64_t number) {
+  static void *const all[] = { ALL64(NAME, 0) ALL64(NAME, 1) ALL64(NAME, 2) ALL64(NAME, 3) };
+  return number < sizeof all / sizeof *all ? (uint64_t)(uintptr_t)all[number] : 0;
+}
+#endif
+#else
+uint64_t opp_f_back(uint64_t number) { (void)number; return 0; }
+#endif

@@ -1,0 +1,783 @@
+/// The native half of LuaJIT's `ffi`; the rest is in `ffi_lua.blood`.
+///
+/// A piece of C data is a userdata whose metatable is its C type. What fits 8 bytes is in `Udata.data` itself, a
+/// floating-point number as an f64; of an array or a struct that is the address, and it is freed with the userdata if
+/// `size` isn't 0. `user[0]` is the finalizer.
+namespace opp
+
+/// `Udata.kind` of C data.
+pub const UD_CDATA: u32 = 0xCD
+
+/// Tags that only constants of functions being loaded have: `1LL`, `1ULL` and `1i`.
+pub const K_I64: u32 = 14
+pub const K_U64: u32 = 15
+pub const K_IMAG: u32 = 16
+
+/// Kinds of memory, as in native/ffi.c.
+priv const M_I64: u32 = 7
+priv const M_F32: u32 = 8
+priv const M_F64: u32 = 9
+priv const M_BOOL: u32 = 10
+
+pub fn Vm.is_cdata(vm: Vm, v: Value) -> bool { v.tag == UDATA && vm.uds[v.bits].kind == UD_CDATA }
+
+/// Whether `a == b` needs `__eq` though they are of different types: C data can equal nil and numbers.
+@inline
+pub fn Vm.mixed_eq(vm: Vm, a: Value, b: Value) -> bool { (a.tag == UDATA) != (b.tag == UDATA) && (vm.is_cdata(a) || vm.is_cdata(b)) }
+
+/// Function `name` of `ffi_lua.blood`, which is loaded if it has not been.
+pub fn Vm.ffi_hook(mut vm: Vm, name: str) -> Value needs { Sys } fails { Throw } {
+    let reg = vm.registry.to_u64()
+    if vm.field(reg, "ffi").is_nil() {
+        let b = vm.make_lib(FFI, N_FFI)
+        let text = std.bytes.Bytes.new()
+        text.push_str(FFI_LUA)
+        vm.mode.wraps = true
+        let f = try { vm.load(move text, "=[ffi]", true, false)? } catch { Throw { .. } => VNIL }
+        vm.mode.wraps = false
+        if f.is_nil() { fail Throw {} }
+        let hooks = vm.call1(f, Value.obj(TAB, b.to_u32()), VNIL)?
+        vm.set_field(vm.registry.to_u64(), "ffi", hooks)
+        vm.area[CALL_BACKS + 1] = vm.field(hooks.bits, "types").bits
+        let name = vm.str("__new")
+        vm.set_field(hooks.bits, "new_name", name)
+        vm.area[CALL_BACKS + 2] = name.bits
+    }
+    let h = vm.field(vm.registry.to_u64(), "ffi")
+    vm.field(h.bits, name)
+}
+
+/// Makes C data of the marked constants of the functions just loaded.
+pub fn Vm.wide_constants(mut vm: Vm, f: Value, placed: [u32]) needs { Sys } fails { Throw } {
+    let any = false
+    for id in placed { let h = vm.hot[id]; for j in h.k..h.k + h.nk { if vm.k[j].tag >= K_I64 { any = true } } }
+    if !any { return }
+    if !vm.mode.binary { fail vm.throw_str("bad binary format (LuaJIT's numbers)") }
+    let pin = vm.pin(f)
+    let ok = try { vm.make_wide(placed)?; true } catch { Throw { .. } => false }
+    vm.unpin(pin)
+    if !ok { fail Throw {} }
+}
+priv fn Vm.make_wide(mut vm: Vm, placed: [u32]) needs { Sys } fails { Throw } {
+    for id in placed {
+        let h = vm.hot[id]
+        for j in h.k.to_u64()..(h.k + h.nk).to_u64() {
+            let v = vm.k[j]
+            if v.tag < K_I64 { continue }
+            let make = vm.ffi_hook("literal")?
+            let x = if v.tag == K_IMAG { Value.float(std.f64.from_bits(v.bits)) } else { Value.int(v.bits.to_i64()) }
+            let d = vm.call1(make, x, Value.int((v.tag - K_I64).to_i64()))?
+            vm.shade(d)
+            vm.k[j] = d
+            // For `string.dump`.
+            vm.uds[d.bits].user.push(VNIL)
+            vm.uds[d.bits].user.push(Value.int(v.tag.to_i64()))
+            vm.uds[d.bits].user.push(Value.int(v.bits.to_i64()))
+        }
+    }
+}
+
+/// Constant `v` as it was before.
+pub fn Vm.unwide(vm: Vm, v: Value) -> Value {
+    if v.tag != UDATA || vm.uds[v.bits].user.len() < 3 { return v }
+    Value { tag: vm.uds[v.bits].user[1].bits.to_u32(), bits: vm.uds[v.bits].user[2].bits }
+}
+
+/// An integer argument for `string.format`, which can be a 64-bit one.
+pub fn Vm.need_wide(mut vm: Vm, a: Args, i: u64) -> i64 fails { Throw } {
+    let v = vm.arg(a, i)
+    if vm.is_cdata(v) && !vm.field(vm.uds[v.bits].meta.to_u64(), "wide").is_nil() { return vm.uds[v.bits].data.to_i64() }
+    vm.need_int(a, i)?
+}
+
+/// `bit` function `op` if one of the arguments is C data: whether it was.
+pub fn Vm.wide_bits(mut vm: Vm, a: Args, op: u32) -> bool needs { Sys } fails { Throw } {
+    let any = false
+    for i in 1..a.n + 1 { if vm.is_cdata(vm.arg(a, i)) { any = true } }
+    if !any { return false }
+    if vm.fast_bits(a, op) is .Some(v) { let p = vm.x.top; vm.ensure(p)?; vm.put(p, v); return true }
+    let f = vm.ffi_hook("bit")?
+    let p = vm.x.top
+    vm.ensure(p + a.n + 2)?
+    vm.put(p, f)
+    vm.put(p + 1, Value.int(op.to_i64()))
+    for i in 1..a.n + 1 { let v = vm.arg(a, i); vm.put(p + 1 + i, v) }
+    vm.x.top = p + 2 + a.n
+    let _ = vm.call_at(p, a.n + 1, 1)?
+    vm.x.top = p
+    true
+}
+
+const FFI: str = "new ref data num ctype peek poke copy fill string text gc call open find errno toint u64 fail thunk size unset round library make chars cast copies fills istype"
+
+/// The address that argument `i` means: of C data its own, else a number.
+priv fn Vm.place(mut vm: Vm, a: Args, i: u64) -> u64 fails { Throw } {
+    let v = vm.arg(a, i)
+    if v.tag == UDATA { return vm.uds[v.bits].data }
+    vm.need_int(a, i)?.to_u64()
+}
+
+/// As the processor converts: what doesn't fit gives 2^63.
+priv fn trunc(x: f64, unsigned: bool) -> i64 {
+    let low = -9223372036854775808
+    if x >= -9223372036854775808.0 && x < 9223372036854775808.0 { return x.to_i64() }
+    if unsigned && x >= 9223372036854775808.0 && x < 18446744073709551616.0 { return (x - 9223372036854775808.0).to_i64() ^ low }
+    low
+}
+@overflow(wrap)
+priv fn low(x: i64) -> i32 { ((x << 32) >> 32).to_i32() }
+priv fn as_whole(v: Value) -> i64 { if v.tag == FLT { trunc(v.as_float(), false) } else if v.tag == INT { v.as_int() } else if v.tag == TRUE { 1 } else { 0 } }
+
+/// Bytes at `kind` as Lua has them.
+priv fn from_mem(bits: u64, kind: u32) -> Value {
+    if kind == M_F32 || kind == M_F64 { Value.float(std.f64.from_bits(bits)) }
+    else if kind == M_BOOL { Value.bool(bits != 0) }
+    else { Value.int(bits.to_i64()) }
+}
+/// And back.
+priv fn to_mem(v: Value, kind: u32) -> u64 {
+    if kind == M_F32 || kind == M_F64 { to_float(if v.is_num() { v } else { Value.int(as_whole(v)) }).to_bits() }
+    else if kind == M_BOOL { if v.falsy() { 0 } else { 1 } }
+    else { as_whole(v).to_u64() }
+}
+
+@overflow(wrap)
+fn Vm.ffi(mut vm: Vm, a: Args, op: u32) -> u64 needs { Sys } fails { Throw } {
+    match op {
+        0 => {
+            let ct = vm.need_table(a, 1)?
+            let n = vm.need_int(a, 2)?.to_u64()
+            let align = vm.need_int(a, 3)?.to_u64()
+            if n > 0x7fffffff { fail vm.error("size of C type is unknown or too large") }
+            vm.c_tidy()
+            vm.fits(n, vm.x.top)?
+            let at = Native.f_new(n, align)
+            if at == 0 { fail vm.error("not enough memory") }
+            let u = vm.new_udata(UD_CDATA, at, ct.to_u32())
+            vm.t.fresh += n
+            // Even an empty one has a block to free.
+            vm.uds[u.bits].size = std.num.max(n, 1)
+            vm.ret(a, u)
+        }
+        1 => {
+            let ct = vm.need_table(a, 1)?
+            let v = vm.arg(a, 2)
+            let u = vm.new_udata(UD_CDATA, if v.tag == FLT { v.bits } else { as_whole(v).to_u64() }, ct.to_u32())
+            vm.ret(a, u)
+        }
+        2 => { let p = vm.place(a, 1)?; vm.ret(a, Value.int(p.to_i64())) }
+        3 => { let p = vm.place(a, 1)?; vm.ret(a, Value.float(std.f64.from_bits(p))) }
+        4 => { let v = vm.arg(a, 1); vm.ret(a, if vm.is_cdata(v) { Value.obj(TAB, vm.uds[v.bits].meta) } else { VNIL }) }
+        5 | 6 => {
+            let p = vm.place(a, 1)?
+            let kind = vm.need_int(a, 2)?.to_u32()
+            if a.n >= 3 { p += (as_whole(vm.arg(a, 3)) * if a.n >= 4 { as_whole(vm.arg(a, 4)) } else { 1 }).to_u64() }
+            if op == 5 { return vm.ret(a, from_mem(Native.f_peek(p, kind), kind)) }
+            Native.f_poke(p, kind, to_mem(vm.arg(a, 5), kind))
+            0
+        }
+        7 => { let to = vm.place(a, 1)?; let from = vm.place(a, 2)?; Native.f_copy(to, from, vm.need_int(a, 3)?.to_u64()); 0 }
+        8 => { let to = vm.place(a, 1)?; let n = vm.need_int(a, 2)?.to_u64(); Native.f_fill(to, n, low(as_whole(vm.arg(a, 3)))); 0 }
+        9 => {
+            let p = vm.place(a, 1)?
+            let n = if vm.arg(a, 2).none_or_nil() { Native.f_strlen(p) } else { vm.need_int(a, 2)?.to_u64() }
+            vm.fits(n, vm.x.top)?
+            let s = vm.c_string(p, n)
+            vm.ret(a, s)
+        }
+        10 => { let s = vm.need_str(a, 1)?; let p = vm.c_text(s.bits); vm.ret(a, Value.int(p.to_i64())) }
+        11 => {
+            let u = vm.arg(a, 1).bits
+            let f = vm.arg(a, 2)
+            vm.uds[u].user.clear()
+            if !f.none_or_nil() {
+                vm.shade(f)
+                vm.uds[u].user.push(f)
+                if !vm.uds[u].fin && !vm.gc.closing { vm.uds[u].fin = true; vm.gc.fin.push(vm.arg(a, 1)) }
+            }
+            0
+        }
+        12 => vm.ffi_call(a)?,
+        13 => {
+            let h = Native.c_open(vm.text(vm.need_str(a, 1)?.bits.to_u32()), !vm.arg(a, 2).falsy() && vm.arg(a, 2).tag != ABSENT)
+            if h != 0 { return vm.ret(a, Value.int(h.to_i64())) }
+            let why = vm.str(Native.c_why())
+            vm.ret2(a, VNIL, why)
+        }
+        14 => {
+            let p = Native.c_find(vm.need_int(a, 1)?.to_u64(), vm.text(vm.need_str(a, 2)?.bits.to_u32()))
+            if p != 0 { return vm.ret(a, Value.int(p.to_i64())) }
+            let why = vm.str(Native.c_why())
+            vm.ret2(a, VNIL, why)
+        }
+        15 => { let set = a.n >= 1; let e = Native.f_errno(set, if set { low(as_whole(vm.arg(a, 1))) } else { 0 }); vm.ret(a, Value.int(e.to_i64())) }
+        16 => { let v = vm.arg(a, 1); vm.ret(a, Value.int(if v.tag == FLT { trunc(v.as_float(), a.n >= 2 && !vm.arg(a, 2).falsy()) } else { as_whole(v) })) }
+        17 => {
+            // On unsigned numbers: / and %, <, as a double, and as text.
+            let x = as_whole(vm.arg(a, 2)).to_u64()
+            let y = as_whole(vm.arg(a, 3)).to_u64()
+            vm.ret(a, match vm.need_int(a, 1)? {
+                0 => Value.int((x / y).to_i64()),
+                1 => Value.int((x % y).to_i64()),
+                2 => Value.bool(x < y),
+                3 => Value.float(x.to_f64()),
+                _ => { let s = "$x"; vm.str(s) }
+            })
+        }
+        18 => {
+            // An error where the program called into the library.
+            let msg = vm.need_str(a, 1)?
+            let own = vm.s.intern(b"=[ffi]")
+            vm.buf.clear()
+            let i = vm.x.frames.len()
+            while i > 0 {
+                i -= 1
+                let f = vm.x.frames[i]
+                if f.kind == K_LUA && vm.protos[vm.clos[f.cl].proto].source != own { vm.push_where(f); break }
+            }
+            vm.buf.push_bytes(vm.s.view(msg.bits))
+            let v = Value.string(vm.s.intern(vm.buf))
+            fail vm.throw(v)
+        }
+        19 => { vm.area[CALL_BACKS] = vm.need_int(a, 2)?.to_u64(); if vm.arg(a, 1).tag == NIL { return 0 }; let p = Native.f_back(vm.need_int(a, 1)?.to_u64()); vm.ret(a, Value.int(p.to_i64())) }
+        20 => { let v = vm.arg(a, 1); vm.ret(a, Value.int(vm.uds[v.bits].size.to_i64())) }
+        // The block belongs to something else from now on.
+        21 => { let v = vm.arg(a, 1); vm.uds[v.bits].size = 0; 0 }
+        23 => { let f = vm.ffi_hook("lib")?; let l = vm.call1(f, VNIL, VNIL)?; vm.ret(a, l) }
+        24 => {
+            let t = vm.c_type(vm.arg(a, 1))
+            if t != 0 { let v = vm.c_make(t, Args { base: a.base + 1, n: a.n - 1 })?; if !v.is_nil() { return vm.ret(a, v) } }
+            vm.c_slow(a, "make")?
+        }
+        25 => {
+            let (v, n) = (vm.arg(a, 1), vm.arg(a, 2))
+            if vm.is_cdata(v) && (n.tag == INT || n.none_or_nil()) && vm.uds[v.bits].data != 0 {
+                let c = vm.t.v[vm.uds[v.bits].meta].get_int(C_ITEM)
+                if c.tag == INT && c.bits >> 16 == 1 && c.bits & 255 <= 2 && (n.tag == INT && n.bits < 1 << 31 || n.tag != INT && vm.t.v[vm.uds[v.bits].meta].get_int(C_POINTER).tag == TRUE) {
+                    let p = vm.uds[v.bits].data
+                    let len = if n.tag == INT { n.bits } else { Native.f_strlen(p) }
+                    vm.fits(len, vm.x.top)?
+                    let s = vm.c_string(p, len)
+                    return vm.ret(a, s)
+                }
+            }
+            vm.c_slow(a, "chars")?
+        }
+        26 => {
+            let t = vm.c_type(vm.arg(a, 1))
+            if t != 0 && a.n >= 2 { if vm.c_cast(t, vm.arg(a, 2)) is .Some(x) { let v = if vm.is_cdata(vm.arg(a, 2)) && vm.uds[vm.arg(a, 2).bits].meta == t { vm.arg(a, 2) } else { vm.new_udata(UD_CDATA, x, t) }; return vm.ret(a, v) } }
+            vm.c_slow(a, "cast")?
+        }
+        27 => {
+            let (to, from, n) = (vm.arg(a, 1), vm.arg(a, 2), vm.arg(a, 3))
+            if vm.has_address(to) && vm.has_address(from) && n.tag == INT && n.bits < 1 << 32 { Native.f_copy(vm.uds[to.bits].data, vm.uds[from.bits].data, n.bits); return 0 }
+            let _ = vm.c_slow(a, "copies")?
+            0
+        }
+        28 => {
+            let (to, n, c) = (vm.arg(a, 1), vm.arg(a, 2), vm.arg(a, 3))
+            if vm.has_address(to) && n.tag == INT && n.bits < 1 << 32 && (c.tag == INT || c.none_or_nil()) { Native.f_fill(vm.uds[to.bits].data, n.bits, if c.tag == INT { low(c.as_int()) } else { 0 }); return 0 }
+            let _ = vm.c_slow(a, "fills")?
+            0
+        }
+        29 => {
+            let t = vm.c_type(vm.arg(a, 1))
+            if t != 0 && a.n >= 2 { if vm.is_type(t, vm.arg(a, 2)) is .Some(yes) { return vm.ret(a, Value.bool(yes)) } }
+            vm.c_slow(a, "istype")?
+        }
+        _ => { let x = vm.need_num(a, 1)?; vm.ret(a, Value.float(std.f64.from_bits(Native.f_double(Native.f_single(x.to_bits()))))) }
+    }
+}
+
+/// `call(address, signature, wait, words…)`. The signature starts with what comes back: a kind of memory, v for nothing, or
+/// for a struct I, D or x: then the four result registers as integers. The rest is as in native/ffi.c, and f is a d of 4 bytes.
+/// With `wait` C may call Lua.
+fn Vm.ffi_call(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    let at = vm.need_int(a, 1)?.to_u64()
+    if at == 0 { fail vm.error("attempt to call a NULL function") }
+    let s = vm.need_str(a, 2)?
+    let wait = !vm.arg(a, 3).falsy()
+    let sig: [u8; 260] = [0; 260]
+    let w: [u64; 128] = [0; 128]
+    let len = vm.s.len(s.bits)
+    let k: u64 = 0
+    if len > 256 || a.n > 131 { fail vm.error("NYI: cannot call this C function (yet)") }
+    let back = vm.s.view(s.bits)[0]
+    sig[0] = if back == 'I' || back == 'D' { back } else if back == (48 + M_F32).to_u8() || back == (48 + M_F64).to_u8() { 'D' } else { 'x' }
+    for i in 1..len {
+        let c = vm.s.view(s.bits)[i]
+        if c == '2' { sig[i] = c; continue }
+        let v = vm.arg(a, k + 4)
+        // An integer for a floating-point register is what is to be in there.
+        w[k] = if c == 'f' { Native.f_single(to_float(if v.is_num() { v } else { Value.int(as_whole(v)) }).to_bits()) } else if v.tag == FLT { v.bits } else { as_whole(v).to_u64() }
+        sig[i] = if c == 'f' { 'd' } else { c }
+        k += 1
+    }
+    let out: [u64; 4] = [0; 4]
+    if wait {
+        let f = Native.f_call(at, sig[0..len + 1], w[0..k], mut out, true)
+        let id = vm.c_id(f) - C_FIRST
+        let base = vm.x.top + 1
+        vm.ensure(base)?
+        let top = vm.x.top
+        vm.x.top = base
+        let _ = vm.run_c(Args { base, n: 0 }, id)?
+        vm.x.top = top
+        Native.f_result(mut out)
+    } else { let _ = Native.f_call(at, sig[0..len + 1], w[0..k], mut out, false) }
+    if back == 'v' { return 0 }
+    if back == 'I' || back == 'D' || back == 'x' {
+        vm.ensure(a.base + 4)?
+        for i in 0..4 { vm.put(a.base - 1 + i, Value.int(out[i].to_i64())) }
+        return 4
+    }
+    let kind = (back - 48).to_u32()
+    let r = out[0]
+    vm.ret(a, result_of(kind, r, out[2]))
+}
+
+/// A C function's result from `rax` and `xmm0`.
+priv fn result_of(kind: u32, r: u64, x: u64) -> Value needs { Native } {
+    let v = match kind {
+        1 => (r.to_i64() << 56) >> 56
+        2 => (r & 0xff).to_i64()
+        3 => (r.to_i64() << 48) >> 48
+        4 => (r & 0xffff).to_i64()
+        5 => (r.to_i64() << 32) >> 32
+        6 => (r & 0xffffffff).to_i64()
+        10 => (r & 0xff).to_i64()
+        _ => r.to_i64()
+    }
+    if kind == M_F64 { Value.float(std.f64.from_bits(x)) } else if kind == M_F32 { Value.float(std.f64.from_bits(Native.f_double(x))) } else if kind == M_BOOL { Value.bool(v != 0) } else { Value.int(v) }
+}
+
+/// C calls Lua function number `r[1]`; the rest of `r` is where its arguments are and its result goes.
+fn Vm.ffi_back(mut vm: Vm, r: [u64]) needs { Sys } fails { Throw } {
+    let f = vm.ffi_hook("back")?
+    let p = vm.x.top
+    vm.ensure(p + 6)?
+    vm.put(p, f)
+    for i in 1..6 { vm.put(p + i, Value.int(r[i].to_i64())) }
+    vm.x.top = p + 6
+    let _ = vm.call_at(p, 5, 0)?
+    vm.x.top = p
+}
+
+// What needs no Lua. `ffi_lua.blood`'s `access` leaves this for it in a type's table, by number.
+
+/// Of an element, and the table with those of the fields by name: kind in memory, how it is read, whether it is constant,
+/// and its size or where it is. A number is read as it is, some others as C data, of arrays and structs only the address.
+priv const C_ITEM: i64 = 1
+priv const C_FIELDS: i64 = 2
+/// The types of those that are read as C data, the same way.
+priv const C_ITEM_TYPE: i64 = 3
+priv const C_FIELD_TYPES: i64 = 4
+priv const C_FIXED: i64 = 5
+/// 1 for int64_t, 2 for uint64_t.
+priv const C_WIDE_INT: i64 = 6
+/// It is a pointer: one more element is the same type.
+priv const C_STEPS: i64 = 7
+/// A function's result and parameters, a letter each; the parameters' types, and the result's.
+priv const C_SIGNATURE: i64 = 8
+priv const C_PARAMS: i64 = 9
+priv const C_RESULT: i64 = 10
+/// For a pointer: the types whose data can be passed as one, and whether a string can.
+priv const C_ACCEPTS: i64 = 11
+priv const C_TEXT: i64 = 12
+/// Of a library: its functions and constants by name.
+priv const C_SYMBOLS: i64 = 13
+/// Of the type of types: all types by number, and those that a string stood for.
+priv const C_ALL: i64 = 15
+priv const C_PARSED: i64 = 16
+priv const C_POINTER: i64 = 17
+/// In the table with the fields, by number: the metatable from `ffi.metatype`, the names in order if they are simple, and
+/// the size and alignment.
+priv const S_META: i64 = 1
+priv const S_PLAN: i64 = 2
+priv const S_SIZE: i64 = 3
+priv const S_ALIGN: i64 = 4
+
+/// In `Vm.area`: a call for native/ffi.c's `opp_f_direct`, and how many C functions could call back into Lua.
+pub const CALL: u64 = 115
+pub const CALL_BACKS: u64 = 124
+
+@derive(Copy)
+pub struct Spot { pub code: u64, pub kind: u32, pub how: u32, pub fixed: bool, pub item: bool, pub step: i64, pub ty: u32 }
+
+/// Element or field `key` of C data `v`.
+pub fn Vm.spot(vm: Vm, v: Value, key: Value) -> Option<Spot> {
+    if !vm.is_cdata(v) { return .None }
+    let ct = vm.uds[v.bits].meta
+    let code = VNIL
+    let types = VNIL
+    let item = key.is_num()
+    if item { code = vm.t.v[ct].get_int(C_ITEM); types = vm.t.v[ct].get_int(C_ITEM_TYPE) }
+    else if key.tag == STR {
+        let fields = vm.t.v[ct].get_int(C_FIELDS)
+        if fields.tag != TAB { return .None }
+        code = vm.t.v[fields.bits].get_str(key.bits)
+        if code.tag != INT { return .None }
+        let all = vm.t.v[ct].get_int(C_FIELD_TYPES)
+        types = vm.t.v[all.bits].get_str(key.bits)
+    }
+    if code.tag != INT { return .None }
+    let how = (code.bits >> 8 & 15).to_u32()
+    if how != 0 && types.tag != TAB { return .None }
+    .Some(Spot { code: code.bits, kind: (code.bits & 255).to_u32(), how, fixed: code.bits >> 12 & 1 != 0 || vm.t.v[ct].get_int(C_FIXED).tag == TRUE, item, step: code.bits.to_i64() >> 16, ty: types.bits.to_u32() })
+}
+
+@overflow(wrap)
+priv fn Vm.spot_at(vm: Vm, s: Spot, v: Value, key: Value) -> u64 {
+    vm.uds[v.bits].data + (if s.item { as_whole(key) * s.step } else { s.step }).to_u64()
+}
+
+/// `stk[dst] = v[key]` for C data, if it is that simple.
+pub fn Vm.c_index(mut vm: Vm, v: Value, key: Value, dst: u64) -> bool needs { Sys } fails { Throw } {
+    if !vm.is_cdata(v) { let x = vm.symbol(v, key); if x.is_nil() { return false }; vm.put(dst, x); return true }
+    let s = match vm.spot(v, key) { .Some(q) => q, .None => { return false } }
+    let at = vm.spot_at(s, v, key)
+    if s.how == 0 { vm.put(dst, from_mem(Native.f_peek(at, s.kind), s.kind)); return true }
+    let r = vm.new_udata(UD_CDATA, if s.how == 1 { Native.f_peek(at, s.kind) } else { at }, s.ty)
+    vm.put(dst, r)
+    vm.c_made()?
+    true
+}
+/// After new C data is on the stack.
+priv fn Vm.c_made(mut vm: Vm) needs { Sys } fails { Throw } {
+    if vm.t.fresh > vm.t.limit { let top = vm.scratch(); vm.collect_at(top)? }
+}
+
+/// `v[key] = x`, the same way.
+pub fn Vm.c_store(mut vm: Vm, v: Value, key: Value, x: Value) -> bool needs { Native } {
+    let s = match vm.spot(v, key) { .Some(q) => q, .None => { return false } }
+    if s.fixed || s.how == 2 { return false }
+    let bits: u64 = 0
+    if x.is_num() && s.kind != M_BOOL && (s.how == 0 || (vm.t.v[s.ty].get_int(C_WIDE_INT).tag == INT && (x.tag == INT || std.f64.abs(to_float(x)) < 9.0e18))) { bits = to_mem(x, s.kind) }
+    else if s.how == 1 && vm.is_cdata(x) && vm.uds[x.bits].meta == s.ty { bits = vm.uds[x.bits].data }
+    else { return false }
+    let at = vm.spot_at(s, v, key)
+    Native.f_poke(at, s.kind, bits)
+    true
+}
+
+/// The 64-bit integer type of `v`, or 0.
+pub fn Vm.wide_type(vm: Vm, v: Value) -> u32 {
+    if !vm.is_cdata(v) || vm.t.v[vm.uds[v.bits].meta].get_int(C_WIDE_INT).tag != INT { return 0 }
+    vm.uds[v.bits].meta
+}
+pub fn Vm.is_unsigned(vm: Vm, ty: u32) -> bool { ty != 0 && vm.t.v[ty].get_int(C_WIDE_INT).bits == 2 }
+/// As a 64-bit integer, where that is simple.
+priv fn Vm.wide_value(vm: Vm, v: Value) -> Option<u64> {
+    if v.tag == INT { return .Some(v.bits) }
+    if v.tag == FLT { let x = to_float(v); return if std.f64.abs(x) < 9.0e18 { .Some(as_whole(v).to_u64()) } else { .None } }
+    if vm.wide_type(v) == 0 { return .None }
+    .Some(vm.uds[v.bits].data)
+}
+/// Which of the two types a calculation with `a` and `b` has, or 0.
+pub fn Vm.wide_of(vm: Vm, a: Value, b: Value) -> u32 {
+    let x = vm.wide_type(a)
+    let y = vm.wide_type(b)
+    if x == 0 { y } else if y != 0 && vm.is_unsigned(y) { y } else { x }
+}
+
+/// The size of what a pointer that `v` is points to, or 0.
+pub fn Vm.steps(vm: Vm, v: Value) -> i64 {
+    if !vm.is_cdata(v) { return 0 }
+    let s = vm.t.v[vm.uds[v.bits].meta].get_int(C_STEPS)
+    if s.tag == INT { s.bits.to_i64() } else { 0 }
+}
+
+@overflow(wrap)
+pub fn Vm.c_arith(mut vm: Vm, op: u8, a: Value, b: Value, dst: u64) -> bool needs { Sys } fails { Throw } {
+    if a.tag != UDATA && b.tag != UDATA { return false }
+    let ty = vm.wide_of(a, b)
+    let r: u64 = 0
+    if ty == 0 {
+        let step = vm.steps(a)
+        if step == 0 || !b.is_num() || (op != ADD && op != SUB) { return false }
+        let n = as_whole(b) * step
+        r = vm.uds[a.bits].data + (if op == ADD { n } else { 0 - n }).to_u64()
+        ty = vm.uds[a.bits].meta
+    } else {
+        let x = match vm.wide_value(a) { .Some(q) => q, .None => { return false } }
+        let y = match vm.wide_value(b) { .Some(q) => q, .None => { return false } }
+        let un = vm.is_unsigned(ty)
+        match op {
+            ADD => r = x + y,
+            SUB => r = x - y,
+            MUL => r = x * y,
+            UNM => r = 0 - x,
+            DIV | MOD => {
+                if y == 0 || y == 0 - 1 { return false }
+                if un { r = if op == DIV { x / y } else { x % y } }
+                else {
+                    // Towards 0.
+                    let p = if x.to_i64() < 0 { 0 - x } else { x }
+                    let q = if y.to_i64() < 0 { 0 - y } else { y }
+                    let z = if op == DIV { p / q } else { p % q }
+                    r = if (x.to_i64() < 0) != (op == DIV && y.to_i64() < 0) { 0 - z } else { z }
+                }
+            }
+            _ => return false
+        }
+    }
+    let v = vm.new_udata(UD_CDATA, r, ty)
+    vm.put(dst, v)
+    vm.c_made()?
+    true
+}
+
+/// Whether `a < b` (`how` 0), `a <= b` (1) or `a == b` (2), if one is a 64-bit integer.
+pub fn Vm.c_compare(vm: Vm, how: u32, a: Value, b: Value) -> Option<bool> {
+    let ty = vm.wide_of(a, b)
+    if ty == 0 { return .None }
+    let x = match vm.wide_value(a) { .Some(q) => q, .None => { return .None } }
+    let y = match vm.wide_value(b) { .Some(q) => q, .None => { return .None } }
+    if how == 2 { return .Some(x == y) }
+    if vm.is_unsigned(ty) { return .Some(if how == 0 { x < y } else { x <= y }) }
+    .Some(if how == 0 { x.to_i64() < y.to_i64() } else { x.to_i64() <= y.to_i64() })
+}
+
+/// `bnot band bor bxor lshift rshift arshift rol ror`, numbered from 1, with 64-bit integers.
+@overflow(wrap)
+priv fn Vm.fast_bits(mut vm: Vm, a: Args, op: u32) -> Option<Value> {
+    if op == 0 || op > 9 || a.n == 0 { return .None }
+    let ty: u32 = 0
+    let x: u64 = 0
+    for i in 1..a.n + 1 {
+        let v = vm.arg(a, i)
+        // The type of a shift is that of the first one.
+        if op >= 5 && i > 1 { break }
+        if vm.is_cdata(v) && vm.wide_type(v) == 0 { return .None }
+        if v.tag != INT && v.tag != UDATA { return .None }
+        ty = vm.wide_of(if ty == 0 { VNIL } else { vm.arg(a, i - 1) }, v)
+        if ty == 0 { return .None }
+        if i > 1 && vm.is_unsigned(vm.wide_type(vm.arg(a, 1))) { ty = vm.wide_type(vm.arg(a, 1)) }
+    }
+    if a.n > 2 { return .None }
+    x = vm.wide_value(vm.arg(a, 1)) ?? 0
+    if op == 1 { x = ~x } else {
+        if a.n < 2 { return .None }
+        let v = vm.arg(a, 2)
+        if v.tag != INT && vm.wide_type(v) == 0 { return .None }
+        let y = vm.wide_value(v) ?? 0
+        let n = y & 63
+        match op {
+            2 => x &= y,
+            3 => x |= y,
+            4 => x ^= y,
+            5 => x <<= n,
+            6 => x >>= n,
+            7 => x = (x.to_i64() >> n.to_i64()).to_u64(),
+            _ => if n != 0 { let l = if op == 8 { n } else { 64 - n }; x = x << l | x >> (64 - l) }
+        }
+    }
+    .Some(vm.new_udata(UD_CDATA, x, ty))
+}
+
+/// Function or constant `key` of library `v`, if it was used before: that never changes.
+pub fn Vm.symbol(vm: Vm, v: Value, key: Value) -> Value {
+    if v.tag != UDATA || key.tag != STR || !vm.mode.binary { return VNIL }
+    let m = vm.uds[v.bits].meta
+    if m == 0 { return VNIL }
+    let all = vm.t.v[m].get_int(C_SYMBOLS)
+    if all.tag == TAB { vm.t.v[all.bits].get_str(key.bits) } else { VNIL }
+}
+
+priv fn Vm.fields_of(vm: Vm, t: u32) -> u32 { let f = vm.t.v[t].get_int(C_FIELDS); if f.tag == TAB { f.bits.to_u32() } else { 0 } }
+
+/// The type that `v`, a type or the text of one, stands for, or 0.
+pub fn Vm.c_type(vm: Vm, v: Value) -> u32 {
+    let r = VNIL
+    if v.tag == STR {
+        let long = vm.types_of_c()
+        if long != 0 { r = vm.t.v[vm.t.v[long].get_int(C_PARSED).bits].get_str(v.bits) }
+    } else if vm.is_cdata(v) {
+        let all = vm.t.v[vm.uds[v.bits].meta].get_int(C_ALL)
+        if all.tag == TAB { r = vm.t.v[all.bits].get_int(vm.uds[v.bits].data.to_i64()) }
+    }
+    if r.tag == TAB { r.bits.to_u32() } else { 0 }
+}
+priv fn Vm.types_of_c(vm: Vm) -> u32 { vm.area[CALL_BACKS + 1].to_u32() }
+
+/// What the program itself gave for event `ev` of C data `v`, or nil. Neither that metatable nor its `__index` may change.
+pub fn Vm.own_method(vm: Vm, v: Value, ev: u64) -> Value {
+    if ev == M_NEWINDEX || ev == M_GC || ev == M_MODE || ev == M_EQ || ev > M_CALL { return VNIL }
+    let t = vm.uds[v.bits].meta
+    let name = vm.mm[ev].to_u64()
+    if ev == M_CALL {
+        let made = vm.c_type(v)
+        if made != 0 { t = made; name = vm.new_name() }
+    }
+    let f = vm.fields_of(t)
+    if f == 0 { return VNIL }
+    let m = vm.t.v[f].get_int(S_META)
+    if m.tag != TAB || name == 0 { return VNIL }
+    vm.t.v[m.bits].get_str(name)
+}
+priv fn Vm.new_name(vm: Vm) -> u64 { vm.area[CALL_BACKS + 2] }
+/// What goes on with string `key`, which is no field of `v`, or nil.
+pub fn Vm.own_index(vm: Vm, v: Value, key: Value) -> Value {
+    if key.tag != STR || !vm.is_cdata(v) { return VNIL }
+    let f = vm.fields_of(vm.uds[v.bits].meta)
+    if f == 0 || vm.t.v[f].get_str(key.bits).tag != NIL { return VNIL }
+    let h = vm.own_method(v, M_INDEX)
+    // What is missing there too is an error.
+    if h.tag == TAB && vm.t.v[h.bits].get_str(key.bits).is_nil() { VNIL } else { h }
+}
+
+/// Its data is an address: a pointer, an array or a struct.
+fn Vm.has_address(vm: Vm, v: Value) -> bool {
+    if !vm.is_cdata(v) { return false }
+    let t = vm.uds[v.bits].meta
+    vm.t.v[t].get_int(C_POINTER).tag == TRUE || vm.t.v[t].get_int(C_ITEM).tag == INT || vm.fields_of(t) != 0
+}
+priv const C_COMPLEX: i64 = 18
+fn Vm.is_complex(vm: Vm, v: Value) -> bool { vm.t.v[vm.uds[v.bits].meta].get_int(C_COMPLEX).tag == TRUE }
+/// A `complex` of the bits of two doubles.
+fn Vm.new_complex(mut vm: Vm, t: u32, x: u64, y: u64) -> Value needs { Sys } fails { Throw } {
+    vm.c_tidy()
+    let at = Native.f_new(16, 8)
+    if at == 0 { fail vm.error("not enough memory") }
+    Native.f_poke(at, 7, x)
+    Native.f_poke(at + 8, 7, y)
+    let v = vm.new_udata(UD_CDATA, at, t)
+    vm.uds[v.bits].size = 16
+    v
+}
+/// `v` as an address or 64-bit integer of type `t`.
+pub fn Vm.c_cast(vm: Vm, t: u32, v: Value) -> Option<u64> {
+    let wide = vm.t.v[t].get_int(C_WIDE_INT).tag == INT
+    if !wide && vm.t.v[t].get_int(C_POINTER).tag != TRUE { return .None }
+    if vm.is_cdata(v) {
+        let from = vm.uds[v.bits].meta
+        if from == t || vm.wide_type(v) != 0 || vm.t.v[from].get_int(C_POINTER).tag == TRUE || (!wide && vm.has_address(v)) { return .Some(vm.uds[v.bits].data) }
+        return .None
+    }
+    if wide { vm.wide_value(v) } else { .None }
+}
+/// `ffi.istype`, where that is simple.
+pub fn Vm.is_type(vm: Vm, t: u32, v: Value) -> Option<bool> {
+    if !vm.is_cdata(v) { return .Some(false) }
+    let s = vm.uds[v.bits].meta
+    if s == t && vm.t.v[t].get_int(C_ALL).tag != TAB { .Some(true) } else { .None }
+}
+/// The names of the fields of a struct `t` that values in this order go to, and those by name; 0 if it is not that simple.
+pub fn Vm.plan_of(vm: Vm, t: u32) -> (u32, u32) {
+    let f = vm.fields_of(t)
+    if f == 0 || vm.t.v[t].get_int(C_POINTER).tag == TRUE { return (0, 0) }
+    let p = vm.t.v[f].get_int(S_PLAN)
+    if p.tag != TAB { return (0, 0) }
+    let m = vm.t.v[f].get_int(S_META)
+    if m.tag == TAB && vm.t.v[m.bits].get_str(vm.mm[M_GC].to_u64()).tag != NIL { return (0, 0) }
+    (p.bits.to_u32(), f)
+}
+/// An empty struct of type `t`, whose fields are in `f`.
+fn Vm.c_block(mut vm: Vm, t: u32, f: u32) -> Value needs { Native } {
+    let n = vm.t.v[f].get_int(S_SIZE).bits
+    let at = Native.f_new(n, vm.t.v[f].get_int(S_ALIGN).bits)
+    let v = vm.new_udata(UD_CDATA, at, t)
+    vm.t.fresh += n
+    vm.uds[v.bits].size = if at == 0 { 0 } else { std.num.max(n, 1) }
+    v
+}
+/// New data of type `t` with the values in `a`, or nil.
+fn Vm.c_make(mut vm: Vm, t: u32, a: Args) -> Value needs { Sys } fails { Throw } {
+    if vm.t.v[t].get_int(C_WIDE_INT).tag == INT && a.n <= 1 {
+        let x: u64 = 0
+        if a.n == 1 { x = match vm.wide_value(vm.arg(a, 1)) { .Some(q) => q, .None => { return VNIL } } }
+        return vm.new_udata(UD_CDATA, x, t)
+    }
+    let (plan, f) = vm.plan_of(t)
+    if plan == 0 || a.n > 8 { return VNIL }
+    let spots: [u64; 8] = [0; 8]
+    for i in 0..a.n {
+        let v = vm.arg(a, i + 1)
+        let name = vm.t.v[plan].get_int(i.to_i64() + 1)
+        if name.tag != STR || !v.is_num() { return VNIL }
+        spots[i] = vm.t.v[f].get_str(name.bits).bits
+        if spots[i] >> 8 & 15 != 0 || spots[i] & 255 == M_BOOL.to_u64() { return VNIL }
+    }
+    vm.c_tidy()
+    vm.fits(vm.t.v[f].get_int(S_SIZE).bits, vm.x.top)?
+    let r = vm.c_block(t, f)
+    if vm.uds[r.bits].data == 0 { fail vm.error("not enough memory") }
+    for i in 0..a.n { let kind = (spots[i] & 255).to_u32(); Native.f_poke(vm.uds[r.bits].data + (spots[i] >> 16), kind, to_mem(vm.arg(a, i + 1), kind)) }
+    r
+}
+/// The Lua function that can do all of it.
+fn Vm.c_slow(mut vm: Vm, a: Args, name: str) -> u64 needs { Sys } fails { Throw } {
+    let f = vm.ffi_hook(name)?
+    let p = vm.x.top
+    vm.ensure(p + a.n + 1)?
+    vm.put(p, f)
+    for i in 1..a.n + 1 { let v = vm.arg(a, i); vm.put(p + i, v) }
+    vm.x.top = p + 1 + a.n
+    let _ = vm.call_at(p, a.n, 1)?
+    let r = vm.at(p)
+    vm.x.top = p
+    vm.ret(a, r)
+}
+
+/// Calls C function `f` with what is in `a`; `NOT_SIMPLE` if that takes Lua.
+pub const NOT_SIMPLE: u64 = NONE.to_u64()
+pub fn Vm.c_direct(mut vm: Vm, f: Value, a: Args) -> u64 needs { Sys } fails { Throw } {
+    if !vm.is_cdata(f) { return NOT_SIMPLE }
+    let made = vm.c_type(f)
+    if made != 0 {
+        if !vm.own_method(f, M_CALL).is_nil() { return NOT_SIMPLE }
+        let v = vm.c_make(made, a)?
+        return if v.is_nil() { NOT_SIMPLE } else { vm.ret(a, v) }
+    }
+    if vm.area[CALL_BACKS] != 0 || a.n > 6 { return NOT_SIMPLE }
+    let at = vm.uds[f.bits].data
+    let ct = vm.uds[f.bits].meta
+    let s = vm.t.v[ct].get_int(C_SIGNATURE)
+    if s.tag != STR || at == 0 || vm.s.len(s.bits) != a.n + 1 { return NOT_SIMPLE }
+    let c: [u64; 8] = [0; 8]
+    let floats: u64 = 0
+    let params = vm.t.v[ct].get_int(C_PARAMS)
+    let back = vm.s.view(s.bits)[0]
+    for i in 0..a.n {
+        let kind = vm.s.view(s.bits)[i + 1].to_u32() - 48
+        let v = vm.arg(a, i + 1)
+        if kind == M_F32 || kind == M_F64 { floats |= 1u64 << i }
+        if kind == 0 {
+            let p = vm.t.v[params.bits].get_int(i.to_i64() + 1).bits
+            if v.tag == NIL { continue }
+            if v.tag == STR { if vm.t.v[p].get_int(C_TEXT).tag != TRUE { return NOT_SIMPLE }; c[i + 1] = vm.c_text(v.bits); continue }
+            if !vm.is_cdata(v) { return NOT_SIMPLE }
+            let m = vm.uds[v.bits].meta
+            if m.to_u64() != p {
+                let ok = vm.t.v[p].get_int(C_ACCEPTS)
+                if ok.tag != TAB || vm.t.v[ok.bits].get(Value.obj(TAB, m)).is_nil() { return NOT_SIMPLE }
+            }
+            c[i + 1] = vm.uds[v.bits].data
+            continue
+        }
+        if !v.is_num() || kind == M_BOOL {
+            if kind != M_I64 || vm.wide_type(v) == 0 { return NOT_SIMPLE }
+            c[i + 1] = vm.uds[v.bits].data
+            continue
+        }
+        let x = if kind == M_F32 { Native.f_single(to_float(v).to_bits()) } else { to_mem(v, kind) }
+        c[i + 1] = match kind {
+            1 => ((x.to_i64() << 56) >> 56).to_u64()
+            2 => x & 0xff
+            3 => ((x.to_i64() << 48) >> 48).to_u64()
+            4 => x & 0xffff
+            _ => x
+        }
+    }
+    let kind = if back == 'v' { 0 } else if back == '0' { M_I64 } else { back.to_u32() - 48 }
+    c[0] = at
+    c[7] = kind.to_u64() | a.n << 8 | floats << 16
+    Native.f_direct(mut c)
+    if kind == 0 { return 0 }
+    if kind == M_I64 {
+        let ty = vm.t.v[ct].get_int(C_RESULT)
+        let v = vm.new_udata(UD_CDATA, c[0], ty.bits.to_u32())
+        return vm.ret(a, v)
+    }
+    vm.ret(a, from_mem(c[0], kind))
+}

@@ -59,14 +59,13 @@ opp --lua51 script.lua
 opp --luajit script.lua
 ```
 
-Lua 5.1 mode brings back what later versions dropped, such as `setfenv`, `module`, `unpack`, `loadstring` and `arg`, prints `10 / 2` as `5`, and lets loops assign to their variable. LuaJIT mode adds `string.buffer`, `table.new`, `table.clear`, `jit` and numbers like `0b101`, but not `ffi`. Either also turns on when a script's first line names `lua5.1` or `luajit`, or when `opp` is called through a link with such a name. In Blood they are `vm.use_lua51()` and `vm.use_luajit()`, in C `opp_lua51(L)` and `opp_luajit(L)`.
+Lua 5.1 mode brings back what later versions dropped, such as `setfenv`, `module`, `unpack`, `loadstring` and `arg`, prints `10 / 2` as `5`, and lets loops assign to their variable. LuaJIT mode has LuaJIT's syntax, `ffi`, `string.buffer`, `jit` with its profiler, and the options `-j`, `-O` and `-b`. Either also turns on when a script's first line names `lua5.1` or `luajit`, or when `opp` is called through a link with such a name. In Blood they are `vm.use_lua51()` and `vm.use_luajit()`, in C `opp_lua51(L)` and `opp_luajit(L)`.
 
-Newer features stay available. What differs from Lua 5.1:
+What differs from Lua 5.1 and LuaJIT:
 
-- Whole numbers are 64-bit integers. They are exact beyond 2^53, but wrap around at 2^63. In lists, those from 2^46 on become floats.
 - `setfenv(0, t)` is for the whole program, not for one coroutine, and coroutines have no environment of their own.
-- `goto` can't be used as a name, and some error messages are worded differently.
-- LuaJIT's `bit` library is there, its `ffi` is not.
+- Some error messages are worded differently.
+- LuaJIT's bytecode, `-jv`, `-jdump` and trace events are missing, as O++ has its own compiler.
 - Modules written in C have to be built for Lua 5.5, also in this mode.
 
 ## Use from Blood
@@ -109,7 +108,7 @@ This compares O++ with that Lua in five ways, checks Lua 5.1 mode, then tests bo
 - **Real projects** (`tests/real.sh`): the test suites of 16 pure Lua projects, such as Penlight, luacheck, Fennel and Teal. Every test has to end the same way.
 - **Random programs** (`tests/fuzz.sh`): new ones on every run. One that differs stays in `out/fuzz`; `SEED` and `COUNT` repeat or extend a run.
 - **The benchmarks**, whose output has to match.
-- **Lua 5.1 and LuaJIT modes**: `tests/lua51.lua` has to print what Lua 5.1.5 printed, and `tests/luajit.lua` and `tests/bit.lua` what LuaJIT did.
+- **Lua 5.1 and LuaJIT modes**: `tests/lua51.lua` has to print what Lua 5.1.5 printed, and `luajit.lua`, `bit.lua`, `ffi.lua`, `callbacks.lua`, `buffer.lua`, `syntax.lua` and `rules.lua` in `tests` what LuaJIT did.
 - **C modules**: `tests/cmod.c`, a module that uses most of Lua's C API, has to give the same results.
 
 Each part runs on the normal build and on one that compiles everything the first time it runs, which finds mistakes in the machine code sooner. GitHub runs all of it on every push, and weekly.

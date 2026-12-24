@@ -191,7 +191,14 @@ pub fn Vm.type_of(mut vm: Vm, v: Value) -> str {
 pub fn Vm.type_error(mut vm: Vm, v: Value, what: str, from: i64) -> Throw {
     let info = vm.var_info(from)
     let t = vm.type_of(v)
-    vm.rt_error("attempt to $what a $t value$info")
+    vm.value_error(what, t, info)
+}
+/// Older versions say this in another order. `info` is as from `var_info`.
+fn Vm.value_error(mut vm: Vm, what: str, t: str, info: str) -> Throw {
+    if !vm.mode.old || info.len() == 0 { return vm.rt_error("attempt to $what a $t value$info") }
+    let named = std.text.from_utf8_lossy(std.bytes.of_str(info)[2..info.len() - 1])
+    if std.text.starts_with(named, "for iterator") { return vm.rt_error("attempt to $what a $t value") }
+    vm.rt_error("attempt to $what $named (a $t value)")
 }
 
 pub fn Vm.call_error(mut vm: Vm, v: Value, func: u64) -> Throw {
@@ -203,12 +210,12 @@ pub fn Vm.call_error(mut vm: Vm, v: Value, func: u64) -> Throw {
         else if f.kind == K_LUA && func >= f.base.to_u64() { info = vm.var_info((func - f.base.to_u64()).to_i64()) }
     }
     let t = vm.type_of(v)
-    vm.rt_error("attempt to call a $t value$info")
+    vm.value_error("call", t, info)
 }
 
 pub fn Vm.for_error(mut vm: Vm, v: Value, what: str) -> Throw {
     let t = vm.type_of(v)
-    vm.rt_error("bad 'for' $what (number expected, got $t)")
+    vm.rt_error(if vm.mode.old { "'for' $what must be a number" } else { "bad 'for' $what (number expected, got $t)" })
 }
 
 pub fn Vm.order_error(mut vm: Vm, a: Value, b: Value) -> Throw {
@@ -382,7 +389,7 @@ pub fn Vm.traceback(mut vm: Vm, thr: u32, msg: Option<Value>, level0: u64) -> Va
         out.push_str(": in ")
         let name = vm.frame_name(thr, i)
         let g = if name.is_some() || main { 0 } else { vm.global_name(vm.frame_func(thr, f)) }
-        if name is .Some(n) { out.push_str("${n.kind} '"); out.push_bytes(vm.s.view(n.name.to_u64())); out.push_byte('\'') }
+        if name is .Some(n) { out.push_str(if vm.mode.old { "function '" } else { "${n.kind} '" }); out.push_bytes(vm.s.view(n.name.to_u64())); out.push_byte('\'') }
         else if main { out.push_str("main chunk") }
         else if g != 0 { out.push_str("function '"); out.push_bytes(vm.s.view(g.to_u64())); out.push_byte('\'') }
         else if f.kind == K_LUA {

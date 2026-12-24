@@ -38,7 +38,7 @@ def stmt(d=0):
     if k < .42: return f"{c(['s', 'q'])} = {text()}"
     if k < .52: return f"{c(['o', 'p'])} = {obj()}"
     if k < .60: return c([f"ok, m = pcall(fails, i, {R.randint(2, 90)}) if not ok then m = 1 end", f"ok, n = pcall(o.get, p)", f"ok = pcall(fails, {num(1)}, 7)", "ok, m = pcall(pcall, fails, i, 50) m = m and 2 or 3", f"ok, m = pcall(rec, i % 7)"])
-    if k < .66: return c([f"l[#l + 1] = {num()} or 0", f"l[i % 5 + 1] = {num()} or 0", "l = {i, n or 1, 3}", f"l = {{x = i, {num()} or 0}}", "o.n = o.n + 1", f"o.x = {num()}", "o.y = i o.y = nil"])
+    if k < .66: return c([f"l[#l + 1] = {num()} or 0", f"l[math.min(i % 5, #l) + 1] = {num()} or 0", "l = {i, n or 1, 3}", f"l = {{x = i, {num()} or 0}}", "o.n = o.n + 1", f"o.x = {num()}", "o.y = i o.y = nil"])
     if k < .68: return f"up = {num()}"
     if k < .70: return c(["o, p = p, o", "s, q = q, s", "n, m = m, n", "n, m, k = m, k, n"])
     if k < .76: return c([f"w[{c(['i', 'i % 40 + 1', 'i * 3 % 40 + 1', 'i + 1'])}] = {c([num(1), 'nil', 'true and 1', '2'])}", f"h.{c('abcd')} = {c([num(1), 'nil', '1'])}", f"if i == {R.randint(60, 190)} then late = function(x) return {c(['x - 1', '3', 'x'])} end end", f"G = {num(1)}"])

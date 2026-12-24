@@ -32,7 +32,19 @@ pub fn Vm.in_meta(mut vm: Vm, m: u32, ev: u64) -> Value {
     v
 }
 
-pub fn Vm.metamethod(mut vm: Vm, v: Value, ev: u64) -> Value { let m = vm.meta_of(v); vm.in_meta(m, ev) }
+pub fn Vm.metamethod(mut vm: Vm, v: Value, ev: u64) -> Value {
+    if v.tag == UDATA && vm.is_cdata(v) { let f = vm.own_method(v, ev); if !f.is_nil() { return f } }
+    // Lua 5.1 doesn't have these.
+    if vm.mode.old && ((ev == M_NAME && !vm.is_cdata(v)) || (v.tag == TAB && (ev == M_LEN || ev == M_PAIRS))) { return VNIL }
+    let m = vm.meta_of(v)
+    vm.in_meta(m, ev)
+}
+/// The metamethod for comparing `a` and `b`. Lua 5.1 wants the same one in two values of the same type.
+pub fn Vm.compare_method(mut vm: Vm, a: Value, b: Value, ev: u64) -> Value {
+    let m = vm.metamethod(a, ev)
+    if vm.mode.old && !vm.is_cdata(a) && !vm.is_cdata(b) { return if a.tag == b.tag && raw_eq(m, vm.metamethod(b, ev)) { m } else { VNIL } }
+    if m.is_nil() { vm.metamethod(b, ev) } else { m }
+}
 
 /// Calls `f(a, b)` from Lua code; `cont` says what to do with the result.
 fn Vm.call_meta(mut vm: Vm, f: Value, a: Value, b: Value, cont: u8, cdst: u32, saved: u32) needs { Sys } fails { Throw } {
@@ -57,7 +69,9 @@ pub fn Vm.index(mut vm: Vm, obj0: Value, key: Value, dst: u64, from: i64) needs 
             h = vm.in_meta(vm.t.v[obj.bits].meta, M_INDEX)
             if h.is_nil() { vm.put(dst, VNIL); return }
         } else {
-            h = vm.metamethod(obj, M_INDEX)
+            if obj.tag == UDATA && vm.c_index(obj, key, dst)? { return }
+            h = if obj.tag == UDATA { vm.own_index(obj, key) } else { VNIL }
+            if h.is_nil() { let m = vm.meta_of(obj); h = vm.in_meta(m, M_INDEX) }
             if h.is_nil() { fail vm.type_error(obj, "index", if obj == obj0 { from } else { -1 }) }
         }
         if h.is_func() { return vm.call_meta(h, obj, key, C_STORE, dst.to_u32(), 0)? }
@@ -78,6 +92,7 @@ pub fn Vm.set_index(mut vm: Vm, obj0: Value, key: Value, v: Value, from: i64) ->
             h = vm.in_meta(m, M_NEWINDEX)
             if h.is_nil() { vm.raw_set(obj.bits, key, v)?; return false }
         } else {
+            if obj.tag == UDATA && vm.c_store(obj, key, v) { return false }
             h = vm.metamethod(obj, M_NEWINDEX)
             if h.is_nil() { fail vm.type_error(obj, "index", if obj == obj0 { from } else { -1 }) }
         }
@@ -172,17 +187,15 @@ pub fn Vm.len_of(mut vm: Vm, v: Value) -> i64 needs { Sys } fails { Throw } {
 
 pub fn Vm.is_equal(mut vm: Vm, a: Value, b: Value) -> bool needs { Sys } fails { Throw } {
     if raw_eq(a, b) { return true }
-    if a.tag != b.tag || (a.tag != TAB && a.tag != UDATA) { return false }
-    let m = vm.metamethod(a, M_EQ)
-    if m.is_nil() { m = vm.metamethod(b, M_EQ) }
+    if !vm.mixed_eq(a, b) && (a.tag != b.tag || (a.tag != TAB && a.tag != UDATA)) { return false }
+    let m = vm.compare_method(a, b, M_EQ)
     if m.is_nil() { return false }
     !vm.call1(m, a, b)?.falsy()
 }
 
 pub fn Vm.is_less(mut vm: Vm, a: Value, b: Value) -> bool needs { Sys } fails { Throw } {
     if vm.raw_order(M_LT, a, b) is .Some(r) { return r }
-    let m = vm.metamethod(a, M_LT)
-    if m.is_nil() { m = vm.metamethod(b, M_LT) }
+    let m = vm.compare_method(a, b, M_LT)
     if m.is_nil() { fail vm.order_error(a, b) }
     !vm.call1(m, a, b)?.falsy()
 }
@@ -194,9 +207,10 @@ pub fn Vm.to_num(vm: Vm, v: Value) -> Value { if v.is_num() { v } else if v.tag 
 
 pub fn Vm.to_int(vm: Vm, v: Value) -> Option<i64> { num_to_int(vm.to_num(v)) }
 
-/// With `old` as Lua 5.1, where all numbers are floats and get 14 digits.
-pub fn push_num(mut out: std.bytes.Bytes, v: Value, old: bool) {
-    if old && (v.tag != INT || v.as_int() >= 100000000000000 || v.as_int() <= -100000000000000) { fmt_g(mut out, to_float(v), 14, false, false); return }
+/// In the old modes as Lua 5.1, where all numbers are floats and get 14 digits.
+pub fn push_num(mut out: std.bytes.Bytes, v: Value, mode: Mode) {
+    if mode.binary && v.tag == FLT && v.as_float().is_nan() { out.push_str("nan"); return }
+    if mode.old && (v.tag != INT || v.as_int() >= 100000000000000 || v.as_int() <= -100000000000000) { fmt_g(mut out, to_float(v), 14, false, false); return }
     if v.tag == INT { out.push_i64(v.as_int()) } else { push_float(mut out, v.as_float()) }
 }
 
@@ -205,12 +219,17 @@ pub fn Vm.to_str(mut vm: Vm, v: Value) -> Value {
     if v.tag == STR { return v }
     if !v.is_num() { return VNIL }
     vm.buf.clear()
-    push_num(mut vm.buf, v, vm.mode.old)
+    push_num(mut vm.buf, v, vm.mode)
     Value.string(vm.s.intern(vm.buf))
 }
 
 // Operators.
 
+/// Whether the function that runs follows `old_arith`.
+fn Vm.old_here(vm: Vm) -> bool {
+    let f = vm.x.frames[vm.x.frames.len() - 1]
+    f.kind != K_LUA || vm.hot[vm.clos[f.cl].proto].flags & F_OLD != 0
+}
 /// Arithmetic that the fast paths passed on; `oa` and `ob` are the operands' registers.
 @inline(never)
 pub fn Vm.arith(mut vm: Vm, op: u8, a: Value, b: Value, dst: u64, oa: i64, ob: i64) needs { Sys } fails { Throw } {
@@ -219,12 +238,13 @@ pub fn Vm.arith(mut vm: Vm, op: u8, a: Value, b: Value, dst: u64, oa: i64, ob: i
         fail vm.rt_error(if op == MOD { "attempt to perform 'n%0'" } else { "attempt to divide by zero" })
     }
     if op == POW && a.is_num() && b.is_num() { let r = vm.pow(to_float(a), to_float(b)); vm.put(dst, Value.float(r)); return }
-    if op == MOD && vm.mode.loose_mod && a.is_num() && b.is_num() && !(a.tag == INT && b.tag == INT) {
+    if op == MOD && vm.mode.old && a.is_num() && b.is_num() && !(a.tag == INT && b.tag == INT) {
         let (x, y) = (to_float(a), to_float(b))
         vm.put(dst, Value.float(x - std.f64.floor(x / y) * y))
         return
     }
-    if raw_arith(op, a, b) is .Some(v) { vm.put(dst, v); return }
+    if (if vm.mode.old && vm.old_here() { old_arith(op, a, b) } else { raw_arith(op, a, b) }) is .Some(v) { vm.put(dst, v); return }
+    if vm.c_arith(op, a, b, dst)? { return }
     let m = vm.metamethod(a, M_ARITH + op.to_u64())
     if m.is_nil() { m = vm.metamethod(b, M_ARITH + op.to_u64()) }
     if m.is_nil() {
@@ -286,7 +306,7 @@ pub fn Vm.concat(mut vm: Vm, at: u64, n0: u64) needs { Sys } fails { Throw } {
         vm.buf.clear()
         for i in at + n - m..at + n {
             let v = vm.x.stk[i]
-            if v.tag == STR { vm.buf.push_bytes(vm.s.view(v.bits)) } else { push_num(mut vm.buf, v, vm.mode.old) }
+            if v.tag == STR { vm.buf.push_bytes(vm.s.view(v.bits)) } else { push_num(mut vm.buf, v, vm.mode) }
         }
         if vm.buf.len() > 0x7fffffff { fail vm.rt_error("string length overflow") }
         let id = vm.s.intern(vm.buf)
@@ -304,8 +324,9 @@ fn Vm.branch(mut vm: Vm, taken: bool) {
 
 @inline(never)
 pub fn Vm.equal(mut vm: Vm, a: Value, b: Value, k: bool) needs { Sys } fails { Throw } {
-    let m = vm.metamethod(a, M_EQ)
-    if m.is_nil() { m = vm.metamethod(b, M_EQ) }
+    if a.tag != b.tag && !vm.mixed_eq(a, b) { vm.branch(!k); return }
+    if vm.c_compare(2, a, b) is .Some(r) { vm.branch(r == k); return }
+    let m = vm.compare_method(a, b, M_EQ)
     if m.is_nil() { vm.branch(!k); return }
     vm.call_meta(m, a, b, C_TEST, if k { 1 } else { 0 }, 0)?
 }
@@ -333,12 +354,11 @@ pub fn Vm.raw_order(vm: Vm, ev: u64, a: Value, b: Value) -> Option<bool> {
 @inline(never)
 pub fn Vm.order(mut vm: Vm, ev: u64, a: Value, b: Value, k: bool) needs { Sys } fails { Throw } {
     if vm.raw_order(ev, a, b) is .Some(r) { vm.branch(r == k); return }
-    let m = vm.metamethod(a, ev)
-    if m.is_nil() { m = vm.metamethod(b, ev) }
+    if vm.c_compare(if ev == M_LT { 0 } else { 1 }, a, b) is .Some(r) { vm.branch(r == k); return }
+    let m = vm.compare_method(a, b, ev)
     if m.is_nil() && vm.mode.old && ev == M_LE {
         // `not (b < a)`.
-        m = vm.metamethod(b, M_LT)
-        if m.is_nil() { m = vm.metamethod(a, M_LT) }
+        m = vm.compare_method(b, a, M_LT)
         if !m.is_nil() { vm.call_meta(m, b, a, C_TEST, if k { 0 } else { 1 }, 0)?; return }
     }
     if m.is_nil() { fail vm.order_error(a, b) }
@@ -374,6 +394,12 @@ pub fn Vm.call_close(mut vm: Vm, slot: u64) needs { Sys } fails { Throw } {
 
 // Loops, varargs, closures and lists.
 
+/// Whether a loop in an old mode counts in whole numbers. Its index then stays below 2^50, which the machine code relies on,
+/// as 2^48 rounds take days. Nobody sees the difference, except that floats are slower.
+pub fn small_loop(i: i64, lim: i64, step: i64) -> bool {
+    let far: i64 = 1 << 49
+    i > 0 - far && i < far && ((lim > 0 - far && lim < far) || (step >= -2 && step <= 2))
+}
 /// Prepares a numeric `for`; true when it runs no iteration.
 @overflow(wrap)
 pub fn Vm.for_prep(mut vm: Vm, a: u64) -> bool fails { Throw } {
@@ -396,12 +422,17 @@ pub fn Vm.for_prep(mut vm: Vm, a: u64) -> bool fails { Throw } {
             else { lim = y.to_i64() }
         } else { fail vm.for_error(limit, "limit") }
         if (if s > 0 { i > lim } else { i < lim }) { return true }
+        if vm.mode.old && vm.old_here() && !small_loop(i, lim, s) { return vm.float_loop(a)? }
         let count = if s > 0 { (lim.to_u64() - i.to_u64()) / s.to_u64() } else { (i.to_u64() - lim.to_u64()) / ((0 - (s + 1)).to_u64() + 1) }
         vm.put(a, Value { bits: count, tag: INT })
         vm.put(a + 1, step)
         vm.put(a + 2, init)
         return false
     }
+    vm.float_loop(a)?
+}
+fn Vm.float_loop(mut vm: Vm, a: u64) -> bool fails { Throw } {
+    let (init, limit, step) = (vm.at(a), vm.at(a + 1), vm.at(a + 2))
     let l = vm.to_num(limit)
     if l.is_nil() { fail vm.for_error(limit, "limit") }
     let s = vm.to_num(step)

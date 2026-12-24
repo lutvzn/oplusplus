@@ -2,7 +2,10 @@
 namespace opp.cli
 
 priv const VERSION: str = "Lua 5.5.1  O++ 0.3, compatible with Lua.org, PUC-Rio"
-priv const USAGE: str = "Available options are:\n  -e stat   execute string 'stat'\n  -i        enter interactive mode after executing 'script'\n  -l mod    require library 'mod' into global 'mod'\n  -l g=mod  require library 'mod' into global 'g'\n  -m size   let scripts use about 'size' megabytes of memory\n  --res size  reserve about 'size' megabytes of addresses, instead of 240\n  --no-res  reserve none\n  -v        show version information\n  -E        ignore environment variables\n  --lua51   run programs written for Lua 5.1\n  --luajit  run programs written for LuaJIT\n  -W        turn warnings on\n  --        stop handling options\n  -         stop handling options and execute stdin"
+/// What `-v` prints in the other modes.
+priv const VERSION_51: str = "Lua 5.1  O++ 0.3, compatible with Lua.org, PUC-Rio"
+priv const VERSION_JIT: str = "LuaJIT 2.1  O++ 0.3, compatible with luajit.org"
+priv const USAGE: str = "Available options are:\n  -e stat   execute string 'stat'\n  -i        enter interactive mode after executing 'script'\n  -l mod    require library 'mod' into global 'mod'\n  -l g=mod  require library 'mod' into global 'g'\n  -m size   let scripts use about 'size' megabytes of memory\n  --res size  reserve about 'size' megabytes of addresses, instead of 240\n  --no-res  reserve none\n  -v        show version information\n  -E        ignore environment variables\n  --lua51   run programs written for Lua 5.1\n  --luajit  run programs written for LuaJIT; then there are also:\n  -b ...    save bytecode, see -b alone\n  -j cmd    on, off, flush, or p=options for a profile\n  -O[opt]   accepted, without effect\n  -W        turn warnings on\n  --        stop handling options\n  -         stop handling options and execute stdin"
 
 /// What the arguments ask for; `script` is the script's index, or 0.
 priv struct Options { script: u64, bad: bool, i: bool, v: bool, e: bool, no_env: bool, exec: bool, memory: u64, reserve: u64, mode: opp.Mode }
@@ -41,6 +44,10 @@ priv fn read_options(argv: Vec<str>) -> Options {
                     if i >= argv.len() || std.text.starts_with(argv[i], "-") { o.bad = true }
                 }
             }
+            'j' if o.mode.binary => { if !more { i += 1; o.bad = i >= argv.len() } }
+            'O' if o.mode.binary => {}
+            // Everything after it is for that command.
+            'b' if o.mode.binary => { o.script = 0; o.exec = true; return o }
             'm' => {
                 if !more { i += 1 }
                 let size = if more { std.text.from_utf8_lossy(a[2..a.len()]) } else if i < argv.len() { argv[i].clone() } else { "" }
@@ -181,12 +188,40 @@ priv fn repl(mut vm: opp.Vm) needs { opp.Sys } {
     vm.lib.files[1].wbuf.push_byte('\n')
 }
 
-priv fn version(mut vm: opp.Vm) { vm.lib.files[1].wbuf.push_str(VERSION); vm.lib.files[1].wbuf.push_byte('\n') }
+/// Calls function `name` of module `module` with the values in `args`.
+priv fn command(mut vm: opp.Vm, prog: str, module: str, name: str, args: Vec<str>) -> bool needs { opp.Sys } {
+    let ok = try {
+        let f = vm.get_global("require")
+        let m = vm.str(module)
+        let r = call(mut vm, f, [m])?
+        let list: Vec<opp.Value> = []
+        for a in args { list.push(vm.str(a)) }
+        let _ = call(mut vm, vm.field(r[0].bits, name), list)?
+        true
+    } catch { opp.Throw { .. } => false }
+    if ok { true } else { report(mut vm, prog) }
+}
+
+/// LuaJIT's options -j, -O and -b.
+priv fn jit_option(mut vm: opp.Vm, prog: str, kind: u8, rest: str) -> bool needs { opp.Sys } {
+    if kind == 'O' { return command(mut vm, prog, "jit.opt", "start", if rest == "" { [] } else { std.text.split(rest, ",") }) }
+    if rest == "on" || rest == "off" || rest == "flush" { return command(mut vm, prog, "jit", rest, []) }
+    let parts = std.text.splitn(rest, "=", 2)
+    let name = parts[0].clone()
+    let options = if parts.len() > 1 { parts[1].clone() } else { "" }
+    if name != "p" {
+        std.sys.Stdio.write_err_bytes("$prog: unknown luaJIT command or jit.* modules not installed\n") ?? ()
+        return false
+    }
+    command(mut vm, prog, "jit.p", "start", if options == "" { [] } else { std.text.split(options, ",") })
+}
+
+priv fn version(mut vm: opp.Vm, mode: opp.Mode) { vm.lib.files[1].wbuf.push_str(if mode.binary { VERSION_JIT } else if mode.old { VERSION_51 } else { VERSION }); vm.lib.files[1].wbuf.push_byte('\n') }
 
 /// Everything between making the state and closing it.
 priv fn session(mut vm: opp.Vm, argv: Vec<str>, o: Options) -> bool needs { opp.Sys } {
     let prog = argv[0]
-    if o.v { version(mut vm) }
+    if o.v { version(mut vm, o.mode) }
     if !(try { vm.use_mode(o.mode)?; true } catch { opp.Throw { .. } => false }) { return report(mut vm, prog) }
     if !o.no_env { vm.use_env() }
     let arg = vm.new_table()
@@ -210,6 +245,16 @@ priv fn session(mut vm: opp.Vm, argv: Vec<str>, o: Options) -> bool needs { opp.
         let a = std.bytes.of_str(argv[i])
         if a.len() > 1 && a[1] == 'W' { vm.lib.warn_on = true }
         if a == b"-m" || a == b"--res" { i += 1 }
+        if o.mode.binary && a.len() > 1 && a[1] == 'b' {
+            let args: Vec<str> = if a.len() > 2 { ["-${std.text.from_utf8_lossy(a[2..a.len()])}"] } else { [] }
+            for k in i + 1..argv.len() { args.push(argv[k].clone()) }
+            return command(mut vm, prog, "jit.bcsave", "start", args)
+        }
+        if o.mode.binary && a.len() > 1 && (a[1] == 'j' || a[1] == 'O') {
+            let rest = std.text.from_utf8_lossy(a[2..a.len()])
+            if a[1] == 'j' && a.len() == 2 { i += 1; rest = argv[i].clone() }
+            if !jit_option(mut vm, prog, a[1], rest) { return false }
+        }
         if a.len() > 1 && (a[1] == 'e' || a[1] == 'l') {
             let what = std.bytes.Bytes.new()
             if a.len() > 2 { what.push_bytes(a[2..a.len()]) } else { i += 1; what.push_str(argv[i]) }
@@ -224,7 +269,7 @@ priv fn session(mut vm: opp.Vm, argv: Vec<str>, o: Options) -> bool needs { opp.
     }
     if o.i { repl(mut vm); return true }
     if o.script == 0 && !o.exec && !o.v {
-        if std.sys.Stdio.is_tty(0) { version(mut vm); repl(mut vm) } else { return run_file(mut vm, prog, "stdin", true, false, false) }
+        if std.sys.Stdio.is_tty(0) { version(mut vm, o.mode); repl(mut vm) } else { return run_file(mut vm, prog, "stdin", true, false, false) }
     }
     true
 }

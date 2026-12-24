@@ -30,11 +30,14 @@ priv fn code_at(code: [u64], pc: u64, all: Vec<u64>) -> u64 { if pc < code.len()
 
 /// `r[a] = r[b] op y` for numbers, where `op` is a constant ADD, SUB or MUL. False for anything else.
 @inline(always) @overflow(wrap)
-priv fn num_op(mut r: [Value], a: u64, b: u64, yt: u32, yb: u64, op: u8) -> bool {
+priv fn num_op(mut r: [Value], a: u64, b: u64, yt: u32, yb: u64, op: u8, old: bool) -> bool {
     let tag = r[b].tag
     let bits = r[b].bits
     if tag == INT && yt == INT {
-        put(mut r, a, INT, if op == ADD { bits + yb } else if op == SUB { bits - yb } else { bits * yb })
+        let z = if op == ADD { bits + yb } else if op == SUB { bits - yb } else { bits * yb }
+        // `arith` does it then.
+        if old && (op == MUL || z + (1 << 53) >= 1 << 54) { return false }
+        put(mut r, a, INT, z)
         return true
     }
     let x: f64 = 0.0
@@ -93,6 +96,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
     let keep = false
     // A loop goes round, which counts for the compiler like the start of a function.
     let warm = true
+    let old = false
     loop {
         if keep { keep = false } else {
             if vm.exit { return }
@@ -105,8 +109,17 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
         }
         if vm.jc[JC_STOP] != 0 {
             vm.jc[JC_STOP] = 0
-            vm.x.frames[fi].pc = pc.to_u32() + 1
-            fail vm.throw_str("interrupted!")
+            let why = Native.halted()
+            if why >> 31 != 0 {
+                vm.x.frames[fi].pc = pc.to_u32() + 1
+                fail vm.throw_str("interrupted!")
+            }
+            // What is being recorded for the compiler goes without a sample.
+            if why != 0 && !vm.tr.on {
+                vm.x.frames[fi].pc = pc.to_u32()
+                vm.take_samples(why, vm.jat[pc] != 0)?
+                continue
+            }
         }
         let one: u64 = 0
         if vm.tr.on {
@@ -171,6 +184,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
             vm.ensure(base)?
             vm.x.frames[fi].pc = pc.to_u32()
         }
+        old = vm.mode.old && vm.hot[vm.clos[cl].proto].flags & F_OLD != 0
         // These views live until an instruction needs `vm` itself, which then has to `break`.
         let r = vm.x.stk.items.slice_mut(base, base + 256)
         // With a hook set, or right after machine code, the code view is empty, so that each instruction comes back here.
@@ -401,7 +415,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 }
                 OP_ADDI => {
                     let b = i_rb(i).to_u64()
-                    if r[b].tag == INT { put(mut r, a, INT, r[b].bits + i_sc(i).to_u64()) }
+                    if r[b].tag == INT && !(old && r[b].bits + i_sc(i).to_u64() + (1 << 53) >= 1 << 54) { put(mut r, a, INT, r[b].bits + i_sc(i).to_u64()) }
                     else if r[b].tag == FLT { put(mut r, a, FLT, (std.f64.from_bits(r[b].bits) + i_sc(i).to_f64()).to_bits()) }
                     else {
                         vm.x.frames[fi].pc = pc.to_u32()
@@ -415,7 +429,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 OP_ADDK => {
                     let b = i_rb(i).to_u64()
                     let at = kb + i_c(i)
-                    if num_op(mut r, a, b, ks[at].tag, ks[at].bits, ADD) { continue }
+                    if num_op(mut r, a, b, ks[at].tag, ks[at].bits, ADD, old) { continue }
                     let y = ks[at]
                     vm.x.frames[fi].pc = pc.to_u32()
                     let rb = r[b]
@@ -425,7 +439,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 OP_SUBK => {
                     let b = i_rb(i).to_u64()
                     let at = kb + i_c(i)
-                    if num_op(mut r, a, b, ks[at].tag, ks[at].bits, SUB) { continue }
+                    if num_op(mut r, a, b, ks[at].tag, ks[at].bits, SUB, old) { continue }
                     let y = ks[at]
                     vm.x.frames[fi].pc = pc.to_u32()
                     let rb = r[b]
@@ -435,7 +449,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 OP_MULK => {
                     let b = i_rb(i).to_u64()
                     let at = kb + i_c(i)
-                    if num_op(mut r, a, b, ks[at].tag, ks[at].bits, MUL) { continue }
+                    if num_op(mut r, a, b, ks[at].tag, ks[at].bits, MUL, old) { continue }
                     let y = ks[at]
                     vm.x.frames[fi].pc = pc.to_u32()
                     let rb = r[b]
@@ -550,7 +564,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 OP_ADD => {
                     let b = i_rb(i).to_u64()
                     let c = i_rc(i).to_u64()
-                    if num_op(mut r, a, b, r[c].tag, r[c].bits, ADD) { continue }
+                    if num_op(mut r, a, b, r[c].tag, r[c].bits, ADD, old) { continue }
                     vm.x.frames[fi].pc = pc.to_u32()
                     let rb = r[b]; let rc = r[c]
                     vm.arith(ADD, rb, rc, base + a, b.to_i64(), c.to_i64())?
@@ -559,7 +573,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 OP_SUB => {
                     let b = i_rb(i).to_u64()
                     let c = i_rc(i).to_u64()
-                    if num_op(mut r, a, b, r[c].tag, r[c].bits, SUB) { continue }
+                    if num_op(mut r, a, b, r[c].tag, r[c].bits, SUB, old) { continue }
                     vm.x.frames[fi].pc = pc.to_u32()
                     let rb = r[b]; let rc = r[c]
                     vm.arith(SUB, rb, rc, base + a, b.to_i64(), c.to_i64())?
@@ -568,7 +582,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 OP_MUL => {
                     let b = i_rb(i).to_u64()
                     let c = i_rc(i).to_u64()
-                    if num_op(mut r, a, b, r[c].tag, r[c].bits, MUL) { continue }
+                    if num_op(mut r, a, b, r[c].tag, r[c].bits, MUL, old) { continue }
                     vm.x.frames[fi].pc = pc.to_u32()
                     let rb = r[b]; let rc = r[c]
                     vm.arith(MUL, rb, rc, base + a, b.to_i64(), c.to_i64())?
@@ -610,7 +624,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 }
                 OP_UNM => {
                     let b = i_rb(i).to_u64()
-                    if r[b].tag == INT { put(mut r, a, INT, 0 - r[b].bits) }
+                    if r[b].tag == INT && !(old && r[b].bits == 0) { put(mut r, a, INT, 0 - r[b].bits) }
                     else if r[b].tag == FLT { put(mut r, a, FLT, r[b].bits ^ (1 << 63)) }
                     else {
                         vm.x.frames[fi].pc = pc.to_u32()
@@ -673,6 +687,11 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                         vm.equal(x, y, i_k(i))?
                         break
                     }
+                    if x.tag != y.tag && (x.tag == UDATA || y.tag == UDATA) {
+                        vm.x.frames[fi].pc = pc.to_u32()
+                        vm.equal(x, y, i_k(i))?
+                        break
+                    }
                     pc = after(code, vm.code, pc, raw_eq(x, y) == i_k(i))
                 }
                 OP_LT => {
@@ -701,8 +720,22 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     }
                     pc = after(code, vm.code, pc, res == i_k(i))
                 }
-                OP_EQK => pc = after(code, vm.code, pc, raw_eq(r[a], ks[kb + i_b(i)]) == i_k(i)),
+                OP_EQK => {
+                    if r[a].tag == UDATA || ks[kb + i_b(i)].tag == UDATA {
+                        let x = r[a]; let y = ks[kb + i_b(i)]
+                        vm.x.frames[fi].pc = pc.to_u32()
+                        vm.equal(x, y, i_k(i))?
+                        break
+                    }
+                    pc = after(code, vm.code, pc, raw_eq(r[a], ks[kb + i_b(i)]) == i_k(i))
+                }
                 OP_EQI => {
+                    if r[a].tag == UDATA {
+                        let x = r[a]
+                        vm.x.frames[fi].pc = pc.to_u32()
+                        vm.equal(x, Value.int(i_sb(i)), i_k(i))?
+                        break
+                    }
                     let res = if r[a].tag == INT { r[a].bits.to_i64() == i_sb(i) } else if r[a].tag == FLT { std.f64.from_bits(r[a].bits) == i_sb(i).to_f64() } else { false }
                     pc = after(code, vm.code, pc, res == i_k(i))
                 }
@@ -764,6 +797,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                             pc = h.code.to_u64()
                             cl = f.bits
                             kb = h.k.to_u64()
+                            old = h.flags & F_OLD != 0
                             if jt { warm = true; keep = true; break }
                             r = vm.x.stk.items.slice_mut(base, base + 256)
                             continue
@@ -797,6 +831,8 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     let f = r[a]
                     vm.x.frames[fi].pc = pc.to_u32()
                     let ext: u64 = 0
+                    // `precall` may need no function of Lua for C data.
+                    if f.tag == UDATA && vm.is_cdata(f) && vm.own_method(f, M_CALL).is_nil() { f = VNIL }
                     if f.tag != FN && f.tag != NAT {
                         // An object whose `__call` ends at a Lua function becomes that function and one more argument.
                         while f.tag != FN && f.tag != NAT && !f.is_nil() && ext < 16 { f = vm.metamethod(f, M_CALL); ext += 1 }
@@ -822,6 +858,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                         pc = h.code.to_u64()
                         cl = f.bits
                         kb = h.k.to_u64()
+                        old = h.flags & F_OLD != 0
                         vm.x.frames[fi].base = base.to_u32()
                         vm.x.frames[fi].pc = h.code
                         vm.x.frames[fi].cl = cl.to_u32()
@@ -889,6 +926,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     pc = vm.x.frames[fi].pc.to_u64()
                     cl = vm.x.frames[fi].cl.to_u64()
                     kb = vm.x.frames[fi].kb.to_u64()
+                    old = vm.hot[vm.clos[cl].proto].flags & F_OLD != 0
                     if jt { keep = true; break }
                     r = vm.x.stk.items.slice_mut(base, base + 256)
                 }

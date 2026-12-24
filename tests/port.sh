@@ -12,7 +12,9 @@ for b in opp opp-eager; do clang $flags out/cross/$os-$b.o $c -o out/$b$exe $lib
 cp -r "$src" "$W/lua"; (cd "$W/lua" && clang -O2 -std=gnu99 $lua $(ls ./*.c | grep -vE '/(onelua|ltests)\.c$') -o "$root/out/lua$exe" $([ $os = macos ] && echo -lm)) || exit 1
 fail() { echo "FAIL $*"; bad=1; }
 
-(cd "$src/testes" && cp -r . "$W/src"); (cd "$W/src" && for f in *.lua; do sed -f "$root/tests/deviations.sed" -e "s#\"/dev/null\"#$null#" "$f" > x && mv x "$f"; done)
+(cd "$src/testes" && cp -r . "$W/src"); (cd "$W/src" && for f in *.lua; do
+  # Not all of them are UTF-8, and neither system has /dev/full.
+  LC_ALL=C sed -f "$root/tests/deviations.sed" -e "s#\"/dev/null\"#$null#" -e '/io.output("\/dev\/full")/,/f:close/d' "$f" > x && mv x "$f" || exit 1; done) || exit 1
 for b in opp opp-eager; do n=0; for t in "$W"/src/*.lua; do
   t=$(basename "$t" .lua); case $t in heavy|all|main) continue ;; esac
   rm -rf "${W:?}/run"; cp -r "$W/src" "$W/run"
@@ -24,6 +26,8 @@ for f in tests/text.lua tests/jit.lua tests/calls.lua bench/*.lua; do
 done
 # These print what the C library's `sin` and `%a` make of numbers, so only the two builds have to agree.
 for f in tests/numbers.lua tests/loops.lua; do "out/opp$exe" $f > "$W/want" 2>&1 || fail $f; "out/opp-eager$exe" $f 2>&1 | cmp - "$W/want" || fail "$f with opp-eager"; done
+for t in luajit bit buffer syntax callbacks; do for b in opp opp-eager; do
+  "out/$b$exe" --luajit tests/$t.lua 2>&1 | tr -d '\r' > "$W/got"; cmp -s tests/$t.txt "$W/got" || { fail "$t.lua in LuaJIT mode with $b"; diff tests/$t.txt "$W/got" | head -5; }; done; done
 for b in opp opp-eager; do "out/$b$exe" -m 64 tests/limit.lua || fail "limit.lua with $b"; done
 
 loops=("while true do end" "local s = 0.5 while true do s = s + math.sin(s) end" "local function f(n) if n > 0 then return f(n - 1) + 1 end return 0 end while true do f(50) end")

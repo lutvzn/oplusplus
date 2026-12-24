@@ -41,6 +41,10 @@ pub service Native {
     /// While on, the first Ctrl-C raises the error "interrupted!" in `vm`, which must not move. The next one ends
     /// the process, as does any while off.
     fn watch(mut vm: Vm, on: bool);
+    /// Halts `vm`, which must not move, every `ms` milliseconds until that is 0; whether it can.
+    fn sample(mut vm: Vm, ms: u32) -> bool;
+    /// Why it was halted: the number of samples, plus 2^31 for Ctrl-C.
+    fn halted() -> u32;
     /// For modules written in C, see `capi.blood`. A new `lua_State`, or 0 without support; the start of C function `f`
     /// with one; running it to its next request; and its end, in the middle if it `failed`.
     fn c_state(id: u64) -> u64;
@@ -58,6 +62,31 @@ pub service Native {
     fn c_open(path: str, global: bool) -> u64;
     fn c_find(lib: u64, name: str) -> u64;
     fn c_why() -> str;
+    /// For `ffi.blood`; see native/ffi.c. A block of `n` zeros, what is in memory, and calls.
+    fn f_new(n: u64, align: u64) -> u64;
+    fn f_peek(at: u64, kind: u32) -> u64;
+    fn f_poke(at: u64, kind: u32, v: u64);
+    fn f_copy(to: u64, from: u64, n: u64);
+    fn f_fill(to: u64, n: u64, c: i32);
+    fn f_strlen(at: u64) -> u64;
+    fn f_errno(set: bool, v: i32) -> i32;
+    fn f_call(at: u64, sig: [u8], w: [u64], mut out: [u64], wait: bool) -> u64;
+    fn f_result(mut out: [u64]);
+    fn f_back(number: u64) -> u64;
+    /// The bits of an f64 as those of an f32, and back.
+    fn f_single(x: u64) -> u64;
+    fn f_double(x: u64) -> u64;
+    fn f_direct(mut c: [u64]);
+    fn f_direct_at() -> u64;
+    fn b_new() -> u64;
+    fn b_free(at: u64);
+    fn b_clear(at: u64);
+    fn b_room(at: u64, n: u64) -> bool;
+    fn b_put(at: u64, s: [u8]) -> u64;
+    fn b_from(at: u64, from: u64, n: u64) -> u64;
+    fn b_skip(at: u64, n: i64) -> u64;
+    fn b_reset(at: u64) -> u64;
+    fn b_at(which: u32) -> u64;
 }
 
 /// No machine code: everything is interpreted.
@@ -73,6 +102,8 @@ pub layer Native.Off: Native {
     fn popen(cmd: str, write: bool) -> (u64, i32) { (0, -1) }
     fn pclose(p: u64) -> i32 { 0 }
     fn watch(mut vm: Vm, on: bool) {}
+    fn sample(mut vm: Vm, ms: u32) -> bool { false }
+    fn halted() -> u32 { 1 << 31 }
     fn c_state(id: u64) -> u64 { 0 }
     fn c_view(state: u64, mut vm: Vm, co: u32, base: u64, n: u64) {}
     fn c_unstate(state: u64) {}
@@ -85,6 +116,29 @@ pub layer Native.Off: Native {
     fn c_open(path: str, global: bool) -> u64 { 0 }
     fn c_find(lib: u64, name: str) -> u64 { 0 }
     fn c_why() -> str { "dynamic libraries not enabled; check your Lua installation" }
+    fn f_new(n: u64, align: u64) -> u64 { 0 }
+    fn f_peek(at: u64, kind: u32) -> u64 { 0 }
+    fn f_poke(at: u64, kind: u32, v: u64) {}
+    fn f_copy(to: u64, from: u64, n: u64) {}
+    fn f_fill(to: u64, n: u64, c: i32) {}
+    fn f_strlen(at: u64) -> u64 { 0 }
+    fn f_errno(set: bool, v: i32) -> i32 { 0 }
+    fn f_call(at: u64, sig: [u8], w: [u64], mut out: [u64], wait: bool) -> u64 { 0 }
+    fn f_result(mut out: [u64]) {}
+    fn f_back(number: u64) -> u64 { 0 }
+    fn f_single(x: u64) -> u64 { 0 }
+    fn f_double(x: u64) -> u64 { 0 }
+    fn f_direct(mut c: [u64]) {}
+    fn f_direct_at() -> u64 { 0 }
+    fn b_new() -> u64 { 0 }
+    fn b_free(at: u64) {  }
+    fn b_clear(at: u64) {  }
+    fn b_room(at: u64, n: u64) -> bool { false }
+    fn b_put(at: u64, s: [u8]) -> u64 { 0 }
+    fn b_from(at: u64, from: u64, n: u64) -> u64 { 0 }
+    fn b_skip(at: u64, n: i64) -> u64 { 0 }
+    fn b_reset(at: u64) -> u64 { 0 }
+    fn b_at(which: u32) -> u64 { 0 }
 }
 
 pub bundle Sys = { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, Host, Native }
@@ -208,6 +262,7 @@ pub struct Closure { pub up: Vec<u32>, pub proto: u32, pub mark: u8, pub live: b
 /// `fixed`: nothing assigns to it, so that machine code may have its value as a constant.
 pub struct Upval { pub v: Value, pub idx: u32, pub thr: u32, pub mark: u8, pub live: bool, pub fixed: bool }
 
+@repr(C)
 pub struct Udata { pub kind: u32, pub data: u64, pub size: u64, pub meta: u32, pub user: Vec<Value>, pub mark: u8, pub live: bool, pub fin: bool }
 
 /// Where a prototype's code and constants are, its machine code (or 0), how often it was seen running
@@ -241,7 +296,7 @@ pub struct Vm {
     pub rng: [u64; 4]
     /// The loop and guard at which `trace.blood`'s code left, plus one, the registers then, and values that found none.
     /// From 96 on it is `Asm.switch_code`'s.
-    pub area: [u64; 115]
+    pub area: [u64; 135]
     /// For each of `traces`, where the function's own code for that loop is, after the jump to the loop's; or 0.
     pub cont: Vec<u32>
     /// How often each way out of each of `traces` was taken, from `Done.hits` on.
@@ -249,6 +304,7 @@ pub struct Vm {
     /// For each of those, where the code is that goes on from there, or 0; and how often making that failed.
     pub side: Vec<u32>
     pub side_tries: Vec<u8>
+    pub uds: Vec<Udata>
     pub s: Strs
     /// Where the C library's math functions are. 1 stands for none, 0 for not looked up yet.
     pub libm: [u64; 12]
@@ -268,7 +324,6 @@ pub struct Vm {
     pub mm: [u32; 32]
     pub buf: std.bytes.Bytes
     pub protos: Vec<Proto>
-    pub uds: Vec<Udata>
     pub free_uds: Vec<u32>
     pub free_thrs: Vec<u32>
     /// The last coroutines that got a whole stack; the next one takes that of the first of them. `lender` is its place.
@@ -334,7 +389,7 @@ pub fn Vm.blank(stack: u64) -> Vm {
     Vm {
         jc: [0; 8]
         jat: [], jit: Jit.new()
-        rng: [1, 2, 3, 4], area: [0; 115], cont: [], hits: [], side: [], side_tries: [], libm: [0; 12]
+        rng: [1, 2, 3, 4], area: [0; 135], cont: [], hits: [], side: [], side_tries: [], libm: [0; 12]
         x: Exec.new(stack)
         code: [], k: [], hot: []
         clos: []
@@ -578,6 +633,14 @@ pub fn Vm.precall(mut vm: Vm, func: u64, n0: u64, want: i32, cont: u8, cdst: u32
             let nr = vm.call_native(id, n, fr)?
             if nr != SWITCH { vm.finish(fr, nr)? }
             return
+        }
+        if f.tag == UDATA && ext == 0 {
+            vm.ensure(func + n + 1)?
+            let nr = vm.c_direct(f, Args { base: func + 1, n })?
+            if nr != NOT_SIMPLE {
+                vm.finish(Frame { func: func.to_u32(), base: func.to_u32() + 1, pc: 0, cl: 0, kb: 0, nvar: 0, want, cdst, saved, nret: 0, kind: K_NAT, cont, flags: 0, ext }, nr)?
+                return
+            }
         }
         let m = vm.metamethod(f, M_CALL)
         if m.is_nil() { fail vm.call_error(f, func) }
@@ -1169,6 +1232,7 @@ fn Vm.back(mut vm: Vm, status: u8, from: u64, n: u64) needs { Sys } fails { Thro
 /// `coroutine.yield`, with the `n` values from slot `from` on.
 pub fn Vm.yield_vals(mut vm: Vm, from: u64, n: u64) needs { Sys } fails { Throw } {
     if vm.x.nested > 0 {
+        if vm.mode.old { fail vm.error("attempt to yield across C-call boundary") }
         fail vm.rt_error(if vm.cur == 0 { "attempt to yield from outside a coroutine" } else { "attempt to yield across a C-call boundary" })
     }
     vm.stand_in(K_YIELD)
@@ -1289,7 +1353,7 @@ priv fn Vm.main_of(mut vm: Vm, placed: Vec<u32>) -> Value {
 
 /// Compiles source text, or loads a binary chunk. On a refusal the message is in `vm.err`.
 /// `mode` holds `t`, `b` or both.
-pub fn Vm.load(mut vm: Vm, move src: std.bytes.Bytes, name: [u8], text: bool, binary: bool) -> Value needs { Native } fails { Throw } {
+pub fn Vm.load(mut vm: Vm, move src: std.bytes.Bytes, name: [u8], text: bool, binary: bool) -> Value needs { Sys } fails { Throw } {
     let size = src.len()
     let is_bin = size > 0 && src.byte(0) == 27
     if (is_bin && !binary) || (!is_bin && !text) {
@@ -1325,6 +1389,7 @@ pub fn Vm.load(mut vm: Vm, move src: std.bytes.Bytes, name: [u8], text: bool, bi
         }
     }
     let f = vm.main_of(st.placed)
+    if vm.mode.binary || is_bin { vm.wide_constants(f, st.placed)? }
     if size >= LOAD_BIG { Native.trim() }
     f
 }

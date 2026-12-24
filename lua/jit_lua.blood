@@ -1,0 +1,498 @@
+/// The modules `jit.util`, `jit.profile`, `jit.bcsave`, `jit.zone` and `jit.p` for LuaJIT mode, compiled when a program
+/// first asks for one. The last two are LuaJIT's own, unchanged.
+namespace opp
+
+pub const JIT_LUA: str = r#"
+local control = ...
+local M = {}
+function M.vmdef() return { ffnames = {} } end
+
+function M.util()
+  local getinfo, getupvalue = debug.getinfo, debug.getupvalue
+  local function nothing() end
+  return {
+    funcinfo = function(f, line)
+      local i = getinfo(f, "Su")
+      local code, constants, kids, slots = control.sizes(f)
+      if not code then return { ffid = 0, upvalues = i.nups } end
+      local d = getinfo(f, "S").source:match("^[@=](.*)") or i.short_src
+      return {
+        linedefined = i.linedefined, lastlinedefined = i.lastlinedefined, stackslots = slots, params = i.nparams,
+        bytecodes = code, gcconsts = constants, nconsts = 0, upvalues = i.nups, currentline = line and i.linedefined or nil,
+        isvararg = i.isvararg, children = kids > 0, source = i.source, loc = (d:match("[^/\\]*$")) .. ":" .. i.linedefined,
+      }
+    end,
+    funcuvname = function(f, i) return (getupvalue(f, i + 1)) end,
+    -- About LuaJIT's instructions and traces, which there are none of.
+    funcbc = nothing, funck = nothing, traceinfo = nothing, traceir = nothing, tracek = nothing, tracesnap = nothing,
+    tracemc = nothing, traceexitstub = nothing, ircalladdr = nothing,
+  }
+end
+
+function M.profile()
+  local getinfo, resume, create = debug.getinfo, coroutine.resume, coroutine.create
+  local co, busy
+  local P = {}
+  function P.start(mode, f)
+    if type(f) ~= "function" then error("bad argument #2 to 'start' (function expected, got " .. type(f) .. ")", 2) end
+    P.stop()
+    local yield = coroutine.yield
+    local function run(...) f(...) return run(yield()) end
+    co = create(run)
+    control.each_sample(function(n, state)
+      if busy or not co then return end
+      busy = true
+      local ok = resume(co, control.running(), n, state)
+      busy = false
+      if not ok then P.stop() end
+    end)
+    if not control.sample(tonumber((mode or ""):match("i(%d+)")) or 10) then error("no profiler on this system", 2) end
+  end
+  function P.stop() control.sample(0) control.each_sample(nil) co = nil end
+  function P.dumpstack(th, format, depth)
+    -- On the thread that was halted, `resume` and the function above come first.
+    local from = 2
+    if type(th) ~= "thread" then th, format, depth = control.running(), th, format end
+    if th == control.running() then from = 1 end
+    local out, last, whole = {}, 0, false
+    local level, to, by = 0, depth, 1
+    if depth < 0 then level, to, by = -depth - 1, -1, -1 end
+    while level ~= to do
+      local i = getinfo(th, level + from, "Snlf")
+      if i then
+        local file = i.source:match("^[@=](.*)") or i.short_src
+        if not whole then file = file:match("[^/\\]*$") end
+        for c in format:gmatch(".") do
+          if c == "p" then whole, file = true, i.source:match("^[@=](.*)") or i.short_src
+          elseif c == "Z" then last = #out
+          elseif (c == "f" or c == "F") and i.name then out[#out + 1] = (c == "F" and i.what ~= "C" and file .. ":" or "") .. i.name
+          elseif c == "l" or c == "f" or c == "F" then
+            out[#out + 1] = i.what == "C" and "@" .. (i.name or tostring(i.func):match("%S+$")) or file .. ":" .. (c == "l" and i.currentline or i.linedefined)
+          else out[#out + 1] = c end
+        end
+      elseif by == 1 then break end
+      level = level + by
+    end
+    return table.concat(out, "", 1, last > 0 and last or #out)
+  end
+  return P
+end
+
+-- What `-b` does: saves compiled code, in O++'s own format.
+function M.bcsave()
+  local function fail(s) io.stderr:write("opp: ", s, "\n") os.exit(1) end
+  local kinds = { raw = "raw", c = "c", cc = "c", h = "h" }
+  return { start = function(...)
+    local strip, kind, name, chunk, file, i = true, nil, nil, nil, nil, 1
+    local arg, n = { ... }, select('#', ...)
+    while i <= n and arg[i]:match("^%-.") do
+      if arg[i] == "--" then i = i + 1 break end
+      for c in arg[i]:sub(2):gmatch(".") do
+        if c == "g" then strip = false elseif c == "s" then strip = true elseif c == "d" or c == "W" or c == "X" then
+        elseif c == "t" or c == "n" or c == "e" or c == "F" then
+          i = i + 1
+          if not arg[i] then fail("'-" .. c .. "' needs argument") end
+          if c == "t" then kind = arg[i] elseif c == "n" then name = arg[i] elseif c == "e" then chunk = arg[i] else file = arg[i] end
+        elseif c == "l" then fail("O++ can't list its bytecode")
+        else fail("unknown option '-" .. c .. "' for saving bytecode") end
+      end
+      i = i + 1
+    end
+    local input
+    if not chunk then input = arg[i] i = i + 1 end
+    local output = arg[i]
+    if not output or not chunk and not input or i < n then fail("usage: opp --luajit -b[options] input output\n  -g        keep names and lines\n  -s        leave them out (default)\n  -t type   raw (default), c or h\n  -n name   module name for c and h\n  -F name   file name to keep\n  -e chunk  use this text instead of an input file\n  -         standard input or output") end
+    if not kind then kind = kinds[output:match("%.(%a+)$") or ""] or "raw" end
+    if not kinds[kind] then fail("O++ can't write the type '" .. kind .. "'") end
+    kind = kinds[kind]
+    local text = chunk
+    if not text then
+      local f, e = io.stdin, nil
+      if input ~= "-" then f, e = io.open(input, "rb") end
+      if not f then fail(e) end
+      text = f:read("*a")
+      if text:sub(1, 1) == '#' then text = text:gsub("^[^\n]*", "", 1) end
+    end
+    local f, e = loadstring(text, file and "@" .. file or chunk and "=(command line)" or input == "-" and "=stdin" or "@" .. input)
+    if not f then fail(e) end
+    local s = string.dump(f, strip)
+    if kind ~= "raw" then
+      name = name or ((input or ""):match("([^/\\]+)$") or ""):gsub("%.[^.]*$", "")
+      if name == "" then fail("cannot derive module name, use -n name") end
+      name = name:gsub("[^%w]", "_")
+      local bytes = {}
+      for k = 1, #s do bytes[k] = s:byte(k) .. (k % 20 == 0 and ",\n" or ",") end
+      bytes = "{\n" .. table.concat(bytes):gsub(",\n?$", "") .. "\n};\n"
+      if kind == "h" then s = ('#define luaJIT_BC_%s_SIZE %d\nstatic const unsigned char luaJIT_BC_%s[] = '):format(name, #s, name) .. bytes
+      else s = ('#ifdef __cplusplus\nextern "C"\n#endif\n#ifdef _WIN32\n__declspec(dllexport)\n#endif\nconst unsigned char luaJIT_BC_%s[] = '):format(name) .. bytes end
+    end
+    local to = io.stdout
+    if output ~= "-" then to, e = io.open(output, "wb") end
+    if not to then fail(e) end
+    to:write(s)
+    to:flush()
+  end }
+end
+
+M.zone = function()
+----------------------------------------------------------------------------
+-- LuaJIT profiler zones.
+--
+-- Copyright (C) 2005-2026 Mike Pall. All rights reserved.
+-- Released under the MIT license. See Copyright Notice in luajit.h
+----------------------------------------------------------------------------
+--
+-- This module implements a simple hierarchical zone model.
+--
+-- Example usage:
+--
+--   local zone = require("jit.zone")
+--   zone("AI")
+--   ...
+--     zone("A*")
+--     ...
+--     print(zone:get()) --> "A*"
+--     ...
+--     zone()
+--   ...
+--   print(zone:get()) --> "AI"
+--   ...
+--   zone()
+--
+----------------------------------------------------------------------------
+
+local remove = table.remove
+
+return setmetatable({
+  flush = function(t)
+    for i=#t,1,-1 do t[i] = nil end
+  end,
+  get = function(t)
+    return t[#t]
+  end
+}, {
+  __call = function(t, zone)
+    if zone then
+      t[#t+1] = zone
+    else
+      return (assert(remove(t), "empty zone stack"))
+    end
+  end
+})
+
+
+end
+M.p = function()
+----------------------------------------------------------------------------
+-- LuaJIT profiler.
+--
+-- Copyright (C) 2005-2026 Mike Pall. All rights reserved.
+-- Released under the MIT license. See Copyright Notice in luajit.h
+----------------------------------------------------------------------------
+--
+-- This module is a simple command line interface to the built-in
+-- low-overhead profiler of LuaJIT.
+--
+-- The lower-level API of the profiler is accessible via the "jit.profile"
+-- module or the luaJIT_profile_* C API.
+--
+-- Example usage:
+--
+--   luajit -jp myapp.lua
+--   luajit -jp=s myapp.lua
+--   luajit -jp=-s myapp.lua
+--   luajit -jp=vl myapp.lua
+--   luajit -jp=G,profile.txt myapp.lua
+--
+-- The following dump features are available:
+--
+--   f  Stack dump: function name, otherwise module:line. Default mode.
+--   F  Stack dump: ditto, but always prepend module.
+--   l  Stack dump: module:line.
+--   <number> stack dump depth (callee < caller). Default: 1.
+--   -<number> Inverse stack dump depth (caller > callee).
+--   s  Split stack dump after first stack level. Implies abs(depth) >= 2.
+--   p  Show full path for module names.
+--   v  Show VM states. Can be combined with stack dumps, e.g. vf or fv.
+--   z  Show zones. Can be combined with stack dumps, e.g. zf or fz.
+--   r  Show raw sample counts. Default: show percentages.
+--   a  Annotate excerpts from source code files.
+--   A  Annotate complete source code files.
+--   G  Produce raw output suitable for graphical tools (e.g. flame graphs).
+--   m<number> Minimum sample percentage to be shown. Default: 3.
+--   i<number> Sampling interval in milliseconds. Default: 10.
+--
+----------------------------------------------------------------------------
+
+-- Cache some library functions and objects.
+local jit = require("jit")
+local profile = require("jit.profile")
+local vmdef = require("jit.vmdef")
+local math = math
+local pairs, ipairs, tonumber, floor = pairs, ipairs, tonumber, math.floor
+local sort, format = table.sort, string.format
+local stdout = io.stdout
+local zone -- Load jit.zone module on demand.
+
+-- Output file handle.
+local out
+
+------------------------------------------------------------------------------
+
+local prof_ud
+local prof_states, prof_split, prof_min, prof_raw, prof_fmt, prof_depth
+local prof_ann, prof_count1, prof_count2, prof_samples
+
+local map_vmmode = {
+  N = "Compiled",
+  I = "Interpreted",
+  C = "C code",
+  G = "Garbage Collector",
+  J = "JIT Compiler",
+}
+
+-- Profiler callback.
+local function prof_cb(th, samples, vmmode)
+  prof_samples = prof_samples + samples
+  local key_stack, key_stack2, key_state
+  -- Collect keys for sample.
+  if prof_states then
+    if prof_states == "v" then
+      key_state = map_vmmode[vmmode] or vmmode
+    else
+      key_state = zone:get() or "(none)"
+    end
+  end
+  if prof_fmt then
+    key_stack = profile.dumpstack(th, prof_fmt, prof_depth)
+    key_stack = key_stack:gsub("%[builtin#(%d+)%]", function(x)
+      return vmdef.ffnames[tonumber(x)]
+    end)
+    if prof_split == 2 then
+      local k1, k2 = key_stack:match("(.-) [<>] (.*)")
+      if k2 then key_stack, key_stack2 = k1, k2 end
+    elseif prof_split == 3 then
+      key_stack2 = profile.dumpstack(th, "l", 1)
+    end
+  end
+  -- Order keys.
+  local k1, k2
+  if prof_split == 1 then
+    if key_state then
+      k1 = key_state
+      if key_stack then k2 = key_stack end
+    end
+  elseif key_stack then
+    k1 = key_stack
+    if key_stack2 then k2 = key_stack2 elseif key_state then k2 = key_state end
+  end
+  -- Coalesce samples in one or two levels.
+  if k1 then
+    local t1 = prof_count1
+    t1[k1] = (t1[k1] or 0) + samples
+    if k2 then
+      local t2 = prof_count2
+      local t3 = t2[k1]
+      if not t3 then t3 = {}; t2[k1] = t3 end
+      t3[k2] = (t3[k2] or 0) + samples
+    end
+  end
+end
+
+------------------------------------------------------------------------------
+
+-- Show top N list.
+local function prof_top(count1, count2, samples, indent)
+  local t, n = {}, 0
+  for k in pairs(count1) do
+    n += 1
+    t[n] = k
+  end
+  sort(t, function(a, b) return count1[a] > count1[b] end)
+  for i=1,n do
+    local k = t[i]
+    local v = count1[k]
+    local pct = floor(v*100/samples + 0.5)
+    if pct < prof_min then break end
+    if not prof_raw then
+      out:write(format("%s%2d%%  %s\n", indent, pct, k))
+    elseif prof_raw == "r" then
+      out:write(format("%s%5d  %s\n", indent, v, k))
+    else
+      out:write(format("%s %d\n", k, v))
+    end
+    if count2 then
+      local r = count2[k]
+      if r then
+	prof_top(r, nil, v, (prof_split == 3 or prof_split == 1) and "  -- " or
+			    (prof_depth < 0 and "  -> " or "  <- "))
+      end
+    end
+  end
+end
+
+-- Annotate source code
+local function prof_annotate(count1, samples)
+  local files = {}
+  local ms = 0
+  for k, v in pairs(count1) do
+    local pct = floor(v*100/samples + 0.5)
+    ms = math.max(ms, v)
+    if pct >= prof_min then
+      local file, line = k:match("^(.*):(%d+)$")
+      if not file then file = k; line = 0 end
+      local fl = files[file]
+      if not fl then fl = {}; files[file] = fl; files[#files+1] = file end
+      line = tonumber(line)
+      fl[line] = prof_raw and v or pct
+    end
+  end
+  sort(files)
+  local fmtv, fmtn = " %3d%% | %s\n", "      | %s\n"
+  if prof_raw then
+    local n = math.max(5, math.ceil(math.log10(ms)))
+    fmtv = "%"..n.."d | %s\n"
+    fmtn = (" "):rep(n).." | %s\n"
+  end
+  local ann = prof_ann
+  for _, file in ipairs(files) do
+    local f0 = file:byte()
+    if f0 == 40 or f0 == 91 then
+      out:write(format("\n====== %s ======\n[Cannot annotate non-file]\n", file))
+      break
+    end
+    local fp, err = io.open(file)
+    if not fp then
+      out:write(format("====== ERROR: %s: %s\n", file, err))
+      break
+    end
+    out:write(format("\n====== %s ======\n", file))
+    local fl = files[file]
+    local n, show = 1, false
+    if ann != 0 then
+      for i=1,ann do
+	if fl[i] then show = true; out:write("@@ 1 @@\n"); break end
+      end
+    end
+    for line in fp:lines() do
+      if line:byte() == 27 then
+	out:write("[Cannot annotate bytecode file]\n")
+	break
+      end
+      local v = fl[n]
+      if ann != 0 then
+	local v2 = fl[n+ann]
+	if show then
+	  if v2 then show = n+ann elseif v then show = n
+	  elseif show+ann < n then show = false end
+	elseif v2 then
+	  show = n+ann
+	  out:write(format("@@ %d @@\n", n))
+	end
+	if not show then goto next end
+      end
+      if v then
+	out:write(format(fmtv, v, line))
+      else
+	out:write(format(fmtn, line))
+      end
+    ::next::
+      n += 1
+    end
+    fp:close()
+  end
+end
+
+------------------------------------------------------------------------------
+
+-- Finish profiling and dump result.
+local function prof_finish()
+  if prof_ud then
+    profile.stop()
+    local samples = prof_samples
+    if samples == 0 then
+      if prof_raw != true then out:write("[No samples collected]\n") end
+    elseif prof_ann then
+      prof_annotate(prof_count1, samples)
+    else
+      prof_top(prof_count1, prof_count2, samples, "")
+    end
+    prof_count1 = nil
+    prof_count2 = nil
+    prof_ud = nil
+    if out != stdout then out:close() end
+  end
+end
+
+-- Start profiling.
+local function prof_start(mode)
+  local interval = ""
+  mode = mode:gsub("i%d*", function(s) interval = s; return "" end)
+  prof_min = 3
+  mode = mode:gsub("m(%d+)", function(s) prof_min = tonumber(s); return "" end)
+  prof_depth = 1
+  mode = mode:gsub("%-?%d+", function(s) prof_depth = tonumber(s); return "" end)
+  local m = {}
+  for c in mode:gmatch(".") do m[c] = c end
+  prof_states = m.z or m.v
+  if prof_states == "z" then zone = require("jit.zone") end
+  local scope = m.l or m.f or m.F or (prof_states and "" or "f")
+  local flags = (m.p or "")
+  prof_raw = m.r
+  if m.s then
+    prof_split = 2
+    if prof_depth == -1 or m["-"] then prof_depth = -2
+    elseif prof_depth == 1 then prof_depth = 2 end
+  elseif mode:find("[fF].*l") then
+    scope = "l"
+    prof_split = 3
+  else
+    prof_split = (scope == "" or mode:find("[zv].*[lfF]")) and 1 or 0
+  end
+  prof_ann = m.A and 0 or (m.a and 3)
+  if prof_ann then
+    scope = "l"
+    prof_fmt = "pl"
+    prof_split = 0
+    prof_depth = 1
+  elseif m.G and scope != "" then
+    prof_fmt = flags..scope.."Z;"
+    prof_depth = -100
+    prof_raw = true
+    prof_min = 0
+  elseif scope == "" then
+    prof_fmt = false
+  else
+    local sc = prof_split == 3 and m.f or m.F or scope
+    prof_fmt = flags..sc..(prof_depth >= 0 and "Z < " or "Z > ")
+  end
+  prof_count1 = {}
+  prof_count2 = {}
+  prof_samples = 0
+  profile.start(scope:lower()..interval, prof_cb)
+  prof_ud = newproxy(true)
+  getmetatable(prof_ud).__gc = prof_finish
+end
+
+------------------------------------------------------------------------------
+
+local function start(mode, outfile)
+  if not outfile then outfile = os.getenv("LUAJIT_PROFILEFILE") end
+  if outfile then
+    out = outfile == "-" and stdout or assert(io.open(outfile, "w"))
+  else
+    out = stdout
+  end
+  prof_start(mode or "f")
+end
+
+-- Public module functions.
+return {
+  start = start, -- For -j command line option.
+  stop = prof_finish
+}
+
+
+end
+return M
+"#

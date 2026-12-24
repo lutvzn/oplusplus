@@ -9,15 +9,12 @@ This section is for people who work on O++, or want to know why it is the way it
 ## Next
 
 - **[Windows and Intel Macs](/docs/dev/platforms/):** the code is there. It still needs tests on real machines, and downloads.
-- **Numbers in Lua 5.1 and LuaJIT mode** that round beyond 2^53, as there.
 - **Random tests for speed.** They run the same random program under different compiler settings and report those that are unexpectedly slow. The idea is from the paper on [Jittery](https://arxiv.org/html/2603.06551v1).
 - **Leaving compiled code at random points**, to test the way back to the interpreter more often than normal programs do.
 
 ## Stretch goals
 
 - **[Java and the JVM](/docs/dev/jvm/):** run O++ inside Java programs.
-
-- **LuaJIT's `ffi`** in LuaJIT mode. Many LuaJIT programs need it. It has to read C declarations, call C functions and be fast in compiled code.
 
 ## Ideas
 

@@ -1,0 +1,159 @@
+-- LuaJIT's ffi: the expected output, tests/ffi.txt, is LuaJIT's own.
+local ffi = require "ffi"
+local bit = require "bit"
+local C = ffi.C
+io.stdout:setvbuf("no")
+local function p(...) -- without addresses
+  local t = { ... }
+  for i = 1, select("#", ...) do t[i] = tostring(t[i]):gsub(": 0x%x+$", ": ADDR"):gsub("(%a+) %d+([>'])", "%1 N%2"):gsub("^%S+: undefined", "undefined") end
+  print(table.concat(t, " "))
+end
+local function e(f, ...)
+  local r = { pcall(f, ...) }
+  if r[1] then p("no error", unpack(r, 2)) else p((tostring(r[2]):gsub("^[^ ]-:%d+: ", ""):gsub("(argument #%d+) to '[^']*'", "%1"))) end
+end
+
+print "-- 64-bit numbers"
+p(1LL, -1LL, 1ULL, -1ULL, 0x7fffffffffffffffLL, 0xffffffffffffffffULL, 0b101LL, 1i, -2.5i, 0x10i)
+p(5LL / 2, -5LL / 2, 5LL % -3, -5LL % 3, 5ULL / 2, -5LL / 2ULL, 7LL / 0, 7LL % 0, -0x7fffffffffffffffLL - 1)
+p((-0x7fffffffffffffffLL - 1) / -1, (-0x7fffffffffffffffLL - 1) % -1, 2LL ^ 62, 2LL ^ 64, 2LL ^ -1, 1LL ^ -5, (-1LL) ^ -3, 0LL ^ -1)
+p(1LL + 1.9, 1.9 + 1LL, 1LL + -1.9, 3LL - 5ULL, 3 * 4LL, -(5LL), -5ULL)
+p(1LL < 2, 2 < 1LL, 1LL <= 1, -1LL < 1ULL, -1LL < 1, 1LL > 0.5, 1LL == 1, 1LL == 1.5, 1 == 1LL, 1LL ~= 2LL, 1LL == 1ULL)
+p(1LL == "1", 1LL == nil, 1LL == {}, 1LL == true, nil == 0LL)
+p(tonumber(5LL), tonumber(2ULL ^ 63), tonumber(-1ULL), tonumber("12LL"), tonumber(12.5i), type(tonumber(5LL)))
+p(string.format("%d %x %i %u %s %5d|", 5LL, 255ULL, -3LL, 7ULL, 9LL, 3LL), string.format("%x", -1LL), string.format("%d", 0x7fffffffffffffffLL))
+do local x = 0LL for i = 1, 200 do x = x + i * i end p(x) end
+do local x = 1ULL for i = 1, 200 do x = x * 6364136223846793005ULL + 1ULL end p(x) end
+do local x, n = 10LL, 0 while x > 0 do x = x - 1 n = n + 1 end p(n) end
+do local n = 0 for i = 1, 200 do if i == 100LL then n = n + 1 end if 7LL == 7 then n = n + 1 end end p(n) end
+e(function() return 1LL + "x" end) e(function() return 1LL + {} end) e(function() return 1LL < "2" end) e(function() return #1LL end)
+e(function() return 1LL .. "" end) e(function() return (1LL)() end) e(function() return (1LL).x end) e(function() local x = 1LL x.y = 1 end)
+for _, s in ipairs { "1LLx", "1.5LL", "1e3LL", "08LL", "0xLL", "1UL", "1LLL", "1ii", "12ull", "0XFFuLl", "1.5e2i", "18446744073709551616ULL" } do
+  local f, m = loadstring("return " .. s, "=s") p(s, f and f() or m)
+end
+
+print "-- bit"
+p(bit.band(0xffffffffffLL, 0xf0f0f0f0f0ULL), bit.bor(1LL, 2), bit.bxor(-1LL, 1), bit.bnot(0LL), bit.bswap(0x0102030405060708LL), bit.tobit(0xffffffffffLL))
+p(bit.lshift(1LL, 40), bit.rshift(-1LL, 60), bit.arshift(-16LL, 2), bit.rol(1ULL, 63), bit.ror(1ULL, 1), bit.lshift(1, 33LL), bit.lshift(1LL, 64), bit.band(1, 3LL), bit.band(-1, 0xffffffffffffffffULL))
+p(bit.tohex(255LL), bit.tohex(-1LL, 4), bit.tohex(0xabcLL, -8), bit.tohex(1, 4LL), bit.tohex(-1LL, 20))
+
+print "-- types"
+for _, s in ipairs { "int", "unsigned", "long", "long long", "unsigned long long int", "short int", "signed char", "char", "unsigned char", "_Bool", "bool", "float", "double", "long double",
+  "int8_t", "uint8_t", "int16_t", "uint16_t", "int32_t", "uint32_t", "int64_t", "uint64_t", "size_t", "intptr_t", "uintptr_t", "ptrdiff_t", "wchar_t", "void *", "const char *", "char *const", "volatile int *",
+  "int[10]", "int[3][4]", "int *[5]", "int (*)[5]", "int (*)(void)", "int (*(*)(int))(char)", "double _Complex", "complex", "complex float", "int (&)[3]", "int &", "const int", "const int[4]", "int[?]",
+  "struct { int a; char b; }", "union { int a; char b[7]; }", "struct { char a; double b; }", "struct { char a; short b; char c; }", "enum { XA, XB }", "int __attribute__((aligned(16)))", "int __attribute__((vector_size(16)))",
+  "float __attribute__((vector_size(32)))", "struct { char a; int b; } __attribute__((packed))", "int __attribute__((mode(DI)))", "struct { int a:3; int b:5; unsigned c:20; int d:10; }", "struct { long long a:40; char b; }",
+  "char[sizeof(int) * 2 + 1]", "char[(3 > 2) ? 5 : 6]", "char[~0 & 7]", "char[1 << 4 | 1]", "char['a']", "char[__alignof__(double)]", "char[10 % 4 - 1]", "char[!0]", "int unsigned", "__int64", "__int16", "va_list" } do
+  local ok, t = pcall(ffi.typeof, s)
+  if ok then p(s, "->", (tostring(t):gsub("(%a+) %d+", "%1 N")), s == "int[?]" and "" or ffi.sizeof(t) or "nil", ffi.alignof(t)) else p(s, "->", (t:gsub("^[^ ]-:%d+: ", ""))) end
+end
+p(ffi.typeof("int") == ffi.typeof("int"), ffi.typeof("int") == ffi.typeof("long"), ffi.istype("int", 1), ffi.istype("int64_t", 1LL), ffi.istype("uint64_t", 1LL), ffi.istype("long", 1LL))
+p(ffi.sizeof("int[?]", 5), ffi.sizeof(ffi.typeof("double[?]"), 3), ffi.sizeof("void"), ffi.sizeof("int[]"))
+for _, s in ipairs { "", "foo", "int int", "int x", "int[", "int[-1]", "int (", "struct", "struct nope", "int * *x y", "unsigned float", "int[2](void)", "1", "int[1/0]", "static int", "int [x]", "int[0x7fffffff]", "\"", "int\n[", "void[2]", "int $" } do e(ffi.typeof, s) end
+e(ffi.typeof) e(ffi.typeof, 1) e(ffi.typeof, {}) e(ffi.typeof, "$ *", 1) e(ffi.typeof, "$ *") e(ffi.typeof, "int", 1)
+
+print "-- cdef"
+ffi.cdef [[
+typedef struct point { int x, y; } point;
+typedef struct { point a; point b[2]; double w; } box;
+struct node { struct node *next; int v; };
+typedef union { int i; float f; uint8_t b[4]; } mix;
+typedef struct { int tag; union { int i; double d; }; struct { short lo, hi; }; } anon;
+typedef struct { unsigned a:1; int b:3; unsigned :4; unsigned c:8; bool d:1; } bits;
+typedef struct { int n; double v[?]; } vls;
+enum color { RED, GREEN = 5, BLUE, NEG = -2 };
+typedef enum { ONE = 1, TWO } num_t;
+struct k { static const int ANSWER = 42; enum { IN = 7 }; int x; };
+static const int MAGIC = 0x1234;
+#pragma pack(push, 1)
+typedef struct { char a; int b; } tight;
+#pragma pack(pop)
+typedef struct { char a; int b; } loose; /* comment */ // another
+int abs(int); double pow(double x, double y); int toupper(int c);
+size_t strlen(const char *s); char *strcpy(char *to, const char *from); int strcmp(const char *, const char *);
+int snprintf(char *buf, size_t n, const char *fmt, ...);
+void qsort(void *base, size_t n, size_t size, int (*cmp)(const void *, const void *));
+char *getenv(const char *); long strtol(const char *, char **, int); unsigned long long strtoull(const char *, char **, int);
+int my_puts(const char *) __asm__("puts"); float sqrtf(float); double ldexp(double, int); int atoi(const char *);
+typedef struct { int quot, rem; } div_t; div_t div(int, int);
+typedef struct { long quot, rem; } ldiv_t; ldiv_t ldiv(long, long);
+void *memchr(const void *, int, size_t); int missing_function(int);
+double cabs(double _Complex); double _Complex conj(double _Complex);
+extern char **environ; void *malloc(size_t); void free(void *); int close(int fd);
+]]
+p(ffi.sizeof("box"), ffi.sizeof("mix"), ffi.sizeof("anon"), ffi.sizeof("bits"), ffi.sizeof("tight"), ffi.sizeof("loose"), ffi.sizeof("struct node"), ffi.sizeof("vls", 3), ffi.sizeof("div_t"))
+p(ffi.offsetof("box", "w"), ffi.offsetof("anon", "hi"), ffi.offsetof("bits", "c"), ffi.offsetof("bits", "b"), ffi.offsetof("box", "no"), ffi.offsetof("vls", "v"))
+p(ffi.typeof("point"), ffi.typeof("struct node *"), ffi.typeof("enum color"), ffi.typeof("struct k").ANSWER, ffi.typeof("struct k").IN, C.MAGIC, C.RED, C.BLUE, C.NEG, C.TWO)
+for _, s in ipairs { "int", "int x", "typedef struct { int a; int a; } dup;", "struct point { int z; };", "enum { RED };", "foo bar;", "int f(;", "struct { int x[2] };", "typedef int[5] a;", "int x:3;", "struct s1 { void v; };",
+  "struct s2 { struct s2 x; };", "int a\nint b;", "#define X 1", "struct { int a:33; };", "struct { double a:3; };", "extern int 5;", "typedef int t1; typedef long t1; int zz(t1);" } do e(ffi.cdef, s) end
+e(ffi.cdef) e(ffi.cdef, 5) ffi.cdef("typedef struct { $ a[$]; } par;", ffi.typeof "short", 6) p(ffi.sizeof "par")
+
+print "-- values"
+local pt = ffi.new("point", 1, 2) p(pt.x, pt.y, pt) pt.x = 7.9 p(pt.x) pt.y = -7.9 p(pt.y) pt.x = 5LL p(pt.x)
+local P = ffi.typeof "point" p(P(3).x, P(3).y, P { 4, 5 }.y, P { x = 9 }.x, P { y = 9 }.x, P(pt).x, P().x, ffi.new(P, { [0] = 1, 2 }).y)
+local b = ffi.new("box", { { 1, 2 }, { { 3, 4 }, { 5, 6 } }, 2.5 }) p(b.a.x, b.b[0].y, b.b[1].x, b.w) b.a = { 8, 9 } p(b.a.y) b.b[1] = b.a p(b.b[1].x) b.a = pt p(b.a.x)
+local m = ffi.new("mix") m.f = 1 p(m.i, m.b[3], m.b[2]) p(ffi.new("mix", 5).i, ffi.new("mix", { f = 1 }).i)
+local an = ffi.new("anon", { tag = 1, d = 2.5, lo = 3, hi = 4 }) p(an.tag, an.d, an.lo, an.hi) p(ffi.new("anon", 1, 2, 3, 4).hi)
+local bs = ffi.new("bits", 1, -2, 200, true) p(bs.a, bs.b, bs.c, bs.d) bs.a = 2 bs.b = 3 bs.c = 511 bs.d = false p(bs.a, bs.b, bs.c, bs.d)
+local a = ffi.new("int[4]") p(a[0], a[3]) a[1] = 5 p(a[1], a + 1 == ffi.cast("int *", a) + 1, (a + 1)[0]) p(ffi.new("int[4]", 7)[3], ffi.new("int[4]", 1, 2)[2], ffi.new("int[4]", { 1, 2 })[1], ffi.new("int[4]", { 3 })[3])
+local a2 = ffi.new("int[2][3]", { { 1, 2, 3 }, { 4, 5, 6 } }) p(a2[1][2], a2[0], ffi.sizeof(a2[0])) a2[0] = { 9 } p(a2[0][0], a2[0][1])
+local v = ffi.new("double[?]", 3, { 1, 2 }) p(v[0], v[1], ffi.sizeof(v)) p(ffi.new("int[?]", 3, 5)[2], ffi.new("int[?]", 3, 5, 6)[1])
+local s = ffi.new("char[?]", 6, "hello") p(ffi.string(s), ffi.string(s, 2), s[0], ffi.sizeof(s)) p(ffi.string(ffi.new("char[3]", "abcdef"), 3), #ffi.string("a\0b"), #ffi.string("a\0b", 3))
+local vl = ffi.new("vls", 3, 1, { 2, 3 }) p(vl.n, vl.v[0], vl.v[1], vl.v[2], ffi.sizeof(vl))
+p(ffi.new("int"), ffi.new("int", 5), ffi.new("float", 0.1), tonumber(ffi.new("float", 0.1)), ffi.new("int64_t", 5), ffi.new("bool", true), ffi.new("bool", 3) == ffi.new("bool", 1), ffi.new("uint8_t", 300), ffi.new("int8_t", 200) == -56, tonumber(ffi.new("uint8_t", -1)))
+local i = ffi.new("int[1]", 5) p(ffi.new("int", 5) + 1, i[0] + 1, tonumber(ffi.new("int", 5)))
+p(ffi.new("double _Complex", 1, 2), ffi.new("complex", 3), ffi.new("complex", 1, -2).im, ffi.new("complex", { 4, 5 }).re, ffi.new("complex float", 1.5, 0/0), 1i, tonumber(ffi.new("complex", 3, 4)), ffi.new("complex", 1, 2)[1])
+p(ffi.new("enum color"), ffi.new("enum color", "BLUE"), ffi.new("enum color", 5) == "GREEN", ffi.new("enum color", "NEG"), tonumber(ffi.new("num_t", "TWO")), ffi.new("num_t", 1) == C.ONE)
+local ve = ffi.new("float __attribute__((vector_size(16)))", 1, 2, 3, 4) p(ve[2], ffi.sizeof(ve)) p(ffi.new("int __attribute__((vector_size(16)))", 7)[3])
+e(ffi.new, "point", 1, 2, 3) e(ffi.new, "point", "x") e(ffi.new, "point", { 1, "x" }) e(ffi.new, "int[2]", 1, 2, 3) e(ffi.new, "int[2]", { 1, 2, 3 }) e(ffi.new, "int", "5") e(ffi.new, "int", {}) e(ffi.new, "int", nil) e(ffi.new, "int", 1, 2)
+e(ffi.new, "void") e(ffi.new, "int[?]") e(ffi.new, "int[?]", -1) e(ffi.new, "struct undef") e(ffi.new, "int(int)") e(ffi.new, "enum color", "PINK") e(ffi.new, "char *", "x") e(ffi.new, "int *", 5) e(ffi.new, "int[3]", "abc") e(ffi.new, "bool", "x") e(ffi.new)
+e(function() return pt.z end) e(function() pt.z = 1 end) e(function() return pt[0] end) e(function() pt.x = "a" end) e(function() pt.x = {} end) e(function() a.x = 1 end) e(function() return a.x end) e(function() a[1] = nil end) e(function() return a["1"] end) e(function() return pt[{}] end)
+local cs = ffi.new("const int[2]", 1, 2) e(function() cs[0] = 1 end) p(cs[1]) e(function() return pt() end) e(function() return pt + 1 end) e(function() return pt < pt end) p(pt == pt, pt == P(pt), pt ~= nil, pt == 1)
+
+print "-- pointers"
+local ip = ffi.cast("int *", a) p(ip[1], ip == a, ip + 1 > ip, (ip + 3) - ip, ip - 1 < ip, ip == nil, ffi.cast("int *", 0) == nil, ffi.new("int *") == nil, nil == ffi.cast("void *", 0), ip ~= nil)
+p(ffi.cast("void *", 0), ffi.cast("int *", 0x1234) == ffi.cast("char *", 0x1234), ffi.cast("intptr_t", ffi.cast("int *", 0x1234)), ffi.cast("uint32_t", -1), ffi.cast("int", 3.9), ffi.cast("uint8_t", 0x1ff), ffi.cast("int8_t", 0xff), ffi.cast("double", 5LL), ffi.cast("int", ffi.cast("int *", 16)))
+p(tostring(ffi.cast("void *", 0xdeadbeef)), tostring(ffi.cast("int *", 0x7fffffffffff)), tostring(ffi.cast("void *", 1)), ffi.cast("char *", a), ffi.typeof(ffi.cast("const char *", "x")))
+local pp = ffi.cast("point *", b.b) p(pp.x, pp[1].x, pp[0].y) pp.x = 77 p(b.b[0].x) p((pp + 1).y, ffi.sizeof(pp), ffi.sizeof(pp[0]), ffi.istype("point", pp), ffi.istype("point", pp[0]), ffi.istype("point *", pp), ffi.istype("struct point", pt))
+local n2 = ffi.new("struct node", { nil, 2 }) local n1 = ffi.new("struct node", { n2, 1 }) p(n1.next.v, n1.next.next == nil, n1.next == n2)
+e(function() return ip + ip end) e(function() return ip * 2 end) e(function() return ip - ffi.cast("char *", 0) end) e(function() return ip < ffi.cast("char *", 0) end) e(function() return ffi.cast("void *", 8) + 1 end) e(function() return ffi.cast("void *", 8)[0] end)
+e(function() local x = ffi.new("int *[1]") x[0] = ffi.new("char[2]") end) e(function() local x = ffi.new("int *[1]") x[0] = ffi.new("const int[2]") end) e(ffi.cast, "point", 1) e(ffi.cast, "int *", {}) e(ffi.cast, "int") e(ffi.cast, "int", "x5")
+local r = ffi.new("int[3]", 1, 2, 3) local rf = ffi.cast("int (&)[3]", r) p(rf[2], ffi.sizeof(rf)) for k = 0, 2 do rf[k] = k * 10 end p(r[2])
+p(ffi.new("int[4]", { 1, 2, 3, 4 })[1LL], ffi.new("int[4]", { 1, 2, 3, 4 })[ffi.new("uint8_t", 3)], ffi.new("int[4]", { 1, 2, 3, 4 })[1.9])
+
+print "-- functions"
+p(C.abs(-3), C.pow(2, 10), C.strlen("four"), C.sqrtf(2), C.ldexp(1, 4), C.atoi("42x"), C.toupper(97), C.toupper(("b"):byte()))
+local buf = ffi.new("char[64]") p(C.snprintf(buf, 64, "%d %s %.2f %c %lld", ffi.new("int", 5), "str", 1.5, ffi.new("int", 65), 123456789012LL), ffi.string(buf))
+C.snprintf(buf, 64, "%g %g %g %g %g %g %g %g %g %g", 1, 2, 3, 4, 5, 6, 7, 8, 9, 10) p(ffi.string(buf)) C.snprintf(buf, 64, "%s", ffi.new("char[4]", "abc")) p(ffi.string(buf)) p(ffi.string(C.strcpy(buf, "copied")), ffi.string(buf))
+local d = C.div(17, 5) p(d.quot, d.rem) local ld = C.ldiv(-17, 5) p(ld.quot, ld.rem) p(C.strtol("0x1f", nil, 16), C.strtoull("18446744073709551615", nil, 10)) local en = ffi.new("char *[1]") p(C.strtol("12ab", en, 10), ffi.string(en[0]))
+p(C.getenv("NO_SUCH_VARIABLE_HERE") == nil, C.memchr("hello", 108, 5) ~= nil, C.cabs(ffi.new("complex", 3, 4)), C.conj(ffi.new("complex", 3, 4)), C.environ ~= nil, C.abs, ffi.typeof(C.abs))
+e(function() return C.missing_function(1) end) e(function() return C.not_declared end) e(function() C.abs = 1 end) e(function() return C.abs() end) e(function() return C.abs(1, 2) end) e(function() return C.abs("1") end) e(function() return C.strlen(5) end) e(function() return C.strcpy("a", "b") end) e(function() return C[1] end) e(function() C.MAGIC = 2 end) e(function() return C.abs(nil) end)
+ffi.errno(0) p(C.close(-1), ffi.errno() ~= 0, ffi.errno(5) ~= 0, ffi.errno()) do local s = 0 for k = 1, 300 do s = s + C.abs(-k) end p(s) end
+do local f = C.pow local s = 0 for k = 1, 300 do s = s + f(k, 2) end p(s) end
+local fp = ffi.cast("int (*)(int)", C.abs) p(fp(-9), fp, fp == C.abs) e(function() return ffi.cast("int (*)(int)", 0) == nil end)
+
+print "-- callbacks"
+local arr = ffi.new("int[8]", { 5, 3, 8, 1, 9, 2, 7, 4 }) local calls = 0
+local cmp = ffi.cast("int (*)(const void *, const void *)", function(x, y) calls = calls + 1 return ffi.cast("const int *", x)[0] - ffi.cast("const int *", y)[0] end)
+C.qsort(arr, 8, 4, cmp) local t = {} for k = 0, 7 do t[#t + 1] = arr[k] end p(table.concat(t, ","), calls > 0) cmp:set(function(x, y) return ffi.cast("const int *", y)[0] - ffi.cast("const int *", x)[0] end) C.qsort(arr, 8, 4, cmp) p(arr[0], arr[7]) cmp:free()
+e(function() cmp:free() end) C.qsort(arr, 8, 4, function(x, y) return ffi.cast("const int *", x)[0] - ffi.cast("const int *", y)[0] end) p(arr[0])
+local cb = ffi.cast("double (*)(double, int, float, const char *, bool, int64_t)", function(...) p(select("#", ...), (select(4, ...)) ~= nil, ffi.string((select(4, ...))), (select(5, ...)), (select(6, ...))) return (...) * 2 end) p(cb(1.5, 2, 3.5, "text", true, 5))
+local ten = ffi.cast("int (*)(int,int,int,int,int,int,int,int,int,int)", function(...) local s = 0 for k = 1, 10 do s = s * 2 + select(k, ...) end return s end) p(ten(1, 2, 3, 4, 5, 6, 7, 8, 9, 10))
+e(function() return ffi.cast("int (*)(int)", 5):free() end) e(function() return ffi.cast("int (*)(point)", function() end) end)
+
+print "-- metatypes"
+local V V = ffi.metatype("struct { double x, y; }", { __add = function(a, b) return V(a.x + b.x, a.y + b.y) end, __mul = function(a, b) if type(a) == "number" then a, b = b, a end return V(a.x * b, a.y * b) end, __eq = function(a, b) return type(b) == "cdata" and a.x == b.x and a.y == b.y end, __unm = function(a) return V(-a.x, -a.y) end,
+  __len = function() return 2 end, __call = function(s, n) return s.x + n end, __tostring = function(s) return "(" .. s.x .. "," .. s.y .. ")" end, __concat = function(a, b) return tostring(a) .. tostring(b) end, __lt = function(a, b) return a.x < b.x end, __le = function(a, b) return a.x <= b.x end,
+  __index = { len = function(s) return math.sqrt(s.x ^ 2 + s.y ^ 2) end, name = "vec" }, __ipairs = function(s) return ipairs { s.x, s.y } end, __pairs = function(s) return pairs { q = s.x } end })
+local u, w = V(3, 4), V(1, 2) p(u + w, u * 2, 2 * u, u == V(3, 4), u ~= w, -u, #u, u(10), u, u .. w, u .. "s", u < w, u <= w, u > w, u:len(), u.name, V) e(function() return u.nope end) e(function() u.nope = 1 end) e(function() return u / 2 end)
+for k, x in ipairs(u) do p(k, x) end for k, x in pairs(u) do p(k, x) end p(ffi.cast(ffi.typeof("$ *", V), u):len(), ffi.cast(ffi.typeof("$ *", V), u) + w) do local s = V() for k = 1, 200 do s = s + V(k, 1) end p(s) end
+local N N = ffi.metatype("struct node", { __index = function(s, k) return k .. "?" end, __newindex = function(s, k, x) p("set", k, x) end, __new = function(ct, v) return ffi.new(ct, nil, v * 2) end, __gc = function(s) p("gc", s.v) end })
+local n = N(21) p(n.v, n.what) n.other = 5 n = nil collectgarbage() collectgarbage() e(ffi.metatype, "struct node", {}) e(ffi.metatype, "int", {}) e(ffi.metatype, "point", 1)
+
+print "-- memory"
+local g = ffi.gc(ffi.new("int[1]", 42), function(x) p("freed", x[0]) end) g = nil collectgarbage() collectgarbage() local h = ffi.gc(C.malloc(16), C.free) p(h ~= nil) h = nil collectgarbage() local k = ffi.gc(ffi.new("int[1]"), function() p "never" end) ffi.gc(k, nil) k = nil collectgarbage()
+local to = ffi.new("char[8]") ffi.copy(to, "abcdefg") p(ffi.string(to)) ffi.copy(to, "xy", 2) p(ffi.string(to)) ffi.fill(to, 3, 65) p(ffi.string(to)) ffi.fill(to, 8) p(to[0], #ffi.string(to)) ffi.copy(to, ffi.new("char[3]", "hi"), 3) p(ffi.string(to))
+e(ffi.copy, 1, "x") e(ffi.copy, to) e(ffi.copy, to, to) e(ffi.fill, to) e(ffi.gc, 1, print) e(ffi.gc, ffi.new "int", print) e(ffi.string, 5) e(ffi.string) e(ffi.sizeof, "nope") e(ffi.alignof) e(ffi.offsetof, "point") e(ffi.istype, "int") e(ffi.load, "no_such_library_x") e(ffi.string, ffi.new("int[2]"))
+p(ffi.os, ffi.arch, ffi.abi "64bit", ffi.abi "le", ffi.abi "be", ffi.abi "win", ffi.abi "32bit", ffi.abi "nope") local names = {} for name in pairs(ffi) do names[#names + 1] = name end table.sort(names) p(unpack(names))
+p(type(ffi.C), type(ffi.typeof "int"), getmetatable(1LL), getmetatable(ffi.typeof "int"), type(ffi.new "int"), io.type(1LL)) e(setmetatable, 1LL, {}) local lm = ffi.load("m") p(lm.pow(3, 2)) p(select("#", pcall(next, {}, 1LL)))
+local keys = {} keys[1LL] = 1 p(keys[1LL], keys[1]) e(function() ipairs(1LL) end) p(rawequal(1LL, 1LL), 1LL and true)

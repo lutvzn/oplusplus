@@ -1,0 +1,336 @@
+-- 64-bit numbers
+1LL -1LL 1ULL 18446744073709551615ULL 9223372036854775807LL 18446744073709551615ULL 5LL 0+1i 0-2.5i 0+16i
+2LL -2LL 2LL -2LL 2ULL 9223372036854775805ULL -9223372036854775808LL -9223372036854775808LL -9223372036854775808LL
+-9223372036854775808LL 0LL 4611686018427387904LL 0LL 0LL 1LL -1LL 9223372036854775807LL
+2LL 2LL 0LL 18446744073709551614ULL 12LL -5LL 18446744073709551611ULL
+true false true false true true true true true true true
+false false false false false
+5 9.2233720368548e+18 1.844674407371e+19 nil 0 number
+5 ff -3 7 9LL     3| ffffffffffffffff 9223372036854775807
+2686700LL
+5079056417923749177ULL
+10
+201
+attempt to perform arithmetic on 'int64_t' and 'string'
+attempt to perform arithmetic on 'int64_t' and 'table'
+attempt to compare 'int64_t' with 'string'
+attempt to get length of 'int64_t'
+attempt to concatenate 'int64_t' and 'string'
+'int64_t' is not callable
+'int64_t' has no member named 'x'
+'int64_t' has no member named 'y'
+1LLx s:1: malformed number near '1LLx'
+1.5LL s:1: malformed number near '1.5LL'
+1e3LL s:1: malformed number near '1e3LL'
+08LL 8LL
+0xLL s:1: malformed number near '0xLL'
+1UL s:1: malformed number near '1UL'
+1LLL s:1: malformed number near '1LLL'
+1ii s:1: malformed number near '1ii'
+12ull 12ULL
+0XFFuLl 255ULL
+1.5e2i 0+150i
+18446744073709551616ULL s:1: malformed number near '18446744073709551616ULL'
+-- bit
+1034834473200ULL 3LL -2LL -1LL 578437695752307201LL -1
+1099511627776LL 15LL -4LL 9223372036854775808ULL 9223372036854775808ULL 2 1LL 1LL 18446744073709551615ULL
+00000000000000ff ffff 00000ABC 0001 0000ffffffffffffffff
+-- types
+int -> ctype<int> 4 4
+unsigned -> ctype<unsigned int> 4 4
+long -> ctype<int64_t> 8 8
+long long -> ctype<int64_t> 8 8
+unsigned long long int -> ctype<uint64_t> 8 8
+short int -> ctype<short> 2 2
+signed char -> ctype<char> 1 1
+char -> ctype<char> 1 1
+unsigned char -> ctype<unsigned char> 1 1
+_Bool -> ctype<bool> 1 1
+bool -> ctype<bool> 1 1
+float -> ctype<float> 4 4
+double -> ctype<double> 8 8
+long double -> ctype<long double> 16 16
+int8_t -> ctype<char> 1 1
+uint8_t -> ctype<unsigned char> 1 1
+int16_t -> ctype<short> 2 2
+uint16_t -> ctype<unsigned short> 2 2
+int32_t -> ctype<int> 4 4
+uint32_t -> ctype<unsigned int> 4 4
+int64_t -> ctype<int64_t> 8 8
+uint64_t -> ctype<uint64_t> 8 8
+size_t -> ctype<uint64_t> 8 8
+intptr_t -> ctype<int64_t> 8 8
+uintptr_t -> ctype<uint64_t> 8 8
+ptrdiff_t -> ctype<int64_t> 8 8
+wchar_t -> ctype<int> 4 4
+void * -> ctype<void *> 8 8
+const char * -> ctype<const char *> 8 8
+char *const -> ctype<char *const> 8 8
+volatile int * -> ctype<volatile int *> 8 8
+int[10] -> ctype<int [10]> 40 4
+int[3][4] -> ctype<int [3][4]> 48 4
+int *[5] -> ctype<int *[5]> 40 8
+int (*)[5] -> ctype<int (*)[5]> 8 8
+int (*)(void) -> ctype<int (*)()> 8 8
+int (*(*)(int))(char) -> ctype<int (*(*)())()> 8 8
+double _Complex -> ctype<complex> 16 8
+complex -> ctype<complex> 16 8
+complex float -> ctype<complex float> 8 4
+int (&)[3] -> ctype<int (&)[3]> 12 4
+int & -> ctype<int &> 4 4
+const int -> ctype<const int> 4 4
+const int[4] -> ctype<const int [4]> 16 4
+int[?] -> ctype<int [?]>  4
+struct { int a; char b; } -> ctype<struct N> 8 4
+union { int a; char b[7]; } -> ctype<union N> 8 4
+struct { char a; double b; } -> ctype<struct N> 16 8
+struct { char a; short b; char c; } -> ctype<struct N> 6 2
+enum { XA, XB } -> ctype<enum N> 4 4
+int __attribute__((aligned(16))) -> ctype<int> 4 16
+int __attribute__((vector_size(16))) -> ctype<int __attribute__((vector_size(16)))> 16 16
+float __attribute__((vector_size(32))) -> ctype<float __attribute__((vector_size(32)))> 32 16
+struct { char a; int b; } __attribute__((packed)) -> ctype<struct N> 5 1
+int __attribute__((mode(DI))) -> ctype<int64_t> 8 8
+struct { int a:3; int b:5; unsigned c:20; int d:10; } -> ctype<struct N> 8 4
+struct { long long a:40; char b; } -> invalid value near ':'
+char[sizeof(int) * 2 + 1] -> ctype<char [9]> 9 1
+char[(3 > 2) ? 5 : 6] -> ctype<char [5]> 5 1
+char[~0 & 7] -> ctype<char [7]> 7 1
+char[1 << 4 | 1] -> ctype<char [17]> 17 1
+char['a'] -> ctype<char [97]> 97 1
+char[__alignof__(double)] -> ctype<char [8]> 8 1
+char[10 % 4 - 1] -> ctype<char [1]> 1 1
+char[!0] -> ctype<char [1]> 1 1
+int unsigned -> ctype<unsigned int> 4 4
+__int64 -> ctype<int64_t> 8 8
+__int16 -> ctype<short> 2 2
+va_list -> ctype<void *> 8 8
+true false false true false true
+20 24 nil nil
+declaration specifier expected near '<eof>'
+declaration specifier expected near 'foo'
+'<eof>' expected near 'int'
+'<eof>' expected near 'x'
+unexpected symbol near '<eof>'
+size of C type is unknown or too large
+')' expected near '<eof>'
+'<identifier>' expected near '<eof>'
+undeclared or implicit tag 'nope'
+'<eof>' expected near 'x'
+no error ctype<float>
+size of C type is unknown or too large
+declaration specifier expected near '1'
+invalid value
+bad storage class near 'static'
+unexpected symbol near 'x'
+size of C type is unknown or too large
+unfinished string near '<eof>'
+unexpected symbol near '<eof>' at line 2
+size of C type is unknown or too large
+wrong number of type parameters
+bad argument #1 (C type expected, got no value)
+bad argument #1 (C type expected, got number)
+bad argument #1 (C type expected, got table)
+declaration specifier expected near '$'
+wrong number of type parameters
+wrong number of type parameters
+-- cdef
+32 4 24 4 5 8 16 32 8
+24 18 0 0 nil 8
+ctype<struct point> ctype<struct node *> ctype<enum color> 42 7 4660 0 6 -2 2
+'<identifier>' expected near '<eof>'
+no error
+no error
+attempt to redefine 'point'
+attempt to redefine 'RED'
+declaration specifier expected near 'foo'
+declaration specifier expected near ';'
+';' expected near '}'
+'<identifier>' expected near '['
+';' expected near ':'
+size of C type is unknown or too large
+size of C type is unknown or too large
+';' expected near 'int' at line 2
+unexpected symbol near 'define'
+invalid value near ':'
+invalid value near ':'
+'<identifier>' expected near '5'
+no error
+bad argument #1 (string expected, got no value)
+declaration specifier expected near '5'
+12
+-- values
+1 2 cdata<struct point>: ADDR
+7
+-7
+5
+3 0 5 9 0 5 0 2
+1 4 5 2.5
+9
+8
+5
+1065353216 63 128
+5 1065353216
+1 2.5 3 4
+4
+1 -2 200 true
+0 3 255 false
+0 0
+5 true 5
+7 0 2 3
+6 cdata<int (&)[3]>: ADDR 12
+9 9
+1 2 24
+5 6
+hello he 104 6
+abc 1 3
+1 2 3 0 32
+cdata<int>: ADDR cdata<int>: ADDR cdata<float>: ADDR 0.10000000149012 5LL cdata<bool>: ADDR true cdata<unsigned char>: ADDR true 255
+6LL 6 5
+1+2i 3+0i -2 4 1.5+nanI 0+1i 3 2
+cdata<enum color>: 0 cdata<enum color>: 6 true cdata<enum color>: -2 2 true
+3 16
+7
+too many initializers for 'struct point'
+cannot convert 'string' to 'int'
+cannot convert 'string' to 'int'
+too many initializers for 'int [2]'
+too many initializers for 'int [2]'
+cannot convert 'string' to 'int'
+cannot convert 'table' to 'int'
+cannot convert 'nil' to 'int'
+too many initializers for 'int'
+bad argument #1 (size of C type is unknown or too large)
+bad argument #2 (value expected)
+bad argument #1 (size of C type is unknown or too large)
+undeclared or implicit tag 'undef'
+bad argument #1 (size of C type is unknown or too large)
+cannot convert 'string' to 'enum color'
+cannot convert 'string' to 'char *'
+cannot convert 'number' to 'int *'
+cannot convert 'string' to 'int [3]'
+cannot convert 'string' to 'bool'
+bad argument #1 (C type expected, got no value)
+'struct point' has no member named 'z'
+'struct point' has no member named 'z'
+'struct point' cannot be indexed with 'number'
+cannot convert 'string' to 'int'
+cannot convert 'table' to 'int'
+'int [4]' has no member named 'x'
+'int [4]' has no member named 'x'
+cannot convert 'nil' to 'int'
+'int [4]' has no member named '1'
+'struct point' cannot be indexed with 'table'
+attempt to write to constant location
+2
+'struct point' is not callable
+attempt to perform arithmetic on 'struct point' and 'number'
+attempt to compare 'struct point' with 'struct point'
+true false true false
+-- pointers
+5 true true 3 true false true true true true
+cdata<void *>: NULL true 4660LL cdata<unsigned int>: ADDR cdata<int>: ADDR cdata<unsigned char>: ADDR cdata<char>: ADDR cdata<double>: ADDR cdata<int>: ADDR
+cdata<void *>: ADDR cdata<int *>: ADDR cdata<void *>: ADDR cdata<char *>: ADDR ctype<const char *>
+3 8 4
+77
+9 8 8 true true true true
+0 true true
+attempt to perform arithmetic on 'int *' and 'int *'
+attempt to perform arithmetic on 'int *' and 'number'
+attempt to perform arithmetic on 'int *' and 'char *'
+attempt to compare 'int *' with 'char *'
+attempt to perform arithmetic on 'void *' and 'number'
+size of C type is unknown or too large
+cannot convert 'char [2]' to 'int *'
+cannot convert 'const int [2]' to 'int *'
+bad argument #1 (invalid C type)
+cannot convert 'table' to 'int *'
+bad argument #2 (value expected)
+no error cdata<int>: ADDR
+3 12
+20
+2 4 2
+-- functions
+3 1024 4ULL 1.4142135381699 16 42 65 66
+25 5 str 1.50 A 123456789012
+1 2 3 4 5 6 7 8 9 10
+abc
+copied copied
+3 2
+-3LL -2LL
+31LL 18446744073709551615ULL
+12LL ab
+true true 5 3-4i true cdata<int ()>: ADDR ctype<int ()>
+undefined symbol: missing_function
+missing declaration for symbol 'not_declared'
+attempt to write to constant location
+wrong number of arguments for function call
+wrong number of arguments for function call
+bad argument #1 (cannot convert 'string' to 'int')
+bad argument #1 (cannot convert 'number' to 'const char *')
+bad argument #1 (cannot convert 'string' to 'char *')
+bad argument #2 (string expected, got number)
+attempt to write to constant location
+bad argument #1 (cannot convert 'nil' to 'int')
+-1 true true 5
+45150
+9045050
+9 cdata<int (*)()>: ADDR true
+no error true
+-- callbacks
+1,2,3,4,5,7,8,9 true
+9 1
+bad callback
+1
+6 true text true 5LL
+3
+2036
+bad callback
+cannot convert 'function' to 'int (*)()'
+-- metatypes
+(4,6) (6,8) (6,8) true true (-3,-4) 2 13 (3,4) (3,4)(1,2) (3,4)s false false true 5 vec ctype<struct N>
+'struct N' has no member named 'nope'
+'struct N' has no member named 'nope'
+attempt to perform arithmetic on 'struct N' and 'number'
+1 3
+2 4
+q 3
+5 (4,6)
+(20100,200)
+42 what?
+set other 5
+gc 42
+cannot change a protected metatable
+bad argument #1 (invalid C type)
+bad argument #2 (table expected, got number)
+-- memory
+freed 42
+true
+abcdefg
+xycdefg
+AAAdefg
+0 0
+hi
+bad argument #1 (cannot convert 'number' to 'void *')
+bad argument #2 (value expected)
+bad argument #3 (value expected)
+bad argument #2 (value expected)
+bad argument #1 (cdata expected, got number)
+bad argument #1 (invalid C type)
+bad argument #1 (cannot convert 'number' to 'const char *')
+bad argument #1 (value expected)
+declaration specifier expected near 'nope'
+bad argument #1 (C type expected, got no value)
+bad argument #2 (string expected, got no value)
+bad argument #2 (value expected)
+libno_such_library_x.so: cannot open shared object file: No such file or directory
+bad argument #1 (cannot convert 'int [2]' to 'const char *')
+Linux x64 true true false false false false
+C abi alignof arch cast cdef copy errno fill gc istype load metatype new offsetof os sizeof string typeinfo typeof
+userdata cdata ffi ffi cdata nil
+bad argument #1 (table expected, got cdata)
+9
+2
+nil nil
+'int64_t' has no '__ipairs' metamethod
+false true

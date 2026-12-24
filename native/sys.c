@@ -17,9 +17,21 @@
 #else
 #include <signal.h>
 #include <sys/mman.h>
+#include <sys/time.h>
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
+#endif
+
+#if defined(__APPLE__) && defined(__x86_64__)
+/* Blood 0.0.22 calls these by the names of an older `struct stat`, and reads the current one. */
+#include <sys/stat.h>
+int opp_fstat(int fd, struct stat *s) __asm__("_fstat");
+int opp_fstat(int fd, struct stat *s) { return fstat(fd, s); }
+int opp_lstat(const char *path, struct stat *s) __asm__("_lstat");
+int opp_lstat(const char *path, struct stat *s) { return lstat(path, s); }
+int opp_fstatat(int fd, const char *path, struct stat *s, int flags) __asm__("_fstatat");
+int opp_fstatat(int fd, const char *path, struct stat *s, int flags) { return fstatat(fd, path, s, flags); }
 #endif
 
 /* The code area of a state: pages are writable or executable, never both. Only address space until it is used. */
@@ -88,13 +100,18 @@ int32_t opp_s_cpu(void) {
 /* The state that Ctrl-C interrupts. Its flag gets its own address, and there is no room for calls any more. */
 static uint64_t *volatile watched;
 static volatile unsigned flag, limits;
+static volatile unsigned struck, ticks;
+static void halt(uint64_t *w) {
+  ((volatile uint64_t *)w)[flag] = (uint64_t)(uintptr_t)w;
+  ((volatile uint64_t *)w)[limits] = 0;
+  ((volatile uint64_t *)w)[limits + 1] = 0;
+}
 static int interrupt(void) {
   uint64_t *w = watched;
   if (!w) return 0;
   watched = NULL;
-  ((volatile uint64_t *)w)[flag] = (uint64_t)(uintptr_t)w;
-  ((volatile uint64_t *)w)[limits] = 0;
-  ((volatile uint64_t *)w)[limits + 1] = 0;
+  struck = 1;
+  halt(w);
   return 1;
 }
 #ifdef _WIN32
@@ -116,6 +133,50 @@ void opp_s_watch(uint64_t *state, uint32_t stop, uint32_t limit, int32_t on) {
   a.sa_flags = SA_RESETHAND;
   sigaction(SIGINT, &a, NULL);
 #endif
+}
+
+/* For `jit.profile`: halts the state every `ms` milliseconds of processor time (on Windows, of real time), until `ms`
+   is 0. Whether that is possible. */
+static uint64_t *volatile sampled;
+#ifdef _WIN32
+static VOID CALLBACK on_tick(PVOID p, BOOLEAN fired) {
+  (void)p, (void)fired;
+#else
+static void on_tick(int s) {
+  (void)s;
+#endif
+  uint64_t *w = sampled;
+  if (w) ticks++, halt(w);
+}
+int32_t opp_s_sample(uint64_t *state, uint32_t stop, uint32_t limit, uint32_t ms) {
+  flag = stop;
+  limits = limit;
+  sampled = ms ? state : NULL;
+#ifdef _WIN32
+  static HANDLE timer;
+  if (timer) DeleteTimerQueueTimer(NULL, timer, INVALID_HANDLE_VALUE);
+  timer = NULL;
+  return !ms || CreateTimerQueueTimer(&timer, NULL, on_tick, NULL, ms, ms, 0);
+#else
+  struct itimerval t;
+  t.it_interval.tv_sec = ms / 1000;
+  t.it_interval.tv_usec = ms % 1000 * 1000;
+  t.it_value = t.it_interval;
+  if (ms) {
+    struct sigaction a;
+    memset(&a, 0, sizeof a);
+    a.sa_handler = on_tick;
+    a.sa_flags = SA_RESTART;
+    sigaction(SIGPROF, &a, NULL);
+  }
+  return setitimer(ITIMER_PROF, &t, NULL) == 0;
+#endif
+}
+/* Why the state was halted: how many samples are due, plus 2^31 for Ctrl-C. */
+uint32_t opp_s_halted(void) {
+  unsigned n = ticks, c = struck;
+  ticks = struck = 0;
+  return (n & 0x7fffffff) | (c ? 0x80000000u : 0);
 }
 
 /* In the order of the `LM_` constants. */
@@ -165,3 +226,34 @@ void opp_s_trim(void) {
 }
 /* Unlike Blood's own exit, runs what C modules registered with `atexit`. */
 void opp_s_exit(int32_t code) { exit(code); }
+
+#ifdef _WIN32
+void opp_win_swap(void **save, void *to) {
+  *save = IsThreadAFiber() ? GetCurrentFiber() : ConvertThreadToFiberEx(NULL, FIBER_FLAG_FLOAT_SWITCH);
+  SwitchToFiber(to);
+}
+void *opp_win_fiber(void *old, void (*start)(void)) {
+  if (old) DeleteFiber(old);
+  void *f = CreateFiberEx(0, 1 << 20, FIBER_FLAG_FLOAT_SWITCH, (LPFIBER_START_ROUTINE)(void *)start, NULL);
+  if (!f) abort();
+  return f;
+}
+void *opp_win_open(const char *path) { return LoadLibraryA(path); }
+/* `lib` NULL is the program and what C programs normally use. */
+void *opp_win_find(void *lib, const char *name) {
+  if (lib) return (void *)GetProcAddress((HMODULE)lib, name);
+  static const char *const usual[] = { NULL, "ucrtbase.dll", "msvcrt.dll", "kernel32.dll", "user32.dll", "gdi32.dll" };
+  for (int i = 0; i < 6; i++) {
+    HMODULE h = i ? LoadLibraryA(usual[i]) : GetModuleHandleA(NULL);
+    void *p = h ? (void *)GetProcAddress(h, name) : NULL;
+    if (p) return p;
+  }
+  return NULL;
+}
+size_t opp_win_why(char *out, size_t n) {
+  DWORD k = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS | FORMAT_MESSAGE_MAX_WIDTH_MASK, NULL, GetLastError(), 0, out, (DWORD)n, NULL);
+  while (k && out[k - 1] == ' ') k--;
+  if (k) out[k] = 0;
+  return k;
+}
+#endif

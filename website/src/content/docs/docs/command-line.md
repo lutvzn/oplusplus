@@ -31,6 +31,17 @@ Only in O++:
 | `--lua51` | runs [programs written for Lua 5.1](/docs/guides/lua-51/) |
 | `--luajit` | runs [programs written for LuaJIT](/docs/guides/lua-51/#what-luajit-mode-adds). Newer than release 0.3 |
 
+## LuaJIT's options
+
+With `--luajit`, these work as in LuaJIT. They are newer than release 0.3.
+
+| Option | What it does |
+|---|---|
+| `-joff`, `-jon` | runs without or with the compiler |
+| `-jp` | shows where a program spends its time. `-jp=vl` adds the callers and lines, and `-jp=a,file` writes the annotated source to `file` |
+| `-b in out` | saves a script as bytecode, for O++ only. `-b` alone lists its options |
+| `-O...` | is accepted, but has no effect |
+
 ## Limit memory
 
 ```sh

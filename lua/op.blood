@@ -143,6 +143,15 @@ pub fn sets_a(op: u8) -> bool {
     }
 }
 
+/// `raw_arith` in Lua 5.1 and LuaJIT mode, where all numbers are floats: a whole number stays an integer only as long as
+/// a float has it exactly, and 0 can be negative.
+pub fn old_arith(op: u8, a: Value, b: Value) -> Option<Value> {
+    let .Some(r) = raw_arith(op, a, b) else { return .None }
+    if r.tag != INT || (op > MUL && op != UNM) { return .Some(r) }
+    let (x, y) = (to_float(a), to_float(b))
+    let f = if op == ADD { x + y } else if op == SUB { x - y } else if op == MUL { x * y } else { -x }
+    .Some(if f.abs() <= 9007199254740992.0 && r.rounded().tag == INT && (r.bits != 0 || f.to_bits() == 0) { r } else { Value.float(f) })
+}
 /// Arithmetic on two numbers. `.None` when an operand is no number, or no integer where the
 /// operator needs one. A zero divisor must be ruled out first for integer `//` and `%`.
 @overflow(wrap)

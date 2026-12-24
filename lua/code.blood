@@ -85,6 +85,8 @@ pub struct Var {
     /// It is assigned to after its declaration; an inner function uses it.
     pub set: bool
     pub taken: bool
+    /// Declared with LuaJIT's `const`.
+    pub named_const: bool
 }
 
 @derive(Copy)
@@ -130,6 +132,10 @@ pub const F_VARARG: u8 = 1
 pub const F_VATAB: u8 = 2
 /// Calls in it are to be compiled as calls: pasted functions were too often not the right ones.
 pub const F_SPLIT: u8 = 4
+/// Numbers in it follow `old_arith`.
+pub const F_OLD: u8 = 8
+/// `jit.off` says to leave the function to the interpreter.
+pub const F_SLOW: u8 = 16
 
 pub struct Func {
     pub p: Body
@@ -177,6 +183,10 @@ pub struct Comp {
     pub mode: Mode
     pub copies: bool
     pub again: bool
+    /// In the middle part of `a ? b : c`, where `b:c` is no method.
+    pub no_colon: bool
+    /// The instruction that gives nil in `a?.b()`, for more results; -1 if that was not last.
+    pub nav: i64
 }
 
 pub fn Body.new(source: u32, line: u32) -> Body {
@@ -315,9 +325,10 @@ priv fn Comp.free_exps(mut c: Comp, a: Exp, b: Exp) {
     c.free_two(if a.k == V_REG { a.info } else { -1 }, if b.k == V_REG { b.info } else { -1 })
 }
 
-priv fn Comp.add_k(mut c: Comp, v: Value) -> i64 {
+pub fn Comp.add_k(mut c: Comp, v: Value) -> i64 {
     let key = KKey { tag: v.tag, bits: v.bits }
-    if c.f.ks.lookup(key) is .Some(i) { return i.to_i64() }
+    // Each of LuaJIT's 64-bit numbers is an object of its own.
+    if v.tag < K_I64 && c.f.ks.lookup(key) is .Some(i) { return i.to_i64() }
     let i = c.f.p.k.len()
     c.f.p.k.push(v)
     c.f.ks.insert(key, i.to_u32())
@@ -657,9 +668,9 @@ pub fn Comp.indexed(mut c: Comp, mut t: Exp, key: Exp) fails { Refused } {
 }
 
 priv fn fold(op: u8, mut a: Exp, b: Exp, mode: Mode) -> bool {
-    if !a.is_num() || !b.is_num() || op == MOD && mode.loose_mod { return false }
+    if !a.is_num() || !b.is_num() || op == MOD && mode.old || mode.narrow() && op >= BAND && op != UNM { return false }
     if (op == DIV || op == IDIV || op == MOD) && to_float(b.v) == 0.0 { return false }
-    let .Some(r) = raw_arith(op, a.v, b.v) else { return false }
+    let .Some(r) = (if mode.old && !mode.wraps { old_arith(op, a.v, b.v) } else { raw_arith(op, a.v, b.v) }) else { return false }
     if r.tag == FLT && (r.as_float().is_nan() || r.as_float() == 0.0) { return false }
     // Other powers may differ in the last digit from what the C library gives at run time.
     if op == POW && to_float(b.v) != 2.0 && !(a.v.tag == INT && b.v.tag == INT && b.v.as_int() > 0 && (a.v.as_int() == 2 || r.as_float().abs() <= 9007199254740992.0)) { return false }
@@ -746,7 +757,14 @@ pub const U_LEN: u8 = 3
 pub fn Comp.prefix(mut c: Comp, op: u8, mut e: Exp, line: i64) fails { Refused } {
     c.discharge_vars(mut e)
     if op == U_NOT { c.code_not(mut e)?; return }
+    if op == U_MINUS && e.k == V_K && !e.jumps() && c.f.p.k[e.info.to_u64()].tag >= K_I64 {
+        let v = c.f.p.k[e.info.to_u64()]
+        v.bits = if v.tag == K_IMAG { v.bits ^ (1 << 63) } else { (0 - v.bits.to_i64()).to_u64() }
+        e.info = c.add_k(v)
+        return
+    }
     if op != U_LEN && fold(op + UNM, mut e, Exp.num_lit(Value.int(0)), c.mode) { return }
+    if op == U_BNOT && c.mode.narrow() { c.next_reg(mut e)?; c.bit_call(1, mut e, 1, line)?; return }
     let r = c.any_reg(mut e)?
     c.free_exp(e)
     let code = if op == U_MINUS { OP_UNM } else if op == U_BNOT { OP_BNOT } else { OP_LEN }
@@ -766,6 +784,9 @@ pub const B_GE: u8 = 18
 pub const B_AND: u8 = 19
 pub const B_OR: u8 = 20
 pub const B_NONE: u8 = 21
+/// LuaJIT's `~>>` and `??`.
+pub const B_SAR: u8 = 22
+pub const B_COAL: u8 = 23
 
 /// What the first operand needs before the second one is read.
 pub fn Comp.infix(mut c: Comp, op: u8, mut v: Exp) fails { Refused } {
@@ -776,13 +797,36 @@ pub fn Comp.infix(mut c: Comp, op: u8, mut v: Exp) fails { Refused } {
         B_CONCAT => c.next_reg(mut v)?,
         B_EQ | B_NE => { if !v.is_num() { let _ = c.to_rk(mut v)? } }
         B_LT | B_LE | B_GT | B_GE => { if v.small() is .None { let _ = c.any_reg(mut v)? } }
-        _ => { if !v.is_num() { let _ = c.any_reg(mut v)? } }
+        _ => if (op == B_SAR || op >= BAND) && c.mode.narrow() { c.next_reg(mut v)? } else if !v.is_num() { let _ = c.any_reg(mut v)? }
     }
+}
+
+/// Calls function `f` of `bit` with the last `n` registers, the first of which is `a`.
+priv fn Comp.bit_call(mut c: Comp, f: u32, mut a: Exp, n: i64, line: i64) fails { Refused } {
+    c.reserve(1)?
+    for i in 0..n { let _ = c.abc(OP_MOVE, a.info + n - i, a.info + n - i - 1, 0) }
+    let k = c.add_k(Value.obj(NAT, N_BIT + f))
+    let _ = c.emit(mkx(OP_LOADK, a.info, k))
+    let _ = c.abc(OP_CALL, a.info, n + 1, 2)
+    c.fix_line(line)
+    c.f.free = a.info + 1
+}
+/// Jumps if register `r` is nil, or is not.
+pub fn Comp.nil_jump(mut c: Comp, r: i64, is_nil: bool) -> i64 fails { Refused } {
+    let e = Exp.new(V_NIL, 0)
+    let op = if c.to_rk(mut e)? { OP_EQK } else { OP_EQ }
+    c.free_exp(e)
+    c.cond_jump(op, r, e.info, 0, is_nil)
 }
 
 pub fn Comp.postfix(mut c: Comp, op: u8, mut a: Exp, mut b: Exp, line: i64) fails { Refused } {
     c.discharge_vars(mut b)
     if op <= SHR && fold(op, mut a, b, c.mode) { return }
+    if (op == B_SAR || op >= BAND && op <= SHR) && c.mode.narrow() {
+        c.next_reg(mut b)?
+        c.bit_call(match op { BAND => 2, BOR => 3, BXOR => 4, SHL => 5, SHR => 6, _ => 7 }, mut a, 2, line)?
+        return
+    }
     match op {
         B_AND => { b.f = c.concat_jumps(b.f, a.f); a = b }
         B_OR => { b.t = c.concat_jumps(b.t, a.t); a = b }

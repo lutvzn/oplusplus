@@ -41,7 +41,7 @@ pub fn Vm.dump(vm: Vm, main: u32, strip: bool, mut out: std.bytes.Bytes) {
         place.insert(id, n.to_u32())
         b.push_byte(h.params)
         b.push_byte(h.stack)
-        b.push_byte(h.flags)
+        b.push_byte(h.flags & ~F_SLOW)
         b.push_u32_le(p.line)
         b.push_u32_le(p.last_line)
         b.push_u32_le(if strip { 0 } else { d.str(p.source) })
@@ -49,9 +49,9 @@ pub fn Vm.dump(vm: Vm, main: u32, strip: bool, mut out: std.bytes.Bytes) {
         for i in 0..h.ncode { b.push_u64_le(vm.code[h.code + i]) }
         b.push_u32_le(h.nk)
         for i in 0..h.nk {
-            let v = vm.k[h.k + i]
+            let v = vm.unwide(vm.k[h.k + i])
             b.push_byte(v.tag.to_u8())
-            if v.tag == STR { b.push_u32_le(d.str(v.bits.to_u32())) } else if v.is_num() { b.push_u64_le(v.bits) }
+            if v.tag == STR { b.push_u32_le(d.str(v.bits.to_u32())) } else if v.is_num() || v.tag >= K_I64 { b.push_u64_le(v.bits) }
         }
         b.push_u32_le(p.nkids)
         for i in 0..p.nkids.to_u64() { b.push_u32_le(place.get(vm.kid(p, i)) ?? 0) }
@@ -135,8 +135,8 @@ pub fn undump(mut strs: Strs, s: [u8]) -> Vec<Body> fails { std.Malformed } {
         for _i in 0..c.count(s, 8)? { p.code.push(c.word(s, 8)?) }
         for _i in 0..c.count(s, 1)? {
             let tag = c.byte(s)?.to_u32()
-            if tag > STR { fail std.Malformed { at: c.at } }
-            let bits: u64 = if tag == STR { c.str(s, names)?.to_u64() } else if tag == INT || tag == FLT { c.word(s, 8)? } else { 0 }
+            if tag > STR && tag < K_I64 || tag > K_IMAG { fail std.Malformed { at: c.at } }
+            let bits: u64 = if tag == STR { c.str(s, names)?.to_u64() } else if tag == INT || tag == FLT || tag >= K_I64 { c.word(s, 8)? } else { 0 }
             p.k.push(Value { bits, tag })
         }
         for _i in 0..c.count(s, 4)? {

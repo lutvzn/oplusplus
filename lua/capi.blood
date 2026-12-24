@@ -212,12 +212,15 @@ fn Vm.c_text(mut vm: Vm, id: u64) -> u64 needs { Sys } {
 fn Vm.c_tidy(mut vm: Vm) needs { Sys } {
     for i in 0..vm.s.dropped.len() { Native.c_free(vm.s.dropped[i]) }
     vm.s.dropped.clear()
+    for i in 0..vm.lib.old_bufs.len() { Native.b_free(vm.lib.old_bufs[i]) }
+    vm.lib.old_bufs.clear()
 }
 
 /// Frees all that C got from this state.
 fn Vm.c_close(mut vm: Vm) needs { Sys } {
     for i in 0..vm.uds.len() {
-        if vm.uds[i].live && vm.uds[i].kind == UD_C && vm.uds[i].data != 0 { vm.s.dropped.push(vm.uds[i].data); vm.uds[i].data = 0 }
+        if vm.uds[i].live && vm.uds[i].kind == UD_BUF { vm.lib.old_bufs.push(vm.uds[i].data); vm.uds[i].live = false }
+        if vm.uds[i].live && (vm.uds[i].kind == UD_C || vm.uds[i].kind == UD_CDATA && vm.uds[i].size > 0) && vm.uds[i].data != 0 { vm.s.dropped.push(vm.uds[i].data); vm.uds[i].data = 0 }
     }
     for i in 0..vm.s.copies.len() { if vm.s.copies[i] != 0 { vm.s.dropped.push(vm.s.copies[i]); vm.s.copies[i] = 0 } }
     vm.c_tidy()
@@ -333,8 +336,7 @@ fn Vm.c_answer(mut vm: Vm, base: u64, mut r: [u64]) needs { Sys } fails { Throw 
                 1 => vm.is_less(v, w)?,
                 2 => {
                     if vm.raw_order(M_LE, v, w) is .Some(x) { x } else {
-                        let m = vm.metamethod(v, M_LE)
-                        if m.is_nil() { m = vm.metamethod(w, M_LE) }
+                        let m = vm.compare_method(v, w, M_LE)
                         if m.is_nil() { fail vm.order_error(v, w) }
                         !vm.call1(m, v, w)?.falsy()
                     }
@@ -410,6 +412,7 @@ fn Vm.c_answer(mut vm: Vm, base: u64, mut r: [u64]) needs { Sys } fails { Throw 
         }
         41 => r[0] = vm.c_state(r[1].to_u32()),
         42 => vm.t.unpack(),
+        43 => vm.ffi_back(r)?,
         _ => r[0] = match r[1] { 1 => vm.cur.to_u64(), 2 => if vm.x.nested == 0 { 1 } else { 0 }, _ => vm.registry.to_u64() },
     }
 }

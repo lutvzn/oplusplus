@@ -12,6 +12,33 @@ pub fn Vm.next_random(mut vm: Vm) -> u64 {
 }
 @overflow(wrap) priv fn rotl(x: u64, n: u64) -> u64 { x << n | x >> (64 - n) }
 
+/// The next of LuaJIT's random numbers, a Tausworthe generator with period 2^223: the bits of a float from 1 to 2.
+@overflow(wrap)
+pub fn Vm.next_tausworthe(mut vm: Vm) -> u64 {
+    let r: u64 = 0
+    for i in 0..4 {
+        let (k, q, s) = TAUSWORTHE[i]
+        let z = vm.rng[i]
+        z = (((z << q) ^ z) >> (k - s)) ^ ((z & (~0u64 << (64 - k))) << s)
+        vm.rng[i] = z
+        r ^= z
+    }
+    (r & 0xfffffffffffff) | 0x3ff0000000000000
+}
+pub const TAUSWORTHE: [(u64, u64, u64); 4] = [(63, 31, 18), (58, 19, 28), (55, 24, 7), (47, 21, 8)]
+/// The generator's state when LuaJIT starts; and `math.randomseed(x)`.
+pub const TAUSWORTHE_START: [u64; 4] = [0xa0d277570a345b8c, 0x764a296c5d4aa64f, 0x51220704070adeaa, 0x2a2717b5a7b7b927]
+fn Vm.seed_tausworthe(mut vm: Vm, x: f64) {
+    let d = x
+    for i in 0..4 {
+        d = d * 3.14159265358979323846 + 2.7182818284590452354
+        let least: u64 = 1u64 << (64 - TAUSWORTHE[i].0)
+        let u = d.to_bits()
+        vm.rng[i] = if u < least { u + least } else { u }
+    }
+    for _i in 0..10 { let _ = vm.next_tausworthe() }
+}
+
 pub fn Vm.seed(mut vm: Vm, a: u64, b: u64) {
     vm.rng = [a, 0xff, b, 0]
     for _i in 0..16 { let _ = vm.next_random() }
@@ -70,7 +97,7 @@ pub fn Vm.math(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails { Throw 
         1 | 2 => {
             if v.tag == INT { return vm.ret(a, v) }
             let x = vm.need_num(a, 1)?
-            vm.ret(a, whole(if op == 1 { std.f64.ceil(x) } else { std.f64.floor(x) }))
+            let y = whole(if op == 1 { std.f64.ceil(x) } else { std.f64.floor(x) }); vm.ret(a, if vm.mode.old { y.rounded() } else { y })
         }
         3 | 4 => {
             if a.n == 0 { fail vm.arg_error(1, "value expected") }
@@ -122,6 +149,19 @@ pub fn Vm.math(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails { Throw 
             if v.tag == INT { vm.ret_str(a, b"integer") } else if v.tag == FLT { vm.ret_str(a, b"float") } else { vm.ret(a, VNIL) }
         }
         18 => { let x = vm.need_int(a, 1)?; let y = vm.need_int(a, 2)?; vm.ret(a, Value.bool(x.to_u64() < y.to_u64())) }
+        19 if vm.mode.binary => {
+            let d = std.f64.from_bits(vm.next_tausworthe()) - 1.0
+            if a.n == 0 { return vm.one(a, d) }
+            let low = vm.need_num(a, 1)?
+            d = if a.n == 1 { std.f64.floor(d * low) + 1.0 } else { std.f64.floor(d * (vm.need_num(a, 2)? - low + 1.0)) + low }
+            vm.ret(a, if float_to_int(d) is .Some(i) { Value.int(i).rounded() } else { Value.float(d) })
+        }
+        20 if vm.mode.binary => {
+            // shortcut: without an argument the clock is the seed, where LuaJIT asks the system for random bits.
+            let x = if v.tag == ABSENT { std.perf.now_ns().to_f64() } else { vm.need_num(a, 1)? }
+            vm.seed_tausworthe(x)
+            0
+        }
         19 => {
             let r = vm.next_random()
             if a.n == 0 { return vm.one(a, (r >> 11).to_f64() * (0.5 / 4503599627370496.0)) }

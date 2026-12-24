@@ -230,7 +230,7 @@ pub fn Vm.new_udata(mut vm: Vm, kind: u32, data: u64, meta: u32) -> Value {
         vm.uds.push(move u)
     }
     let v = Value.obj(UDATA, id)
-    vm.watch_gc(v, meta)
+    if kind != UD_CDATA { vm.watch_gc(v, meta) }
     v
 }
 
@@ -407,7 +407,7 @@ fn Vm.close_value(mut vm: Vm, a: Args, v: Value) -> u64 needs { Sys } {
     vm.uds[v.bits].data = CLOSED
     let e = vm.close_file(i)
     vm.lib.free_files.push(i.to_u32())
-    if vm.lib.files[i].kind == PIPE && e == 0 { return vm.exit_result(a, i) }
+    if vm.lib.files[i].kind == PIPE && e == 0 && !vm.mode.old { return vm.exit_result(a, i) }
     vm.io_result(a, e, "")
 }
 
@@ -551,7 +551,7 @@ fn Vm.write_items(mut vm: Vm, a: Args, i: u64, first: u64, me: Value) -> u64 nee
         if e == 0 {
             if vm.lib.files[i].rbuf.len() > 0 { vm.unread(i) }
             let before = vm.lib.files[i].wbuf.len()
-            if s.tag == STR { vm.lib.files[i].wbuf.push_bytes(vm.s.view(s.bits)) } else { push_num(mut vm.lib.files[i].wbuf, s, vm.mode.old) }
+            if s.tag == STR { vm.lib.files[i].wbuf.push_bytes(vm.s.view(s.bits)) } else { push_num(mut vm.lib.files[i].wbuf, s, vm.mode) }
             total += (vm.lib.files[i].wbuf.len() - before).to_i64()
             e = vm.after_write(i)
         }
@@ -561,7 +561,7 @@ fn Vm.write_items(mut vm: Vm, a: Args, i: u64, first: u64, me: Value) -> u64 nee
             return 4
         }
     }
-    vm.ret(a, me)
+    vm.ret(a, if vm.mode.old { Value.bool(true) } else { me })
 }
 
 /// Reads what the formats from argument `first` on ask for.

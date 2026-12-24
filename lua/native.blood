@@ -18,12 +18,12 @@ pub struct Lib {
     pub started: u64
     /// The first line of the file that `read_chunk` read last names Lua 5.1 or LuaJIT.
     pub asks: Mode
-    pub bufs: Vec<Buf>
-    pub free_bufs: Vec<u32>
+    /// Buffers that nothing has any more, for `c_tidy`.
+    pub old_bufs: Vec<u64>
 }
 
 pub fn Lib.new() -> Lib {
-    Lib { moved: (0, 0), warn_on: false, warn_more: false, files: [], free_files: [], file_meta: 0, input: VNIL, output: VNIL, started: 0, asks: LUA55, bufs: [], free_bufs: [] }
+    Lib { moved: (0, 0), warn_on: false, warn_more: false, files: [], free_files: [], file_meta: 0, input: VNIL, output: VNIL, started: 0, asks: LUA55, old_bufs: [] }
 }
 
 @inline(always)
@@ -266,8 +266,12 @@ pub const N_C_ROOT: u32 = 154
 pub const N_PROXY: u32 = 155
 /// The `bit` library's 12 functions start here.
 pub const N_BIT: u32 = 156
-/// The 9 native functions of `string.buffer`.
-pub const N_BUF: u32 = 168
+/// The 19 native functions of `string.buffer`.
+pub const N_BUF: u32 = 207
+/// What LuaJIT's `jit` library and `table.clear` need.
+pub const N_JIT: u32 = 226
+/// The 24 native functions of `ffi`.
+pub const N_FFI: u32 = 177
 
 pub fn Vm.native(mut vm: Vm, id: u32, a: Args) -> u64 needs { Sys } fails { Throw } {
     match id {
@@ -276,7 +280,7 @@ pub fn Vm.native(mut vm: Vm, id: u32, a: Args) -> u64 needs { Sys } fails { Thro
         2 => vm.b_dofile(a)?,
         3 => vm.b_error(a)?,
         4 => vm.b_getmetatable(a)?,
-        5 => { let v = vm.need_any(a, 1)?; vm.ret3(a, Value.obj(NAT, N_IPAIRS), v, Value.int(0)) }
+        5 => { let v = vm.need_iterable(a)?; if vm.is_cdata(v) { let m = vm.field(vm.uds[v.bits].meta.to_u64(), "__ipairs"); return vm.pairs_by(a, m, v)? }; vm.ret3(a, Value.obj(NAT, N_IPAIRS), v, Value.int(0)) }
         6 => vm.b_loadfile(a)?,
         7 => vm.b_load(a)?,
         8 => vm.b_next(a)?,
@@ -292,7 +296,7 @@ pub fn Vm.native(mut vm: Vm, id: u32, a: Args) -> u64 needs { Sys } fails { Thro
         18 => vm.b_setmetatable(a)?,
         19 => vm.b_tonumber(a)?,
         20 => { let v = vm.need_any(a, 1)?; let s = vm.show(v)?; vm.ret(a, s) }
-        21 => { let v = vm.need_any(a, 1)?; vm.ret_str(a, type_name(v.tag)) }
+        21 => { let v = vm.need_any(a, 1)?; vm.ret_str(a, if vm.is_cdata(v) { "cdata" } else { type_name(v.tag) }) }
         22 => vm.b_xpcall(a)?,
         23 => vm.p_require(a)?,
         24 => vm.s_byte(a)?,
@@ -329,7 +333,8 @@ pub fn Vm.native(mut vm: Vm, id: u32, a: Args) -> u64 needs { Sys } fails { Thro
         135 => vm.p_searchpath(a)?,
         N_IPAIRS => {
             let i = vm.need_int(a, 2)?.wrapping_add(1)
-            let v = vm.get(vm.arg(a, 1), Value.int(i))?
+            let t = vm.arg(a, 1)
+            let v = if vm.mode.old && t.tag == TAB { vm.t.v[t.bits].get(Value.int(i)) } else { vm.get(t, Value.int(i))? }
             if v.is_nil() { vm.ret(a, VNIL) } else { vm.ret2(a, Value.int(i), v) }
         }
         N_GMATCH => vm.s_gmatch_next(a)?,
@@ -352,7 +357,9 @@ pub fn Vm.native(mut vm: Vm, id: u32, a: Args) -> u64 needs { Sys } fails { Thro
             if id >= 118 && id <= 133 { return vm.debug(id - 118, a)? }
             if id >= 144 && id <= 151 { return vm.s_arith(a, id - N_ARITH)? }
             if id >= N_BIT && id < N_BIT + 12 { return vm.bit_op(a, id - N_BIT)? }
-            if id >= N_BUF && id < N_BUF + 9 { return vm.buffer(a, id - N_BUF)? }
+            if id >= N_BUF && id < N_BUF + 19 { return vm.buffer(a, id - N_BUF)? }
+            if id >= N_JIT && id < N_JIT + 7 { return vm.jit_lib(a, id - N_JIT)? }
+            if id >= N_FFI && id < N_FFI + 30 { return vm.ffi(a, id - N_FFI)? }
             if id >= C_FIRST { return vm.run_c(a, id - C_FIRST)? }
             if id < HOST { fail vm.error("unknown native") }
             let r = Host.call(mut vm, id - HOST, a)

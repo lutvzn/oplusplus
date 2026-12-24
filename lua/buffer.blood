@@ -1,20 +1,24 @@
-/// The native half of LuaJIT's `string.buffer`; the rest is in `mode.blood`.
+/// LuaJIT's `string.buffer`, after its lib_buffer.c and lj_serialize.c. What is in a buffer is C's memory, so that programs
+/// can have its address and compiled loops can write to it.
 namespace opp
 
-/// `Udata.kind` of a buffer; `data` is its place in `Lib.bufs`.
+/// `Udata.kind` of a buffer; `data` is its `Buf` in native/ffi.c, and `user` the two dictionaries.
 pub const UD_BUF: u32 = 2
+/// Fields of that: where the text is, how much fits, where what is still there starts, and its end.
+pub const BUF_TEXT: u64 = 0
+pub const BUF_CAP: u64 = 8
+pub const BUF_READ: u64 = 16
+pub const BUF_END: u64 = 24
+priv const DEPTH: u64 = 100
 
-/// What was read from the front, up to `at`, goes away when the rest is moved there.
-pub struct Buf { pub b: std.bytes.Bytes, pub at: u64 }
+priv fn field_of(at: u64, f: u64) -> u64 needs { Native } { Native.f_peek(at + f, 7) }
+priv fn buffer_len(at: u64) -> u64 needs { Native } { field_of(at, BUF_END) - field_of(at, BUF_READ) }
 
-fn Vm.drop_buffer(mut vm: Vm, i: u64) {
-    vm.lib.bufs[i] = Buf { b: std.bytes.Bytes.new(), at: 0 }
-    vm.lib.free_bufs.push(i.to_u32())
-}
+pub fn Vm.is_buffer(vm: Vm, v: Value) -> bool { v.tag == UDATA && vm.uds[v.bits].kind == UD_BUF }
 
 priv fn Vm.need_buffer(mut vm: Vm, a: Args) -> u64 fails { Throw } {
     let v = vm.arg(a, 1)
-    if v.tag != UDATA || vm.uds[v.bits].kind != UD_BUF { fail vm.arg_type_error(a, 1, "buffer") }
+    if !vm.is_buffer(v) { fail vm.arg_type_error(a, 1, "buffer") }
     vm.uds[v.bits].data
 }
 
@@ -22,94 +26,357 @@ priv fn Vm.need_buffer(mut vm: Vm, a: Args) -> u64 fails { Throw } {
 priv fn Vm.need_length(mut vm: Vm, a: Args, i: u64, most: u64) -> u64 fails { Throw } {
     if vm.arg(a, i).tag == NIL { return most }
     let n = vm.need_int(a, i)?
-    if n < 0 { fail vm.arg_error(i, "number out of range") }
+    if n < 0 || n > 0x7fffff00 { fail vm.arg_error(i, "number out of range") }
     std.num.min(n.to_u64(), most)
 }
 
-/// Appends string `s`, after making room.
-priv fn Vm.buffer_add(mut vm: Vm, a: Args, i: u64, s: Value) needs { Sys } fails { Throw } {
-    let n = vm.s.len(s.bits)
-    let (len, at, cap) = (vm.lib.bufs[i].b.len(), vm.lib.bufs[i].at, vm.lib.bufs[i].b.cap())
-    if len + n > cap {
-        vm.fits(cap + n, vm.x.top)?
-        if at > 0 && at >= len / 2 {
-            vm.lib.bufs[i].b.copy_within(0, at, len - at)
-            vm.lib.bufs[i].b.truncate(len - at)
-            vm.lib.bufs[i].at = 0
-        }
+/// Makes room for `n` more bytes.
+priv fn Vm.buffer_room(mut vm: Vm, at: u64, n: u64) needs { Sys } fails { Throw } {
+    if field_of(at, BUF_CAP) - field_of(at, BUF_END) < n {
+        vm.fits(field_of(at, BUF_CAP) + n, vm.x.top)?
+        if !Native.b_room(at, n) { fail vm.error("not enough memory") }
     }
-    vm.lib.bufs[i].b.push_bytes(vm.s.view(s.bits))
-    let now = vm.lib.bufs[i].b.cap()
-    if now > cap {
-        vm.t.fresh += now - cap
-        vm.uds[vm.arg(a, 1).bits].size = now
-    }
+}
+priv fn Vm.buffer_add(mut vm: Vm, at: u64, s: Value) needs { Sys } fails { Throw } {
+    vm.buffer_room(at, vm.s.len(s.bits))?
+    let _ = Native.b_put(at, vm.s.view(s.bits))
+}
+/// Compiled loops may have made it bigger too.
+priv fn Vm.buffer_cost(mut vm: Vm, me: Value) needs { Native } {
+    let cap = field_of(vm.uds[me.bits].data, BUF_CAP)
+    if cap > vm.uds[me.bits].size { vm.t.fresh += cap - vm.uds[me.bits].size }
+    vm.uds[me.bits].size = cap
+}
+/// The address that C data in argument `i` stands for.
+priv fn Vm.buffer_source(mut vm: Vm, a: Args, i: u64) -> u64 needs { Sys } fails { Throw } {
+    let v = vm.arg(a, i)
+    if vm.has_address(v) { return vm.uds[v.bits].data }
+    let f = vm.ffi_hook("address")?
+    let p = vm.call1(f, v, VNIL)?
+    if p.tag == INT { return p.bits }
+    let t = vm.text(p.bits.to_u32())
+    fail vm.arg_error(i, "cannot convert '$t' to 'const void *'")
+}
+/// A `uint8_t *`, and a length.
+priv fn Vm.buffer_place(mut vm: Vm, a: Args, at: u64, n: u64) -> u64 needs { Sys } fails { Throw } {
+    let t = vm.ffi_hook("bytes")?
+    let p = vm.new_udata(UD_CDATA, at, t.bits.to_u32())
+    vm.ret2(a, p, Value.int(n.to_i64()))
 }
 
 fn Vm.buffer(mut vm: Vm, a: Args, op: u32) -> u64 needs { Sys } fails { Throw } {
-    if op == 0 {
-        let meta = vm.need_table(a, 1)?
-        let i = vm.lib.bufs.len()
-        if vm.lib.free_bufs.len() > 0 { i = (vm.lib.free_bufs.pop() ?? 0).to_u64() } else { vm.lib.bufs.push(Buf { b: std.bytes.Bytes.new(), at: 0 }) }
-        let u = vm.new_udata(UD_BUF, i, meta.to_u32())
-        return vm.ret(a, u)
+    match op {
+        0 => {
+            // A size and options, or one of them.
+            let (size, options) = (vm.arg(a, 1), vm.arg(a, 2))
+            if size.tag == TAB { options = size; size = VNIL }
+            let n: u64 = 0
+            if !size.none_or_nil() { let _ = vm.need_length(a, 1, 0)?; n = vm.need_int(a, 1)?.to_u64() }
+            if options.tag != ABSENT && options.tag != TAB { fail vm.arg_type_error(a, 2, "table") }
+            let user = [VNIL, VNIL]
+            if options.tag == TAB {
+                for k in 0..2u64 {
+                    let name = vm.str(if k == 0 { "dict" } else { "metatable" })
+                    let d = vm.t.v[options.bits].get_str(name.bits)
+                    if d.tag != TAB { continue }
+                    let f = vm.field(vm.registry.to_u64(), "buffer_dict")
+                    let kind = vm.str(if k == 0 { "string" } else { "table" })
+                    if vm.call1(f, d, kind)?.falsy() { fail vm.error("bad options table") }
+                    user[k] = d
+                }
+            }
+            let meta = vm.field(vm.registry.to_u64(), "buffer_meta").bits
+            vm.c_tidy()
+            let at = Native.b_new()
+            if at == 0 { fail vm.error("not enough memory") }
+            let u = vm.new_udata(UD_BUF, at, meta.to_u32())
+            vm.uds[u.bits].user = [user[0], user[1]]
+            vm.put(a.base, u)
+            vm.buffer_room(at, n)?
+            vm.buffer_cost(u)
+            return vm.ret(a, u)
+        }
+        // The Lua half gives its metatable, and what prepares a dictionary.
+        18 => {
+            vm.set_field(vm.registry.to_u64(), "buffer_meta", vm.arg(a, 1))
+            vm.set_field(vm.registry.to_u64(), "buffer_dict", vm.arg(a, 2))
+            return 0
+        }
+        // `encode` and `decode` of the library.
+        16 => {
+            let v = vm.need_any(a, 1)?
+            let out = std.bytes.Bytes.new()
+            vm.encode(mut out, v, 0, VNIL, VNIL)?
+            return vm.ret_str(a, out)
+        }
+        17 => {
+            let s = vm.need_str(a, 1)?
+            let src = std.bytes.Bytes.new()
+            src.push_bytes(vm.s.view(s.bits))
+            let at: u64 = 0
+            let v = vm.decode(src, mut at, 0, VNIL, VNIL)?
+            if at < src.len() { fail vm.error("left-over data in buffer") }
+            return vm.ret(a, v)
+        }
+        _ => {}
     }
-    let i = vm.need_buffer(a)?
+    let b = vm.need_buffer(a)?
     let me = vm.arg(a, 1)
-    let (len, at) = (vm.lib.bufs[i].b.len(), vm.lib.bufs[i].at)
     match op {
         1 => {
             for k in 2..a.n + 1 {
                 let v = vm.arg(a, k)
-                let s = v
-                if v.tag == UDATA && vm.uds[v.bits].kind == UD_BUF {
-                    let from = vm.uds[v.bits].data
-                    if from == i { fail vm.arg_error(k, "cannot put buffer into itself") }
-                    s = Value.string(vm.s.intern(vm.lib.bufs[from].b.view_range(vm.lib.bufs[from].at, vm.lib.bufs[from].b.len())))
-                } else if v.is_num() { s = vm.to_str(v) }
-                else if v.tag != STR {
-                    if vm.in_meta(vm.meta_of(v), M_TOSTRING).is_nil() { fail vm.arg_type_error(a, k, "string/number/__tostring") }
-                    s = vm.show(v)?
+                if v.tag != STR && !v.is_num() && !vm.is_buffer(v) {
+                    if vm.metamethod(v, M_TOSTRING).is_nil() { fail vm.arg_type_error(a, k, "string/number/__tostring") }
+                    v = vm.show(v)?
                 }
-                vm.buffer_add(a, i, s)?
+                if v.tag == STR { vm.buffer_add(b, v)? }
+                else if v.is_num() {
+                    vm.buf.clear()
+                    push_num(mut vm.buf, v, vm.mode)
+                    vm.buffer_room(b, vm.buf.len())?
+                    let _ = Native.b_put(b, vm.buf.view_of())
+                } else {
+                    let from = vm.uds[v.bits].data
+                    if from == b { fail vm.arg_error(k, "cannot put buffer into itself") }
+                    let n = buffer_len(from)
+                    vm.buffer_room(b, n)?
+                    let _ = Native.b_from(b, field_of(from, BUF_TEXT) + field_of(from, BUF_READ), n)
+                }
             }
         }
         2 => {
-            let _ = vm.s_format(Args { base: a.base + 1, n: a.n - 1 })?
-            let s = vm.at(a.base)
-            vm.put(a.base, s)
-            vm.buffer_add(a, i, s)?
+            let out = vm.format(Args { base: a.base + 1, n: a.n - 1 })?
+            vm.buffer_room(b, out.len())?
+            let _ = Native.b_put(b, out.view_of())
+            vm.put(a.base, me)
         }
         3 => {
-            if a.n == 1 { let s = vm.take_front(i, len - at); return vm.ret(a, s) }
-            for k in 2..a.n + 1 {
-                let n = vm.need_length(a, k, vm.lib.bufs[i].b.len() - vm.lib.bufs[i].at)?
-                let s = vm.take_front(i, n)
-                vm.put(a.base + k - 1, s)
+            let n = if a.n == 1 { 1 } else { a.n - 1 }
+            for k in 0..n {
+                let left = buffer_len(b)
+                let m = if a.n == 1 { left } else { vm.need_length(a, k + 2, left)? }
+                let s = vm.c_string(field_of(b, BUF_TEXT) + field_of(b, BUF_READ), m)
+                let _ = Native.b_skip(b, m.to_i64())
+                if n == 1 { return vm.ret(a, s) }
+                vm.put(a.base + k + 1, s)
             }
-            for k in 2..a.n + 1 { let v = vm.at(a.base + k - 1); vm.put(a.base + k - 3, v) }
-            return a.n - 1
+            for k in 0..n { let v = vm.at(a.base + k + 1); vm.put(a.base + k - 1, v) }
+            return n
         }
-        4 => { let n = vm.need_length(a, 2, len - at)?; vm.drop_front(i, n) }
-        5 | 6 => {
-            let s = if op == 5 { vm.need_str(a, 2)? } else { VNIL }
-            vm.lib.bufs[i].b.clear()
-            vm.lib.bufs[i].at = 0
-            if op == 5 { vm.buffer_add(a, i, s)? }
+        4 => { let n = vm.need_length(a, 2, buffer_len(b))?; let _ = Native.b_skip(b, n.to_i64()) }
+        5 => {
+            let v = vm.arg(a, 2)
+            // shortcut: copies what LuaJIT only refers to, once that is too slow for somebody.
+            if vm.is_cdata(v) {
+                let from = vm.buffer_source(a, 2)?
+                let _ = vm.need_length(a, 3, 0)?
+                let n = vm.need_int(a, 3)?.to_u64()
+                let _ = Native.b_reset(b)
+                vm.buffer_room(b, n)?
+                let _ = Native.b_from(b, from, n)
+            } else {
+                let s = vm.need_str(a, 2)?
+                let _ = Native.b_reset(b)
+                vm.buffer_add(b, s)?
+            }
         }
-        7 => { let s = vm.s.intern(vm.lib.bufs[i].b.view_range(at, len)); return vm.ret(a, Value.string(s)) }
-        _ => return vm.ret(a, Value.int((len - at).to_i64())),
+        6 => { let _ = Native.b_reset(b) }
+        7 => { let s = vm.c_string(field_of(b, BUF_TEXT) + field_of(b, BUF_READ), buffer_len(b)); return vm.ret(a, s) }
+        8 => return vm.ret(a, Value.int(buffer_len(b).to_i64())),
+        9 => {
+            if !vm.is_cdata(vm.arg(a, 2)) { fail vm.arg_type_error(a, 2, "cdata") }
+            let from = vm.buffer_source(a, 2)?
+            let _ = vm.need_length(a, 3, 0)?
+            let n = vm.need_int(a, 3)?.to_u64()
+            vm.buffer_room(b, n)?
+            let _ = Native.b_from(b, from, n)
+        }
+        10 => {
+            let _ = vm.need_length(a, 2, 0)?
+            let n = vm.need_int(a, 2)?.to_u64()
+            vm.buffer_room(b, n)?
+            vm.buffer_cost(me)
+            return vm.buffer_place(a, field_of(b, BUF_TEXT) + field_of(b, BUF_END), field_of(b, BUF_CAP) - field_of(b, BUF_END))?
+        }
+        11 => {
+            let _ = vm.need_length(a, 2, 0)?
+            let n = vm.need_int(a, 2)?.to_u64()
+            if n > field_of(b, BUF_CAP) - field_of(b, BUF_END) { fail vm.arg_error(2, "number out of range") }
+            Native.f_poke(b + BUF_END, 7, field_of(b, BUF_END) + n)
+        }
+        12 => return vm.buffer_place(a, field_of(b, BUF_TEXT) + field_of(b, BUF_READ), buffer_len(b))?,
+        13 => {
+            let v = vm.need_any(a, 2)?
+            let out = std.bytes.Bytes.new()
+            let user = vm.uds[me.bits].user.clone()
+            vm.encode(mut out, v, 0, user[0], user[1])?
+            vm.buffer_room(b, out.len())?
+            let _ = Native.b_put(b, out.view_of())
+        }
+        14 => {
+            let src = std.bytes.Bytes.new()
+            Native.c_bytes(field_of(b, BUF_TEXT) + field_of(b, BUF_READ), buffer_len(b), mut src)
+            let at: u64 = 0
+            let user = vm.uds[me.bits].user.clone()
+            let v = vm.decode(src, mut at, 0, user[0], user[1])?
+            let _ = Native.b_skip(b, at.to_i64())
+            return vm.ret(a, v)
+        }
+        _ => { Native.b_clear(b) }
     }
+    vm.buffer_cost(me)
     vm.ret(a, me)
 }
 
-priv fn Vm.drop_front(mut vm: Vm, i: u64, n: u64) {
-    vm.lib.bufs[i].at += n
-    if vm.lib.bufs[i].at == vm.lib.bufs[i].b.len() { vm.lib.bufs[i].b.clear(); vm.lib.bufs[i].at = 0 }
+// The serializer.
+
+priv fn push_size(mut out: std.bytes.Bytes, n: u64) {
+    if n < 0xe0 { out.push_byte(n.to_u8()) }
+    else if n < 0x1fe0 { out.push_byte((0xe0 | (n - 0xe0) >> 8).to_u8()); out.push_byte(((n - 0xe0) & 0xff).to_u8()) }
+    else { out.push_byte(0xff); out.push_u32_le(n.to_u32()) }
 }
-priv fn Vm.take_front(mut vm: Vm, i: u64, n: u64) -> Value {
-    let at = vm.lib.bufs[i].at
-    let s = Value.string(vm.s.intern(vm.lib.bufs[i].b.view_range(at, at + n)))
-    vm.drop_front(i, n)
-    s
+/// The place of `v` in a dictionary.
+priv fn Vm.listed(vm: Vm, dict: Value, v: Value) -> Option<u64> {
+    if dict.tag != TAB { return .None }
+    let i = vm.t.v[dict.bits].get(v)
+    if i.tag == INT { .Some(i.bits) } else { .None }
+}
+priv fn in_list(k: Value, n: u64, zero: bool) -> bool { k.tag == INT && k.as_int() <= n.to_i64() && (k.as_int() > 0 || zero && k.as_int() == 0) }
+priv fn Vm.encode(mut vm: Vm, mut out: std.bytes.Bytes, v: Value, depth: u64, dict: Value, metas: Value) needs { Sys } fails { Throw } {
+    if v.tag == STR { push_size(mut out, 32 + vm.s.len(v.bits)); out.push_bytes(vm.s.view(v.bits)); return }
+    if v.is_num() { out.push_byte(7); out.push_u64_le(to_float(v).to_bits()); return }
+    if v.tag == NIL { out.push_byte(0); return }
+    if v.tag == TRUE || v.tag == FALSE { out.push_byte(if v.tag == TRUE { 2 } else { 1 }); return }
+    if v.tag == UDATA && vm.is_cdata(v) {
+        let ty = vm.wide_type(v)
+        if ty != 0 { out.push_byte(if vm.is_unsigned(ty) { 0x11 } else { 0x10 }); out.push_u64_le(vm.uds[v.bits].data); return }
+        if vm.is_complex(v) {
+            let at = vm.uds[v.bits].data
+            out.push_byte(0x12)
+            out.push_u64_le(Native.f_peek(at, 7))
+            out.push_u64_le(Native.f_peek(at + 8, 7))
+            return
+        }
+    }
+    if v.tag == LIGHT {
+        if v.bits == 0 { out.push_byte(3) } else if v.bits >> 32 == 0 { out.push_byte(4); out.push_u32_le(v.bits.to_u32()) } else { out.push_byte(5); out.push_u64_le(v.bits) }
+        return
+    }
+    if v.tag != TAB { let t = if v.tag == UDATA && vm.is_cdata(v) { "cdata" } else { type_name(v.tag) }; fail vm.error("cannot serialize '$t'") }
+    if depth == DEPTH { fail vm.error("too deep to serialize") }
+    let t = v.bits
+    if vm.t.v[t].meta != 0 { if vm.listed(metas, Value.obj(TAB, vm.t.v[t].meta)) is .Some(i) { out.push_byte(14); push_size(mut out, i) } }
+    // The list, from index 1 or 0, goes first.
+    let n = vm.t.v[t].len()
+    let zero = n > 0 && !vm.t.v[t].get_int(0).is_nil()
+    let rest: u64 = 0
+    let pos = vm.t.v[t].pos_after(VNIL) ?? 0
+    loop {
+        match vm.t.v[t].seek(pos) { .Some(at) => { if !in_list(vm.t.v[t].key_at(at), n, zero) { rest += 1 }; pos = at + 1 }, .None => { break } }
+    }
+    out.push_byte(8 + (if rest > 0 { 1 } else { 0 }) + (if n == 0 { 0 } else if zero { 2 } else { 4 }))
+    if n > 0 { push_size(mut out, n + 1) }
+    if rest > 0 { push_size(mut out, rest) }
+    for i in (if zero { 0u64 } else { 1u64 })..n + 1 { let x = vm.t.v[t].get_int(i.to_i64()); vm.encode(mut out, x, depth + 1, dict, metas)? }
+    if rest == 0 { return }
+    pos = vm.t.v[t].pos_after(VNIL) ?? 0
+    loop {
+        let at = match vm.t.v[t].seek(pos) { .Some(q) => q, .None => { break } }
+        pos = at + 1
+        let k = vm.t.v[t].key_at(at)
+        if in_list(k, n, zero) { continue }
+        let x = vm.t.v[t].val_at(at)
+        let known = vm.listed(if k.tag == STR { dict } else { VNIL }, k)
+        match known { .Some(i) => { out.push_byte(15); push_size(mut out, i) }, .None => { vm.encode(mut out, k, depth + 1, dict, metas)? } }
+        vm.encode(mut out, x, depth + 1, dict, metas)?
+    }
+}
+
+/// `n` bytes from `at` on as a number.
+priv fn Vm.read_bits(mut vm: Vm, src: std.bytes.Bytes, mut at: u64, n: u64) -> u64 fails { Throw } {
+    if at + n > src.len() { fail vm.error("unexpected end of buffer") }
+    let x: u64 = 0
+    for i in 0..n { x |= src.byte(at + i).to_u64() << (8 * i) }
+    at += n
+    x
+}
+priv fn Vm.read_size(mut vm: Vm, src: std.bytes.Bytes, mut at: u64) -> u64 fails { Throw } {
+    let n = vm.read_bits(src, mut at, 1)?
+    if n < 0xe0 { return n }
+    if n == 0xff { return vm.read_bits(src, mut at, 4)? }
+    ((n & 0x1f) << 8) + vm.read_bits(src, mut at, 1)? + 0xe0
+}
+/// What place `i` of a dictionary has, of type `tag`.
+priv fn Vm.entry(mut vm: Vm, dict: Value, i: u64, tag: u32) -> Value fails { Throw } {
+    let v = if dict.tag == TAB { vm.t.v[dict.bits].get_int(i.to_i64() + 1) } else { VNIL }
+    if v.tag != tag { let n = i + 1; fail vm.error("cannot deserialize dictionary index $n") }
+    v
+}
+/// Nothing is collected while this runs, so what it makes needs no place on the stack.
+priv fn Vm.decode(mut vm: Vm, src: std.bytes.Bytes, mut at: u64, depth: u64, dict: Value, metas: Value) -> Value needs { Sys } fails { Throw } {
+    let tag = vm.read_size(src, mut at)?
+    if tag >= 32 {
+        let n = tag - 32
+        if n > src.len() - at { fail vm.error("unexpected end of buffer") }
+        at += n
+        return Value.string(vm.s.intern(src.view_range(at - n, at)))
+    }
+    match tag {
+        0 => return VNIL,
+        1 | 2 => return Value.bool(tag == 2),
+        3 => return Value { tag: LIGHT, bits: 0 },
+        4 | 5 => return Value { tag: LIGHT, bits: vm.read_bits(src, mut at, if tag == 4 { 4 } else { 8 })? },
+        6 => { let x = vm.read_bits(src, mut at, 4)?; return Value.int(((x << 32).to_i64()) >> 32) }
+        7 => {
+            let x = std.f64.from_bits(vm.read_bits(src, mut at, 8)?)
+            // Whole numbers are quicker as such.
+            if x > -9.0e15 && x < 9.0e15 && std.f64.floor(x) == x && (x != 0.0 || x.to_bits() == 0) { return Value.int(x.to_i64()) }
+            return Value.float(x)
+        }
+        15 => { let i = vm.read_size(src, mut at)?; return vm.entry(dict, i, STR)? }
+        16 | 17 => {
+            let t = vm.ffi_hook(if tag == 16 { "int64" } else { "uint64" })?
+            return vm.new_udata(UD_CDATA, vm.read_bits(src, mut at, 8)?, t.bits.to_u32())
+        }
+        18 => {
+            let t = vm.ffi_hook("complex")?
+            let x = vm.read_bits(src, mut at, 8)?
+            let y = vm.read_bits(src, mut at, 8)?
+            return vm.new_complex(t.bits.to_u32(), x, y)?
+        }
+        _ => {}
+    }
+    let kind = tag
+    let meta: u32 = 0
+    if depth == DEPTH && tag >= 8 && tag <= 14 { fail vm.error("too deep to serialize") }
+    if tag == 14 {
+        let i = vm.read_size(src, mut at)?
+        meta = vm.entry(metas, i, TAB)?.bits.to_u32()
+        kind = vm.read_size(src, mut at)?
+    }
+    if kind < 8 || kind > 13 {
+        let hex = std.bytes.Bytes.new()
+        hex.push_hex(kind, 2, std.enc.Case.Lower)
+        let digits = hex.into_str_lossy()
+        fail vm.error("cannot deserialize tag 0x$digits")
+    }
+    let n = if kind >= 10 { vm.read_size(src, mut at)? } else { 0 }
+    let rest = if kind & 1 != 0 { vm.read_size(src, mut at)? } else { 0 }
+    // Each takes a byte, so a wrong length does not ask for memory that nothing needs.
+    if n + rest > src.len() - at + 1 { fail vm.error("unexpected end of buffer") }
+    let t = vm.t.alloc().to_u64()
+    vm.t.reserve(t, n, rest)
+    for i in (if kind >= 12 { 1u64 } else { 0u64 })..n {
+        let v = vm.decode(src, mut at, depth + 1, dict, metas)?
+        if !v.is_nil() { vm.raw_set(t, Value.int(i.to_i64()), v)? }
+    }
+    for _i in 0..rest {
+        let k = vm.decode(src, mut at, depth + 1, dict, metas)?
+        if !k.is_nil() && !vm.t.v[t].get(k).is_nil() { fail vm.error("duplicate table key") }
+        let v = vm.decode(src, mut at, depth + 1, dict, metas)?
+        vm.raw_set(t, k, v)?
+    }
+    vm.t.v[t].meta = meta
+    Value.obj(TAB, t.to_u32())
 }

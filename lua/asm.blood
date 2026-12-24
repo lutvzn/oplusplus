@@ -143,6 +143,8 @@ pub fn Asm.st(mut j: Asm, base: u8, d: i64, reg: u8) { j.m(0, true, 0x89, reg, b
 pub fn Asm.ldw(mut j: Asm, reg: u8, base: u8, d: i64) { j.m(0, false, 0x8b, reg, base, d) }
 pub fn Asm.stw(mut j: Asm, base: u8, d: i64, reg: u8) { j.m(0, false, 0x89, reg, base, d) }
 pub fn Asm.stwi(mut j: Asm, base: u8, d: i64, v: i64) { j.m(0, false, 0xc7, 0, base, d); j.i32(v) }
+/// Sets the overflow flag if the integer in `a` is not between -2^bits and 2^bits. Changes `to`.
+pub fn Asm.wider(mut j: Asm, to: u8, a: u8, bits: u64) { j.r(0, true, 0x69, to, a); j.i32((1u64 << (63 - bits)).to_i64()) }
 pub fn Asm.mov(mut j: Asm, a: u8, b: u8) { j.r(0, true, 0x8b, a, b) }
 pub fn Asm.movw(mut j: Asm, a: u8, b: u8) { j.r(0, false, 0x8b, a, b) }
 pub fn Asm.lea(mut j: Asm, a: u8, base: u8, d: i64) { j.m(0, true, 0x8d, a, base, d) }

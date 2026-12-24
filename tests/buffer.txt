@@ -1,0 +1,49 @@
+true true 0
+true 5 ABCDE
+65 5 ABCDE
+AzC DE 2
+bad argument #2 to it (number out of range) bad argument #2 to it (number out of range) bad argument #2 to it (number out of range) bad argument #2 to it (number expected, got string)
+0 0
+1100 30000144000014500001
+abcef
+bad argument #3 to it (number expected, got no value) bad argument #2 to it (cdata expected, got string) bad argument #3 to it (number out of range) bad argument #2 to it (cannot convert 'int64_t' to it)
+ he   4   0
+bad argument #3 to it (number expected, got no value) bad argument #2 to it (string expected, got table)
+11.5x-31e+159.007199254741e+150.11e+300123456789012    3|a   |true 11.5x-31e+159.007199254741e+150.11e+300123456789012    3|a   |true
+true 1 1. 5x-31e+159.007199254741e+150.11e+300123456789012    3|a   |true
+bad argument #2 to it (cannot put buffer into itself) bad argument #2 to it (string/number/__tostring expected, got table) bad argument #2 to it (string/number/__tostring expected, got nil) bad argument #1 to it (buffer expected, got number) bad argument #2 to it (number out of range) bad argument #2 to it (number expected, got string) bad argument #2 to it (number expected, got no value)
+otherother1 otherother1x xotherother1 otherother1other 5
+bad argument #1 to it (number out of range) bad argument #1 to it (number expected, got string) bad argument #2 to it (table expected, got number) true
+100500000000000000 11ffffffffffffffff 12000000000000f03f0000000000000040 07000000000000f83f 0a0207000000000000f03f070000000000000040 0c0307000000000000f03f070000000000000040
+5LL true true
+7ULL true true
+1+2i true false
+cannot serialize 'cdata' cannot serialize 'function' cannot serialize 'cdata' cannot serialize 'userdata' bad argument #1 to it (value expected)
+197 199 too deep to serialize
+09010f000e00080e0209010f0107000000000000f03f08246e616d65
+mt mt2 1 nil name 0 true
+bad options table bad options table true
+cannot deserialize dictionary index 1 cannot deserialize dictionary index 3 cannot deserialize dictionary index 10 cannot deserialize dictionary index 2 cannot deserialize tag 0x01
+unexpected end of buffer
+left-over data in buffer
+cannot deserialize tag 0x13
+cannot deserialize tag 0x1f
+unexpected end of buffer
+duplicate table key
+unexpected end of buffer
+unexpected end of buffer
+unexpected end of buffer
+unexpected end of buffer
+unexpected end of buffer
+unexpected end of buffer
+left-over data in buffer
+unexpected end of buffer
+ t-49a50some textso-50
+tme-997a998some texte -998a999some text t-999a1000some textso-1000
+1000 1000000
+1996 1x3x5x7x9x11x13x15x17x19x21x23
+false tests/buffer.lua:43: bad argument #1 to 'skip' (number out of range)
+1
+5000 yyy
+10000 yyy
+15000 yyy

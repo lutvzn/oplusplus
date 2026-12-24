@@ -208,7 +208,7 @@ pub fn Vm.mark_proto(mut vm: Vm, p: u32) {
     vm.protos[p].mark = m
     if vm.protos[p].source != 0 { vm.mark(Value.string(vm.protos[p].source)) }
     let h = vm.hot[p]
-    for i in h.k..h.k + h.nk { if vm.k[i].tag == STR { vm.mark(vm.k[i]) } }
+    for i in h.k..h.k + h.nk { if vm.k[i].tag == STR || vm.k[i].tag == UDATA { vm.mark(vm.k[i]) } }
     let f = vm.protos[p]
     for i in 0..f.nups.to_u64() { vm.mark(Value.string(vm.desc(f, i).name)) }
     for i in 0..f.nlocs.to_u64() { vm.mark(Value.string(vm.loc(f, i).name)) }
@@ -652,7 +652,8 @@ fn Vm.sweep(mut vm: Vm, most: u64) -> bool {
                 if vm.uds[i].live {
                     if vm.uds[i].mark == m { live += 64 + vm.uds[i].size } else {
                         if vm.uds[i].kind == UD_C { vm.s.dropped.push(vm.uds[i].data) }
-                        if vm.uds[i].kind == UD_BUF { vm.drop_buffer(vm.uds[i].data) }
+                        if vm.uds[i].kind == UD_CDATA && vm.uds[i].size > 0 { vm.s.dropped.push(vm.uds[i].data) }
+                        if vm.uds[i].kind == UD_BUF { vm.lib.old_bufs.push(vm.uds[i].data) }
                         vm.uds[i].live = false
                         vm.uds[i].user.clear()
                         vm.free_uds.push(i.to_u32())
@@ -700,8 +701,10 @@ pub fn Vm.finalize(mut vm: Vm) needs { Sys } {
     while vm.gc.ready.len() > 0 {
         let v = vm.gc.ready.pop() ?? VNIL
         if v.tag == TAB { vm.t.v[v.bits].bits &= ~T_FIN } else { vm.uds[v.bits].fin = false }
-        let f = vm.metamethod(v, M_GC)
-        if !f.is_func() { continue }
+        let own = vm.is_cdata(v)
+        let f = if !own { vm.metamethod(v, M_GC) } else if vm.uds[v.bits].user.len() > 0 { vm.uds[v.bits].user[0] } else { VNIL }
+        if own { vm.uds[v.bits].user.clear() }
+        if !f.is_func() && !(own && vm.is_cdata(f)) { continue }
         let p = vm.x.top
         let nat = vm.nat
         let err = vm.err
@@ -737,7 +740,7 @@ pub fn Vm.finalize(mut vm: Vm) needs { Sys } {
 /// Notes an object whose new metatable has `__gc`. In Lua 5.1 a userdata's may get it later.
 pub fn Vm.watch_gc(mut vm: Vm, v: Value, m: u32) {
     if m == 0 || (vm.in_meta(m, M_GC).is_nil() && !(vm.mode.old && v.tag == UDATA)) { return }
-    if vm.gc.closing { return }
+    if vm.gc.closing || (vm.mode.old && v.tag == TAB) { return }
     if v.tag == TAB {
         if vm.t.v[v.bits].bits & T_FIN != 0 { return }
         vm.t.v[v.bits].bits |= T_FIN

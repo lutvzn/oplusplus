@@ -28,7 +28,7 @@ enum {
   DONE, C_STR, C_TEXT, C_GET, C_GETS, C_SET, C_SETS, C_RAWGET, C_RAWSET, C_TABLE, C_CALL, C_PCALL, C_ERROR, C_UDATA,
   C_BLOCK, C_GETMETA, C_SETMETA, C_GETUP, C_SETUP, C_FUNC, C_CLOSURE, C_POINTER, C_LEN, C_RAWLEN, C_NEXT, C_CONCAT,
   C_ARITH, C_COMPARE, C_LOAD, C_GETUV, C_SETUV, C_ROOM, C_NUMBER, C_REGISTRY, C_YIELD, C_VIEW,
-  C_NEWTHREAD, C_RESUME, C_MOVE, C_STATUS, C_CLOSE, C_THREAD, C_WIDE
+  C_NEWTHREAD, C_RESUME, C_MOVE, C_STATUS, C_CLOSE, C_THREAD, C_WIDE, C_CALLBACK
 };
 /* Built-in functions, by their number in native.blood. */
 enum { N_COLLECT = 1, N_WARN = 12, N_DUMP = 26, N_GETINFO = 121, N_GETLOCAL = 122, N_GETUPVALUE = 125, N_JOIN = 126,
@@ -83,17 +83,29 @@ static void *fresh(Ctx *c, void (*start)(void)) {
   return top - 8;
 }
 #define SUPPORTED 1
+#elif defined(__x86_64__)
+/* With fibers, for the callbacks of ffi. shortcut: no modules yet, as those want a lua55.dll. */
+void opp_win_swap(void **save, void *to), *opp_win_fiber(void *old, void (*start)(void));
+#define opp_c_swap opp_win_swap
+static void *fresh(Ctx *c, void (*start)(void)) { return opp_win_fiber(c->sp, start); }
+#define SUPPORTED 1
 #else
-/* shortcut: only x86-64, and not Windows, where modules want a lua55.dll. Others need their own `opp_c_swap`. */
+/* shortcut: only x86-64. Others need their own `opp_c_swap`. */
 static void opp_c_swap(void **save, void *to) { (void)save; (void)to; }
 static void *fresh(Ctx *c, void (*start)(void)) { (void)c; (void)start; return NULL; }
 #define SUPPORTED 0
+#endif
+#ifdef _WIN32
+/* In sys.c, as the names in windows.h clash with those here. */
+void *opp_win_open(const char *path), *opp_win_find(void *lib, const char *name);
+size_t opp_win_why(char *out, size_t n);
 #endif
 
 /* Its lowest page stops a stack that grows too long. */
 static char *new_stack(void) {
 #ifdef _WIN32
-  return NULL;
+  static char own; /* the fiber has its own */
+  return &own;
 #else
 #ifndef MAP_STACK
 #define MAP_STACK 0
@@ -224,18 +236,18 @@ uint64_t opp_c_copy(const uint8_t *s, size_t n) {
   return (uint64_t)(uintptr_t)p;
 }
 void opp_c_free(uint64_t p) { free((void *)(uintptr_t)p); }
+/* On Windows only for ffi: `lib` 0 is then the program and what C programs normally use. */
 uint64_t opp_c_open(const char *path, int32_t global) {
 #ifdef _WIN32
-  (void)path; (void)global;
-  return 0;
+  (void)global;
+  return (uint64_t)(uintptr_t)opp_win_open(path);
 #else
   return SUPPORTED ? (uint64_t)(uintptr_t)dlopen(path, RTLD_NOW | (global ? RTLD_GLOBAL : RTLD_LOCAL)) : 0;
 #endif
 }
 uint64_t opp_c_find(uint64_t lib, const char *name) {
 #ifdef _WIN32
-  (void)lib; (void)name;
-  return 0;
+  return (uint64_t)(uintptr_t)opp_win_find((void *)(uintptr_t)lib, name);
 #else
   return (uint64_t)(uintptr_t)dlsym((void *)(uintptr_t)lib, name);
 #endif
@@ -244,10 +256,13 @@ void opp_c_read(uint8_t *out, uint64_t at, uint64_t n) { if (n) memcpy(out, (con
 /* Copies the reason for the last failure and returns its length. */
 uint64_t opp_c_why(uint8_t *out, size_t n) {
   const char *e = NULL;
-#ifndef _WIN32
+#ifdef _WIN32
+  char text[256];
+  if (opp_win_why(text, sizeof text)) e = text;
+#else
   e = dlerror();
 #endif
-  if (!e) e = SUPPORTED ? "unknown error" : "C modules are not supported on this platform";
+  if (!e) e = "unknown error";
   size_t len = strlen(e) < n ? strlen(e) : n;
   memcpy(out, e, len);
   return len;
@@ -876,3 +891,5 @@ void lua_sethook(lua_State *L, lua_Hook f, int mask, int count) { (void)f; (void
 lua_Hook lua_gethook(lua_State *L) { (void)L; return NULL; }
 int lua_gethookmask(lua_State *L) { (void)L; return 0; }
 int lua_gethookcount(lua_State *L) { (void)L; return 0; }
+
+#include "ffi.c"

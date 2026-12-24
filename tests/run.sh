@@ -27,9 +27,9 @@ ln -s "$root/out/opp" "$W/lua5.1"
 for b in "out/opp --lua51" "out/opp-eager --lua51" "$W/lua5.1"; do timeout 60 $b tests/lua51.lua 2>&1 | cmp - tests/lua51.txt && echo "Lua 5.1 mode is as Lua 5.1" || { echo "FAIL lua51.lua with $b"; bad=1; }; done
 # What LuaJIT 2.1 prints for bit.lua is in bit.txt.
 for b in out/opp out/opp-eager; do timeout 60 $b --lua51 tests/bit.lua 2>&1 | cmp - tests/bit.txt && echo "bit is as in LuaJIT" || { echo "FAIL bit.lua with $b"; bad=1; }; done
-# What LuaJIT 2.1 prints for luajit.lua is in luajit.txt.
+# What LuaJIT 2.1 prints for each is in a .txt file.
 ln -s "$root/out/opp" "$W/luajit"
-for b in "out/opp --luajit" "out/opp-eager --luajit" "$W/luajit"; do for t in luajit bit; do timeout 60 $b tests/$t.lua 2>&1 | cmp - tests/$t.txt && echo "LuaJIT mode is as LuaJIT" || { echo "FAIL $t.lua with $b"; bad=1; }; done; done
+for b in "out/opp --luajit" "out/opp-eager --luajit" "$W/luajit"; do for t in luajit bit ffi callbacks buffer syntax rules; do timeout 60 $b tests/$t.lua 2>&1 | cmp - tests/$t.txt && echo "LuaJIT mode is as LuaJIT" || { echo "FAIL $t.lua with $b"; bad=1; }; done; done
 for b in out/opp out/opp-eager; do timeout 60 $b --lua51 tests/lists51.lua || { echo "FAIL lists51.lua with $b"; bad=1; }; done
 "$W/ref/lua" tests/loops.lua > "$W/want" 2>&1 || bad=1
 for b in out/opp out/opp-eager; do timeout 60 $b tests/loops.lua 2>&1 | cmp - "$W/want" && echo "hot loops are as in C Lua" || { echo "FAIL loops.lua with $b"; bad=1; }; done

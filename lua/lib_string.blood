@@ -106,7 +106,7 @@ pub fn Vm.s_find(mut vm: Vm, a: Args, find: bool) -> u64 needs { Sys } fails { T
     let p = vm.need_str(a, 2)?
     let ls = vm.s.len(s.bits)
     let init = start_pos(vm.opt_int(a, 3, 1)?, ls) - 1
-    if init > ls { return vm.ret(a, VNIL) }
+    if init > ls { if !vm.mode.old { return vm.ret(a, VNIL) }; init = ls }
     if find && ((a.n >= 4 && !vm.arg(a, 4).falsy()) || is_plain(vm.s.view(p.bits))) {
         let lp = vm.s.len(p.bits)
         if lp == 0 { return vm.ret2(a, Value.int(init.to_i64() + 1), Value.int(init.to_i64())) }
@@ -208,7 +208,7 @@ fn Vm.s_gsub(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
                 }
                 if v.falsy() { out.push_bytes(vm.s.view(s.bits)[si..e]) }
                 else if v.tag == STR { out.push_bytes(vm.s.view(v.bits)); changed = true }
-                else if v.is_num() { push_num(mut out, v, vm.mode.old); changed = true }
+                else if v.is_num() { push_num(mut out, v, vm.mode); changed = true }
                 else { let t = vm.type_of(v); fail vm.error("invalid replacement value (a $t)") }
             }
             si = e
@@ -243,7 +243,7 @@ fn Vm.expand(mut vm: Vm, mut out: std.bytes.Bytes, m: Match, s: Value, r: Value,
             let k = (d - '1').to_u64()
             if k >= m.level && k != 0 { fail vm.error("invalid capture index %${k + 1} in replacement string") }
             let v = vm.capture(m, k, s, si, e)?
-            if v.tag == STR { out.push_bytes(vm.s.view(v.bits)) } else { push_num(mut out, v, vm.mode.old) }
+            if v.tag == STR { out.push_bytes(vm.s.view(v.bits)) } else { push_num(mut out, v, vm.mode) }
         } else if vm.mode.old { out.push_byte(d) } else { fail vm.error("invalid use of '%' in replacement string") }
     }
 }
@@ -258,7 +258,7 @@ fn Vm.s_arith(mut vm: Vm, a: Args, i: u32) -> u64 needs { Sys } fails { Throw } 
             fail vm.rt_error(if op == MOD { "attempt to perform 'n%0'" } else { "attempt to divide by zero" })
         }
         if op == POW { let r = vm.pow(to_float(x), to_float(y)); return vm.ret(a, Value.float(r)) }
-        return vm.ret(a, raw_arith(op, x, y) ?? VNIL)
+        return vm.ret(a, (if vm.mode.old { old_arith(op, x, y) } else { raw_arith(op, x, y) }) ?? VNIL)
     }
     let b = vm.arg(a, 2)
     let mm = if b.tag == STR || b.tag == ABSENT { VNIL } else { vm.metamethod(b, M_ARITH + op.to_u64()) }
@@ -266,6 +266,7 @@ fn Vm.s_arith(mut vm: Vm, a: Args, i: u32) -> u64 needs { Sys } fails { Throw } 
         let name = vm.text(vm.mm[M_ARITH + op.to_u64()])
         let t1 = vm.type_of(vm.arg(a, 1))
         let t2 = vm.type_of(b)
+        if vm.mode.old { fail vm.error("attempt to perform arithmetic on a ${if x.is_nil() { t1 } else { t2 }} value") }
         fail vm.error("attempt to ${name.replace("__", "")} a '$t1' with a '$t2'")
     }
     let v = vm.call1(mm, vm.arg(a, 1), b)?
@@ -355,7 +356,8 @@ fn Vm.read_spec(mut vm: Vm, f: Value, i0: u64, mut sp: Spec) -> u64 fails { Thro
     end
 }
 
-pub fn Vm.s_format(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+pub fn Vm.s_format(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } { let s = vm.format(a)?; vm.ret_str(a, s) }
+fn Vm.format(mut vm: Vm, a: Args) -> std.bytes.Bytes needs { Sys } fails { Throw } {
     let f = vm.need_str(a, 1)?
     let n = vm.s.len(f.bits)
     let out = std.bytes.Bytes.with_capacity(n + 32)
@@ -377,7 +379,7 @@ pub fn Vm.s_format(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
         match c {
             'c' => { let v = vm.need_int(a, arg)?; pad(mut out, [(v.to_u64() & 255).to_u8()], sp, false) }
             'd' | 'i' => {
-                let v = vm.need_int(a, arg)?
+                let v = vm.need_wide(a, arg)?
                 if !sp.any { out.push_i64(v) } else {
                     let b = std.bytes.Bytes.new()
                     if v < 0 { b.push_byte('-') } else if sp.plus { b.push_byte('+') } else if sp.space { b.push_byte(' ') }
@@ -386,7 +388,7 @@ pub fn Vm.s_format(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
                 }
             }
             'u' | 'o' | 'x' | 'X' => {
-                let v = vm.need_int(a, arg)?.to_u64()
+                let v = vm.need_wide(a, arg)?.to_u64()
                 let b = std.bytes.Bytes.new()
                 if sp.alt && v != 0 { if c == 'x' { b.push_str("0x") } else if c == 'X' { b.push_str("0X") } }
                 let base: u64 = if c == 'u' { 10 } else if c == 'o' { 8 } else { 16 }
@@ -398,6 +400,7 @@ pub fn Vm.s_format(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
             }
             'a' | 'A' | 'f' | 'e' | 'E' | 'g' | 'G' => {
                 let x = vm.need_num(a, arg)?
+                if vm.mode.binary && x.is_nan() { x = std.f64.NAN.abs() }
                 if sp.width == 0 { push_conv(mut out, x, sp, c); continue }
                 let b = std.bytes.Bytes.new()
                 push_conv(mut b, x, sp, c)
@@ -426,7 +429,7 @@ pub fn Vm.s_format(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
             }
         }
     }
-    vm.ret_str(a, out)
+    out
 }
 
 priv fn push_digits(mut out: std.bytes.Bytes, v0: u64, base: u64, upper: bool, prec: i64) {
@@ -446,7 +449,7 @@ priv fn push_digits(mut out: std.bytes.Bytes, v0: u64, base: u64, upper: bool, p
 
 /// `%q`: a form that Lua reads back as the same value.
 fn Vm.push_literal(mut vm: Vm, mut out: std.bytes.Bytes, a: Args, arg: u64) needs { Sys } fails { Throw } {
-    let v = vm.arg(a, arg)
+    let v = if vm.mode.old { vm.need_str(a, arg)? } else { vm.arg(a, arg) }
     match v.tag {
         STR => {
             let s = vm.s.view(v.bits)
