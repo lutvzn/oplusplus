@@ -297,9 +297,29 @@ priv fn pad(mut out: std.bytes.Bytes, body: [u8], sp: Spec, zero: bool) {
     }
 }
 
+/// `x` for conversion `c`, but for the padding.
+priv fn push_conv(mut b: std.bytes.Bytes, x: f64, sp: Spec, c: u8) {
+    if x.to_bits() >> 63 == 0 || x.is_nan() { if sp.plus { b.push_byte('+') } else if sp.space { b.push_byte(' ') } }
+    let p: u64 = if sp.prec < 0 { 6 } else { sp.prec.to_u64() }
+    match c {
+        'f' => fmt_f(mut b, x, p, sp.alt, false),
+        'e' | 'E' => fmt_e(mut b, x, p, sp.alt, c == 'E'),
+        'g' | 'G' => fmt_g(mut b, x, p, sp.alt, c == 'G'),
+        _ => fmt_a(mut b, x, if sp.prec < 0 { .None } else { .Some(p) }, sp.alt, c == 'A'),
+    }
+}
+
 /// Reads flags, width and precision; the position of the conversion letter.
 fn Vm.read_spec(mut vm: Vm, f: Value, i0: u64, mut sp: Spec) -> u64 fails { Throw } {
     let n = vm.s.len(f.bits)
+    if i0 + 2 < n && vm.s.view(f.bits)[i0] == '.' && is_digit(vm.s.view(f.bits)[i0 + 1]) {
+        // `%.2f` and the like.
+        let text = vm.s.view(f.bits)
+        let prec = (text[i0 + 1] - '0').to_i64()
+        let at = i0 + 2
+        if at + 1 < n && is_digit(text[at]) { prec = prec * 10 + (text[at] - '0').to_i64(); at += 1 }
+        if text[at] == 'f' || text[at] == 'g' { sp.any = true; sp.prec = prec; return at }
+    }
     let i = i0
     let end = i0
     // As in C, the whole run of these characters is the specification.
@@ -378,15 +398,9 @@ pub fn Vm.s_format(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
             }
             'a' | 'A' | 'f' | 'e' | 'E' | 'g' | 'G' => {
                 let x = vm.need_num(a, arg)?
+                if sp.width == 0 { push_conv(mut out, x, sp, c); continue }
                 let b = std.bytes.Bytes.new()
-                if x.to_bits() >> 63 == 0 || x.is_nan() { if sp.plus { b.push_byte('+') } else if sp.space { b.push_byte(' ') } }
-                let p: u64 = if sp.prec < 0 { 6 } else { sp.prec.to_u64() }
-                match c {
-                    'f' => fmt_f(mut b, x, p, sp.alt, false),
-                    'e' | 'E' => fmt_e(mut b, x, p, sp.alt, c == 'E'),
-                    'g' | 'G' => fmt_g(mut b, x, p, sp.alt, c == 'G'),
-                    _ => fmt_a(mut b, x, if sp.prec < 0 { .None } else { .Some(p) }, sp.alt, c == 'A'),
-                }
+                push_conv(mut b, x, sp, c)
                 pad(mut out, b, sp, sp.zero && !x.is_nan() && x.abs() != std.f64.INFINITY)
             }
             'p' => {

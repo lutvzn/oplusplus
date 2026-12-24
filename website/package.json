@@ -9,6 +9,7 @@
     "deploy": "npm run build && wrangler deploy"
   },
   "dependencies": {
+    "@astrojs/starlight": "^0.43.4",
     "@fontsource-variable/space-grotesk": "^5",
     "@fontsource/ibm-plex-mono": "^5",
     "astro": "^7.5.3"

@@ -36,6 +36,8 @@ for b in out/opp out/opp-eager; do timeout 60 $b --lua51 tests/bit.lua 2>&1 | cm
 for b in out/opp out/opp-eager; do timeout 60 $b --lua51 tests/lists51.lua || { echo "FAIL lists51.lua with $b"; bad=1; }; done
 "$W/ref/lua" tests/loops.lua > "$W/want" 2>&1 || bad=1
 for b in out/opp out/opp-eager; do timeout 60 $b tests/loops.lua 2>&1 | cmp - "$W/want" && echo "hot loops are as in C Lua" || { echo "FAIL loops.lua with $b"; bad=1; }; done
+"$W/ref/lua" tests/numbers.lua > "$W/want" 2>&1 || bad=1
+for b in out/opp out/opp-eager; do timeout 60 $b tests/numbers.lua 2>&1 | cmp - "$W/want" && echo "numbers are as in C Lua" || { echo "FAIL numbers.lua with $b"; bad=1; }; done
 for b in "$W/ref/lua" out/opp out/opp-eager; do for t in jit calls; do timeout 60 "$b" tests/$t.lua || { echo "FAIL $t.lua with $b"; bad=1; }; done; done
 # A module written in C, built for standard Lua.
 clang -O1 -Wall -shared -fPIC -Inative/lua tests/cmod.c -o "$W/cmod.so" || bad=1

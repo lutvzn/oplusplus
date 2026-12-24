@@ -652,6 +652,7 @@ pub fn Vm.record(mut vm: Vm, fi: u64) {
         }
         OP_MODK | OP_IDIVK => {
             let k = vm.k[kb + i_c(i)]
+            if i_op(i) == OP_MODK && k.is_num() && i_x(i) & 0x80 == 0 && vm.jit.modulo != 0 && (vm.at(abs + b).tag == FLT || k.tag == FLT) { vm.rec_num(IR_MOD, i, o, abs, k); return }
             if vm.at(abs + b).tag != INT || k.tag != INT || k.bits.to_i64() <= 0 || i_x(i) & 0x80 != 0 { vm.tr.stop("modulo"); return }
             vm.rec_num(if i_op(i) == OP_MODK { IR_MOD } else { IR_IDIV }, i, o, abs, k)
         }
@@ -659,6 +660,7 @@ pub fn Vm.record(mut vm: Vm, fi: u64) {
         OP_SUB => { let v = vm.at(abs + c); let _ = vm.tr.get(o + c, v); vm.rec_num(IR_SUB, i, o, abs, VNIL) }
         OP_MUL => { let v = vm.at(abs + c); let _ = vm.tr.get(o + c, v); vm.rec_num(IR_MUL, i, o, abs, VNIL) }
         OP_DIV => { let v = vm.at(abs + c); let _ = vm.tr.get(o + c, v); vm.rec_num(IR_DIV, i, o, abs, VNIL) }
+        OP_MOD if vm.jit.modulo != 0 && (vm.at(abs + b).tag == FLT || vm.at(abs + c).tag == FLT) => { let v = vm.at(abs + c); let _ = vm.tr.get(o + c, v); vm.rec_num(IR_MOD, i, o, abs, VNIL) }
         OP_LT | OP_LE => {
             let (x, y) = (vm.at(abs + a), vm.at(abs + b))
             let rx = vm.tr.get(o + a, x); let ry = vm.tr.get(o + b, y)

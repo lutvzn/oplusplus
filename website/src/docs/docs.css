@@ -1,0 +1,20 @@
+:root {
+  --sl-font: 'IBM Plex Mono';
+  --sl-font-mono: 'IBM Plex Mono';
+  --sl-color-accent-low: #3a0a13;
+  --sl-color-accent: #dc1f3a;
+  --sl-color-accent-high: #ff6b7d;
+  --sl-color-bg: #0a0a0a;
+  --sl-color-bg-nav: #0a0a0a;
+  --sl-color-bg-sidebar: #0a0a0a;
+  --sl-color-hairline: #303030;
+  --sl-color-hairline-light: #303030;
+  --sl-color-blue-low: #161616;
+  --sl-color-blue: #dc1f3a;
+  --sl-color-blue-high: #ff6b7d;
+  --sl-text-body: .94rem;
+}
+h1, h2, h3, h4 { font-family: 'Space Grotesk Variable', sans-serif; letter-spacing: -.03em }
+.site-title img { height: 46px }
+.expressive-code { --ec-frm-edBg: #111; --ec-frm-trmBg: #111; --ec-codeBg: #111 }
+.social-icons::after { display: none }

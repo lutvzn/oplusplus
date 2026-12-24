@@ -24,7 +24,7 @@ pub struct Done { pub ir: Vec<Ins>, pub snaps: Vec<Snap>, pub at: Vec<u8>, pub h
 /// `kept` is the value whose copy is in xmm15 all through the loop, or 0. `cold` has divisions that need `floor_div`: where from, where to, by what, whether for the rest, the registers, and the way out for what is not exact as a float. `ways` has the label of each in `outs`,
 /// twice for each snapshot, and `goes` which values are others in the next round. `given` has the registers from `Vm.given`,
 /// and `near` is from `Trace.near`.
-priv struct Out { j: Asm, ir: Vec<Ins>, at: Vec<u8>, last: Vec<u32>, outs: Vec<(u32, u32)>, cold: Vec<(u32, u32, u64, bool, u8, u8, u32)>, pool: Vec<(u32, u64)>, whole: Vec<(u32, u64, u64)>, kept: u64, packed: bool, ways: Vec<u32>, goes: Vec<bool>, given: Vec<u8>, near: Vec<bool> }
+priv struct Out { j: Asm, ir: Vec<Ins>, at: Vec<u8>, last: Vec<u32>, outs: Vec<(u32, u32)>, cold: Vec<(u32, u32, u64, bool, u8, u8, u32)>, pool: Vec<(u32, u64)>, whole: Vec<(u32, u64, u64)>, kept: u64, packed: bool, ways: Vec<u32>, goes: Vec<bool>, given: Vec<u8>, near: Vec<bool>, modulo: u64 }
 
 priv fn area(x: u64) -> i64 { VM_AREA + x.to_i64() * 8 }
 priv fn slot_at(k: u64) -> i64 { k.to_i64() * 16 - 128 }
@@ -591,6 +591,17 @@ priv fn Out.one(mut o: Out, i: u64) {
                 if d != a { o.j.r(0, false, 0x0f28, d, a) }
                 o.j.r(0xf2, false, how, d, b)
             }
+            o.keep(i, d, true)
+        }
+        IR_MOD if x.t.to_u32() == FLT => {
+            if o.at[i] == 0 { return }
+            let b = o.xmm(x.b, 1)
+            if b != 1 { o.j.r(0, false, 0x0f28, 1, b) }
+            let a = o.xmm(x.a, 0)
+            if a != 0 { o.j.r(0, false, 0x0f28, 0, a) }
+            o.j.far(0xe8, o.modulo)
+            let d = o.dest(i, 0)
+            if d != 0 { o.j.r(0, false, 0x0f28, d, 0) }
             o.keep(i, d, true)
         }
         IR_MOD | IR_IDIV => {
@@ -1328,7 +1339,7 @@ pub fn Vm.trace_compile(mut vm: Vm) needs { Native } {
     if ways == 0 && vm.tr.loop_at != 0 { vm.tr.why = "no way out"; return }
     let at: Vec<u8> = []
     if vm.tr.places(last, given) is .Some(p) { at = p.clone() } else { vm.tr.why = "too many values"; return }
-    let o = Out { j: Asm.new((vm.jit.used + 63) & ~63u64), ir: vm.tr.ir.clone(), at, last, outs: [], cold: [], pool: [], whole: [], kept: 0, packed: vm.t.packed, ways: Vec.filled<u32>(vm.tr.snaps.len() * 2, NONE), goes: Vec.filled<bool>(vm.tr.ir.len(), false), given, near: vm.tr.near(last, at) }
+    let o = Out { j: Asm.new((vm.jit.used + 63) & ~63u64), ir: vm.tr.ir.clone(), at, last, outs: [], cold: [], pool: [], whole: [], kept: 0, packed: vm.t.packed, ways: Vec.filled<u32>(vm.tr.snaps.len() * 2, NONE), goes: Vec.filled<bool>(vm.tr.ir.len(), false), given, near: vm.tr.near(last, at), modulo: vm.jit.modulo }
     for i in 1..o.ir.len() { if o.ir[i].op == IR_PHI { o.goes[o.ir[i].a] = true } }
     let id = vm.traces.len()
     let objects = false

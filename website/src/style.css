@@ -97,6 +97,8 @@ footer span a { text-decoration:underline }
   nav img { width:42px; height:42px }
   .github { padding:0; border:0; gap:5px }
   .github span { display:none }
+  /* The page has a button for it. */
+  nav a[href='/#start'] { display:none }
   .hero { flex-direction:column; text-align:center; padding:55px 0 16px }
   h1:has(svg) { width:min(67vw,320px); margin:auto }
   .hero p { font-size:clamp(14px,4vw,18px); margin:24px auto; text-wrap:balance; max-width:36ch }
