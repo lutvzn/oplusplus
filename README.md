@@ -14,7 +14,7 @@ Embed O++ as a Blood package or load it as a C library from other languages. Cod
 
 ## Download
 
-[Releases](https://github.com/lutvzn/oplusplus/releases) have the `opp` command and the C library for Linux on x86-64. They need glibc 2.34 (Ubuntu 22.04, Debian 12 or newer) and a CPU with AVX2 and FMA.
+[Releases](https://github.com/lutvzn/oplusplus/releases) have the `opp` command and the C library for Linux on x86-64. They need glibc 2.34 (Ubuntu 22.04, Debian 12 or newer) and, up to release 0.3, a CPU with AVX2 and FMA. Later ones only need SSE4.2 and POPCNT, which nearly all since 2011 have.
 
 ```sh
 tar xf opp-0.3-linux-x86_64.tar.gz
@@ -27,9 +27,11 @@ Needs `blood` 0.0.22 and `clang`. `Containerfile` has everything but `blood` its
 
 ```sh
 blood build cli --export-rt -o out/opp     # CLI with the options of lua, and -m to limit memory
-bench/pgo.sh                   # profile-guided build of the CLI
+bench/pgo.sh                   # profile-guided build of the CLI, for all processors since about 2011
 blood build cabi --emit cdylib --emit-header out/opp.h -o out/libopp.so
 ```
+
+`blood` itself builds for processors with AVX2. Set `BLOOD_CPU=x86-64-v2` for older ones. Decimal `%` uses FMA only where the processor has it, in either build.
 
 ## Use modules written in C
 
@@ -50,13 +52,14 @@ Modules that do much in each call run as fast as in PUC Lua. Each access to a Lu
 
 A Blood program that depends on `native/` can load them too, if it is built with `--export-rt`.
 
-## Run Lua 5.1 programs
+## Run Lua 5.1 and LuaJIT programs
 
 ```sh
 opp --lua51 script.lua
+opp --luajit script.lua
 ```
 
-The mode brings back what later versions dropped, such as `setfenv`, `module`, `unpack`, `loadstring` and `arg`, prints `10 / 2` as `5`, and lets loops assign to their variable. It also turns on when a script's first line names `lua5.1` or `luajit`, or when `opp` is called through a link with such a name. In Blood it is `vm.use_lua51()`, in C `opp_lua51(L)`.
+Lua 5.1 mode brings back what later versions dropped, such as `setfenv`, `module`, `unpack`, `loadstring` and `arg`, prints `10 / 2` as `5`, and lets loops assign to their variable. LuaJIT mode adds `string.buffer`, `table.new`, `table.clear`, `jit` and numbers like `0b101`, but not `ffi`. Either also turns on when a script's first line names `lua5.1` or `luajit`, or when `opp` is called through a link with such a name. In Blood they are `vm.use_lua51()` and `vm.use_luajit()`, in C `opp_lua51(L)` and `opp_luajit(L)`.
 
 Newer features stay available. What differs from Lua 5.1:
 
@@ -106,7 +109,7 @@ This compares O++ with that Lua in five ways, checks Lua 5.1 mode, then tests bo
 - **Real projects** (`tests/real.sh`): the test suites of 16 pure Lua projects, such as Penlight, luacheck, Fennel and Teal. Every test has to end the same way.
 - **Random programs** (`tests/fuzz.sh`): new ones on every run. One that differs stays in `out/fuzz`; `SEED` and `COUNT` repeat or extend a run.
 - **The benchmarks**, whose output has to match.
-- **Lua 5.1 mode**: `tests/lua51.lua` has to print what Lua 5.1.5 printed, and `tests/bit.lua` what LuaJIT did.
+- **Lua 5.1 and LuaJIT modes**: `tests/lua51.lua` has to print what Lua 5.1.5 printed, and `tests/luajit.lua` and `tests/bit.lua` what LuaJIT did.
 - **C modules**: `tests/cmod.c`, a module that uses most of Lua's C API, has to give the same results.
 
 Each part runs on the normal build and on one that compiles everything the first time it runs, which finds mistakes in the machine code sooner. GitHub runs all of it on every push, and weekly.

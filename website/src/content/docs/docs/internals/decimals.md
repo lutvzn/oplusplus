@@ -37,6 +37,15 @@ With a quotient below 2^52, `r` is exact. The rounded division can make `q` one 
 
 Very large or very small numbers go to `fmod`.
 
+### On processors without FMA
+
+Versions after 0.3 also run on processors without that instruction. There, O++ gets the same exact result from ordinary multiplications, as long as the quotient is below 2^26:
+
+- A divisor such as `1.5` or `360` uses so few binary digits that `q * b` is exact by itself.
+- Any other divisor, such as `0.1`, is split into two halves. Each half times `q` is exact, and the parts are subtracted one after the other.
+
+On the same processor, this takes 2.7 to 3.0 ns instead of 2.2. O++ picks the method when it first makes machine code.
+
 ### What it costs
 
 Nanoseconds for each `x % 1.5` in a loop, on an Intel Core i7-13620H:

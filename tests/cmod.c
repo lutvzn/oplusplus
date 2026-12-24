@@ -1,5 +1,7 @@
 /* A module that uses most of Lua's C API. tests/cmod.lua has to print the same with it in O++ as in C Lua. */
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "lua.h"
 #include "lauxlib.h"
@@ -242,7 +244,8 @@ static int resume(lua_State *L) { /* coroutine.resume */
   return nres + 1;
 }
 
-static const luaL_Reg funcs[] = { {"drive", drive}, {"again", again}, {"spare", spare}, {"look", look}, {"resume", resume}, {"values", values}, {"stack", stack}, {"tables", tables}, {"point", point}, {"freed", freed}, {"counter", counter},
+static int pointer(lua_State *L) { lua_pushlightuserdata(L, (void *)(uintptr_t)strtoull(luaL_checkstring(L, 1), NULL, 16)); return 1; }
+static const luaL_Reg funcs[] = { {"pointer", pointer}, {"drive", drive}, {"again", again}, {"spare", spare}, {"look", look}, {"resume", resume}, {"values", values}, {"stack", stack}, {"tables", tables}, {"point", point}, {"freed", freed}, {"counter", counter},
   {"protect", protect}, {"fail", fail}, {"depth", depth}, {"load", load}, {"buffers", buffers}, {"refs", refs}, {"who", who}, {"dump", dump},
   {"yield", yield}, {"closing", closing}, {"keep", keep}, {"sum", sum}, {"later", NULL}, {NULL, NULL} };
 static const luaL_Reg methods[] = { {"get", p_get}, {"__add", p_add}, {"__gc", p_gc}, {NULL, NULL} };

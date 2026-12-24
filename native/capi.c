@@ -28,7 +28,7 @@ enum {
   DONE, C_STR, C_TEXT, C_GET, C_GETS, C_SET, C_SETS, C_RAWGET, C_RAWSET, C_TABLE, C_CALL, C_PCALL, C_ERROR, C_UDATA,
   C_BLOCK, C_GETMETA, C_SETMETA, C_GETUP, C_SETUP, C_FUNC, C_CLOSURE, C_POINTER, C_LEN, C_RAWLEN, C_NEXT, C_CONCAT,
   C_ARITH, C_COMPARE, C_LOAD, C_GETUV, C_SETUV, C_ROOM, C_NUMBER, C_REGISTRY, C_YIELD, C_VIEW,
-  C_NEWTHREAD, C_RESUME, C_MOVE, C_STATUS, C_CLOSE, C_THREAD
+  C_NEWTHREAD, C_RESUME, C_MOVE, C_STATUS, C_CLOSE, C_THREAD, C_WIDE
 };
 /* Built-in functions, by their number in native.blood. */
 enum { N_COLLECT = 1, N_WARN = 12, N_DUMP = 26, N_GETINFO = 121, N_GETLOCAL = 122, N_GETUPVALUE = 125, N_JOIN = 126,
@@ -426,7 +426,13 @@ void lua_pushnil(lua_State *L) { (void)L; push(of(L), make(NIL, 0)); }
 void lua_pushnumber(lua_State *L, lua_Number n) { uint64_t b; memcpy(&b, &n, 8); if (b >= 0xfff8800000000000) b = 0xfff8000000000000; (void)L; push(of(L), make(FLT, b)); }
 void lua_pushinteger(lua_State *L, lua_Integer n) { (void)L; push(of(L), make(INT, (uint64_t)n)); }
 void lua_pushboolean(lua_State *L, int b) { (void)L; push(of(L), make(b ? TRUE_ : FALSE_, 0)); }
-void lua_pushlightuserdata(lua_State *L, void *p) { (void)L; push(of(L), make(LIGHT, (uint64_t)(uintptr_t)p)); }
+/* Lists of 8-byte values have room for 47 bits, enough for every address but not for every number. */
+static TV light(lua_State *L, const void *p) {
+  uint64_t b = (uint64_t)(uintptr_t)p;
+  if (b >> 47) ask(of(L), C_WIDE);
+  return make(LIGHT, b);
+}
+void lua_pushlightuserdata(lua_State *L, void *p) { (void)L; push(of(L), light(L, p)); }
 const char *lua_pushlstring(lua_State *L, const char *s, size_t len) {
   Ctx *c = of(L);
   (void)L;
@@ -521,7 +527,7 @@ int lua_geti(lua_State *L, int idx, lua_Integer n) { Ctx *c = of(L); TV t = at(c
 int lua_rawget(lua_State *L, int idx) { Ctx *c = of(L); TV t = at(c, idx); (void)L; key(c, top(c)); askv(c, C_RAWGET, t); c->n--; return pushed(c); }
 static int rawgetk(lua_State *L, int idx, TV k) { Ctx *c = of(L); TV t = at(c, idx); key(c, k); askv(c, C_RAWGET, t); return pushed(c); }
 int lua_rawgeti(lua_State *L, int idx, lua_Integer n) { (void)L; return rawgetk(L, idx, make(INT, (uint64_t)n)); }
-int lua_rawgetp(lua_State *L, int idx, const void *p) { (void)L; return rawgetk(L, idx, make(LIGHT, (uint64_t)(uintptr_t)p)); }
+int lua_rawgetp(lua_State *L, int idx, const void *p) { (void)L; return rawgetk(L, idx, light(L, p)); }
 void lua_createtable(lua_State *L, int narr, int nrec) { Ctx *c = of(L); (void)L; ask2(c, C_TABLE, (uint64_t)narr, (uint64_t)nrec); push(c, make(TAB, c->r[0])); }
 void *lua_newuserdatauv(lua_State *L, size_t size, int nuv) {
   Ctx *c = of(L);
@@ -556,7 +562,7 @@ void lua_seti(lua_State *L, int idx, lua_Integer n) { Ctx *c = of(L); TV t = at(
 void lua_rawset(lua_State *L, int idx) { Ctx *c = of(L); TV t = at(c, idx); (void)L; key(c, c->base[c->n - 2]); value(c, top(c)); askv(c, C_RAWSET, t); c->n -= 2; }
 static void rawsetk(lua_State *L, int idx, TV k) { Ctx *c = of(L); TV t = at(c, idx); key(c, k); value(c, top(c)); askv(c, C_RAWSET, t); c->n--; }
 void lua_rawseti(lua_State *L, int idx, lua_Integer n) { (void)L; rawsetk(L, idx, make(INT, (uint64_t)n)); }
-void lua_rawsetp(lua_State *L, int idx, const void *p) { (void)L; rawsetk(L, idx, make(LIGHT, (uint64_t)(uintptr_t)p)); }
+void lua_rawsetp(lua_State *L, int idx, const void *p) { (void)L; rawsetk(L, idx, light(L, p)); }
 int lua_setmetatable(lua_State *L, int idx) {
   Ctx *c = of(L);
   TV v = at(c, idx), m = top(c);

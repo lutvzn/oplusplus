@@ -2,13 +2,13 @@
 namespace opp.cli
 
 priv const VERSION: str = "Lua 5.5.1  O++ 0.3, compatible with Lua.org, PUC-Rio"
-priv const USAGE: str = "Available options are:\n  -e stat   execute string 'stat'\n  -i        enter interactive mode after executing 'script'\n  -l mod    require library 'mod' into global 'mod'\n  -l g=mod  require library 'mod' into global 'g'\n  -m size   let scripts use about 'size' megabytes of memory\n  --res size  reserve about 'size' megabytes of addresses, instead of 240\n  --no-res  reserve none\n  -v        show version information\n  -E        ignore environment variables\n  --lua51   run programs written for Lua 5.1\n  -W        turn warnings on\n  --        stop handling options\n  -         stop handling options and execute stdin"
+priv const USAGE: str = "Available options are:\n  -e stat   execute string 'stat'\n  -i        enter interactive mode after executing 'script'\n  -l mod    require library 'mod' into global 'mod'\n  -l g=mod  require library 'mod' into global 'g'\n  -m size   let scripts use about 'size' megabytes of memory\n  --res size  reserve about 'size' megabytes of addresses, instead of 240\n  --no-res  reserve none\n  -v        show version information\n  -E        ignore environment variables\n  --lua51   run programs written for Lua 5.1\n  --luajit  run programs written for LuaJIT\n  -W        turn warnings on\n  --        stop handling options\n  -         stop handling options and execute stdin"
 
 /// What the arguments ask for; `script` is the script's index, or 0.
-priv struct Options { script: u64, bad: bool, i: bool, v: bool, e: bool, no_env: bool, exec: bool, memory: u64, reserve: u64, old: bool }
+priv struct Options { script: u64, bad: bool, i: bool, v: bool, e: bool, no_env: bool, exec: bool, memory: u64, reserve: u64, mode: opp.Mode }
 
 priv fn read_options(argv: Vec<str>) -> Options {
-    let o = Options { script: 0, bad: false, i: false, v: false, e: false, no_env: false, exec: false, memory: 0, reserve: opp.usual_reserve(), old: false }
+    let o = Options { script: 0, bad: false, i: false, v: false, e: false, no_env: false, exec: false, memory: 0, reserve: opp.usual_reserve(), mode: opp.LUA55 }
     let i: u64 = 1
     while i < argv.len() {
         let a = std.bytes.of_str(argv[i])
@@ -17,7 +17,8 @@ priv fn read_options(argv: Vec<str>) -> Options {
         let more = a.len() > 2
         match a[1] {
             '-' => {
-                if argv[i] == "--lua51" { o.old = true; i += 1; continue }
+                if argv[i] == "--lua51" { o.mode = opp.LUA51; i += 1; continue }
+                if argv[i] == "--luajit" { o.mode = opp.LUAJIT; i += 1; continue }
                 if argv[i] == "--no-res" { o.reserve = 0; i += 1; continue }
                 if argv[i] == "--res" {
                     let size = if i + 1 < argv.len() { std.num.parse_u64(argv[i + 1]) ?? 0 } else { 0 }
@@ -84,9 +85,10 @@ priv fn run_text(mut vm: opp.Vm, prog: str, src: [u8], name: str) -> bool needs 
 priv fn run_file(mut vm: opp.Vm, prog: str, path: str, stdin: bool, args: bool, env: bool) -> bool needs { opp.Sys } {
     let ok = try {
         let src = vm.read_chunk(path, stdin)?
-        // Such a first line asks for Lua 5.1 mode.
-        if args && vm.lib.for_51 && !vm.old {
-            vm.use_lua51()?
+        // Such a first line asks for another mode.
+        if args && vm.lib.asks.old && !vm.mode.old {
+            let mode = vm.lib.asks
+            vm.use_mode(mode)?
             if env { vm.use_env() }
         }
         let f = vm.load(move src, if stdin { "=stdin" } else { "@$path" }, true, true)?
@@ -185,7 +187,7 @@ priv fn version(mut vm: opp.Vm) { vm.lib.files[1].wbuf.push_str(VERSION); vm.lib
 priv fn session(mut vm: opp.Vm, argv: Vec<str>, o: Options) -> bool needs { opp.Sys } {
     let prog = argv[0]
     if o.v { version(mut vm) }
-    if o.old && !(try { vm.use_lua51()?; true } catch { opp.Throw { .. } => false }) { return report(mut vm, prog) }
+    if !(try { vm.use_mode(o.mode)?; true } catch { opp.Throw { .. } => false }) { return report(mut vm, prog) }
     if !o.no_env { vm.use_env() }
     let arg = vm.new_table()
     vm.set_global("arg", arg)
@@ -195,7 +197,7 @@ priv fn session(mut vm: opp.Vm, argv: Vec<str>, o: Options) -> bool needs { opp.
     }
     if !o.no_env {
         let name = "LUA_INIT_5_5"
-        let init = if o.old { Option<str>.None } else { std.sys.Env.var(name) }
+        let init = if o.mode.old { Option<str>.None } else { std.sys.Env.var(name) }
         if init is .None { name = "LUA_INIT"; init = std.sys.Env.var(name) }
         if init is .Some(s) {
             let ok = if std.text.starts_with(s, "@") { run_file(mut vm, prog, s.replace("@", ""), false, false, false) } else { run_text(mut vm, prog, s, "=$name") }
@@ -229,6 +231,7 @@ priv fn session(mut vm: opp.Vm, argv: Vec<str>, o: Options) -> bool needs { opp.
 
 pub fn main() -> u8 needs { std.sys.Host } {
     provide { std.Unsafe } { provide { opp.native.Sys } { provide { opp.native.X64, opp.Host.None } {
+        if opp.native.Sys.cpu() == 0 { std.sys.Stdio.eprintln("opp: this processor is too old, it needs SSE4.2 and POPCNT"); return 1 }
         let name = std.os.argv0_bytes() ?? std.bytes.Bytes.new()
         let argv: Vec<str> = [(move name).into_str_lossy()]
         for a in std.os.args() { argv.push(a.clone()) }
@@ -236,7 +239,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let prog = argv[0]
         // A link with such a name stands in for that program.
         let parts = std.text.split(prog, "/")
-        if opp.names_51(parts[parts.len() - 1]) { o.old = true }
+        if !o.mode.old { o.mode = opp.mode_for(parts[parts.len() - 1]) }
         if o.bad {
             let a = argv[o.script]
             let need = std.text.starts_with(a, "-e") || std.text.starts_with(a, "-l") || a == "-m" || a == "--res"
@@ -251,6 +254,6 @@ pub fn main() -> u8 needs { std.sys.Host } {
         vm.close()
         // Returning would free every object by itself first, and so would not using the state after this.
         opp.native.Sys.exit(if ok { 0 } else { 1 })
-        if vm.old { 0 } else { 1 }
+        if vm.mode.old { 0 } else { 1 }
     } } }
 }

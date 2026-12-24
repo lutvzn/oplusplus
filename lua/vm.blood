@@ -26,6 +26,8 @@ pub service Native {
     fn enter(mut vm: Vm, at: u64);
     /// The address of the C library's function number `f`, an `LM_` constant, or 0; and a call of it.
     fn math(f: u64) -> u64;
+    /// Whether machine code may use FMA and BMI2.
+    fn newer() -> bool;
     fn call(at: u64, x: f64, y: f64) -> f64;
     fn free(base: u64);
     /// Gives memory that is free back to the system.
@@ -63,6 +65,7 @@ pub layer Native.Off: Native {
     fn install(base: u64, at: u64, code: [u8]) -> u64 { 0 }
     fn enter(mut vm: Vm, at: u64) {}
     fn math(f: u64) -> u64 { 0 }
+    fn newer() -> bool { false }
     fn call(at: u64, x: f64, y: f64) -> f64 { 0.0 }
     fn free(base: u64) {}
     fn trim() {}
@@ -285,7 +288,7 @@ pub struct Vm {
     pub lib: Lib
     pub hosts: u32
     /// Lua 5.1 mode: see `old.blood`.
-    pub old: bool
+    pub mode: Mode
     pub capi: Capi
     pub tr: Trace
     pub traces: Vec<Done>
@@ -349,7 +352,7 @@ pub fn Vm.blank(stack: u64) -> Vm {
         globals: 0, registry: 0, loaded: 0
         gc: Gc.new()
         lib: Lib.new()
-        hosts: 0, old: false, capi: Capi.new(), tr: Trace.new(), traces: [], tried: []
+        hosts: 0, mode: LUA55, capi: Capi.new(), tr: Trace.new(), traces: [], tried: []
     }
 }
 
@@ -368,6 +371,9 @@ pub fn Vm.new() -> Vm { Vm.with_reserve(usual_reserve()) }
 /// loaded code, and what is over for all of them. More than the system can give ends the process.
 pub fn Vm.with_reserve(total: u64) -> Vm {
     let vm = Vm.blank(SLACK * 2)
+    vm.t.packed = true
+    vm.area[111] = FLOATS
+    for i in 0..vm.t.v.len() { vm.t.v[i].repack() }
     let more = (total - std.num.min(total, RESERVE * 2)) / 12
     let code = std.num.min(total - std.num.min(total, RESERVE), RESERVE) / 6 + more
     let room = std.num.min(total, RESERVE) / 6 + more
@@ -537,7 +543,7 @@ fn Vm.handle(mut vm: Vm) needs { Sys } {
             }
         }
     }
-    if vm.err.is_nil() && !vm.old { vm.err = vm.str(b"<no error object>") }
+    if vm.err.is_nil() && !vm.mode.old { vm.err = vm.str(b"<no error object>") }
 }
 
 // Calls.
@@ -669,6 +675,7 @@ fn Vm.call_nested(mut vm: Vm, func: u64, n: u64, want: i32) needs { Sys } fails 
     let begun = try { vm.precall(func, n, want, C_FRESH, 0, 0)?; true } catch { Throw { .. } => false }
     if !begun { vm.recover(me, floor)? }
     if vm.exit { vm.exit = false } else {
+        let _ = vm.settle()
         let f = vm.x.frames[vm.x.frames.len() - 1]
         let at: u32 = if vm.jit.off || vm.x.hmask != 0 || f.kind != K_LUA { 0 } else { vm.jat[f.pc] }
         // Straight into machine code; if that leaves early the interpreter goes on from there.
@@ -701,6 +708,7 @@ fn Vm.test_nested(mut vm: Vm, f: Value, x: Value, y: Value) -> bool needs { Sys 
     vm.put(p + 1, x)
     vm.put(p + 2, y)
     let id = if f.tag == FN { vm.clos[f.bits].proto } else { NATIVE }
+    let _ = vm.settle()
     let h = if id < NATIVE { vm.hot[id] } else { Hot { code: 0, ncode: 0, k: 0, nk: 0, entry: 0, heat: 0, misses: 0, params: 0, stack: 0, flags: 0 } }
     if h.entry != 0 && vm.x.hmask == 0 && !vm.jit.off {
         // What `call_nested` does for a Lua function with machine code.
@@ -1309,7 +1317,7 @@ pub fn Vm.load(mut vm: Vm, move src: std.bytes.Bytes, name: [u8], text: bool, bi
     } else {
         let msg = std.bytes.Bytes.new()
         vm.swap_store(mut st)
-        let ok = try { compile(mut vm.s, mut st, mut src, source, vm.depth, vm.old, mut msg)?; true } catch { Refused { .. } => false }
+        let ok = try { compile(mut vm.s, mut st, mut src, source, vm.depth, vm.mode, mut msg)?; true } catch { Refused { .. } => false }
         vm.swap_store(mut st)
         if !ok {
             let v = vm.str(msg)

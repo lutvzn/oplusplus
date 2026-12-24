@@ -24,7 +24,7 @@ pub struct Done { pub ir: Vec<Ins>, pub snaps: Vec<Snap>, pub at: Vec<u8>, pub h
 /// `kept` is the value whose copy is in xmm15 all through the loop, or 0. `cold` has divisions that need `floor_div`: where from, where to, by what, whether for the rest, the registers, and the way out for what is not exact as a float. `ways` has the label of each in `outs`,
 /// twice for each snapshot, and `goes` which values are others in the next round. `given` has the registers from `Vm.given`,
 /// and `near` is from `Trace.near`.
-priv struct Out { j: Asm, ir: Vec<Ins>, at: Vec<u8>, last: Vec<u32>, outs: Vec<(u32, u32)>, cold: Vec<(u32, u32, u64, bool, u8, u8, u32)>, pool: Vec<(u32, u64)>, whole: Vec<(u32, u64, u64)>, kept: u64, packed: bool, ways: Vec<u32>, goes: Vec<bool>, given: Vec<u8>, near: Vec<bool>, modulo: u64 }
+priv struct Out { j: Asm, ir: Vec<Ins>, at: Vec<u8>, last: Vec<u32>, outs: Vec<(u32, u32)>, cold: Vec<(u32, u32, u64, bool, u8, u8, u32)>, pool: Vec<(u32, u64)>, whole: Vec<(u32, u64, u64)>, kept: u64, packed: bool, ways: Vec<u32>, goes: Vec<bool>, given: Vec<u8>, near: Vec<bool>, modulo: u64, newer: bool }
 
 priv fn area(x: u64) -> i64 { VM_AREA + x.to_i64() * 8 }
 priv fn slot_at(k: u64) -> i64 { k.to_i64() * 16 - 128 }
@@ -195,7 +195,7 @@ priv fn has_place(x: Ins) -> bool {
     match x.op {
         IR_SLOT | IR_LOAD | IR_UP => x.t.to_u32() != NIL && x.t.to_u32() != TRUE && x.t.to_u32() != FALSE
         IR_ADD | IR_SUB | IR_MUL | IR_DIV | IR_MOD | IR_FLOAT => true
-        _ => x.op >= IR_ELEM && x.op != IR_LINK && x.op != IR_BOUND && x.op != IR_AMONG && x.op != IR_THERE && x.op != IR_ELEM && x.op != IR_WITHIN && x.op != IR_SPAN && x.op != IR_SNEW && x.op != IR_BASE && x.op != IR_DEPTH && x.op != IR_NOMORE && x.op != IR_HERE && x.op != IR_BACK
+        _ => x.op >= IR_ELEM && x.op != IR_LINK && x.op != IR_BOUND && x.op != IR_AMONG && x.op != IR_FITS && x.op != IR_THERE && x.op != IR_ELEM && x.op != IR_WITHIN && x.op != IR_SPAN && x.op != IR_SNEW && x.op != IR_BASE && x.op != IR_DEPTH && x.op != IR_NOMORE && x.op != IR_HERE && x.op != IR_BACK
     }
 }
 
@@ -403,6 +403,11 @@ priv fn Out.table(mut o: Out, r: u32) { o.place(r); o.j.rr(true, X_ADD, RAX, R12
 /// rax = how far from r12 table `r` is. Reading at both together takes the processor less than the address does.
 priv fn Out.place(mut o: Out, r: u32) {
     let p = o.gpr(r, RAX)
+    if !o.newer {
+        if p != RAX { o.j.mov(RAX, p) }
+        o.j.shift(true, 4, RAX, 6)
+        return
+    }
     // rorx rax, p, 58: a shift by 6 into another register.
     o.j.b(0xc4); o.j.b(if p >= 8 { 0xc3 } else { 0xe3 }); o.j.b(0xfb); o.j.b(0xf0); o.j.b(0xc0 | p & 7); o.j.b(58)
 }
@@ -461,8 +466,8 @@ priv fn Out.unpack(mut o: Out, i: u64) {
     if o.at[i] == 0 { return }
     let d = o.dest(i, RAX)
     if d != RAX { o.j.mov(d, RAX) }
-    o.j.shift(true, 4, d, 17)
-    o.j.shift(true, if t == INT || t == LIGHT { 7 } else { 5 }, d, 17)
+    if t == INT { o.j.movi(RCX, ~INT_AT + 1); o.j.rr(true, X_ADD, d, RCX) }
+    else { o.j.shift(true, 4, d, 17); o.j.shift(true, 5, d, 17) }
     o.keep(i, d, false)
 }
 /// Stores `x` in a packed list.
@@ -479,23 +484,9 @@ priv fn Out.pack(mut o: Out, x: Ins) {
     if t == FLT { let v = o.xmm(x.b, 0); o.element(0xf2, false, 0x0f11, v, x.a, 0); return }
     let v = o.gpr(x.b, RCX)
     o.j.mov(RAX, v)
-    if !by_number(t) { o.j.shift(true, 4, RAX, 17) }
-    let done = o.j.label()
-    if t == INT {
-        let fits = o.j.label()
-        o.j.mov(RDX, RAX)
-        o.j.shift(true, 7, RDX, 17)
-        o.j.rr(true, X_CMP, RDX, v)
-        o.j.jcc(CC_E, fits)
-        o.j.r(0xf2, true, 0x0f2a, 0, v)
-        o.j.r(0x66, true, 0x0f7e, 0, RAX)
-        o.j.jmp(done)
-        o.j.bind(fits)
-    }
-    if !by_number(t) { o.j.shift(true, 5, RAX, 17) }
-    o.j.movi(RDX, (0 - 16 + t.to_u64()) << 47)
-    o.j.rr(true, X_OR, RAX, RDX)
-    o.j.bind(done)
+    if t != INT && !by_number(t) { o.j.shift(true, 4, RAX, 17); o.j.shift(true, 5, RAX, 17) }
+    o.j.movi(RDX, if t == INT { INT_AT } else { (0 - 16 + t.to_u64()) << 47 })
+    o.j.rr(true, X_ADD, RAX, RDX)
     o.element(0, true, 0x89, RAX, x.a, 0)
 }
 
@@ -772,6 +763,13 @@ priv fn Out.one(mut o: Out, i: u64) {
             o.j.jmp(look)
             o.j.bind(none)
         }
+        IR_FITS => {
+            let v = o.gpr(x.a, RCX)
+            o.j.movi(RAX, 1 << 46)
+            o.j.rr(true, X_ADD, RAX, v)
+            o.j.shift(true, 5, RAX, 47)
+            o.leave(CC_NE, x.snap)
+        }
         IR_META => { o.place(x.a); o.j.md(0, false, 0x81, 7, R12, RAX, T_META.to_u8()); o.j.i32(x.k.to_i64()); o.leave(CC_NE, x.snap) }
         IR_ARR | IR_ALEN => {
             if o.at[i] == 0 { return }
@@ -836,7 +834,12 @@ priv fn Out.one(mut o: Out, i: u64) {
                 o.j.mov(RDX, RCX)
                 o.j.slot(true, RDX)
                 o.j.m(0, true, 0xc7, 0, RDX, 8); o.j.i32(-1)
+                let done = o.j.label()
+                o.j.odd(0x80, 1, T_ODD)
+                o.j.jmp(done)
                 o.j.bind(have)
+                o.j.odd(0x80, 4, ~T_ODD)
+                o.j.bind(done)
             } else {
                 o.j.rm(true, X_CMP, RCX, RAX, T_LEN)
                 o.leave(CC_NE, x.snap)
@@ -1010,8 +1013,14 @@ priv fn Out.one(mut o: Out, i: u64) {
             o.leave(CC_NE, x.snap)
             if o.at[i] == 0 || o.direct(i) { return }
             if o.near[i] {
-                // rorx rax, [a + b], 58: only its place, see `near`.
                 let a = o.gpr(o.ir[x.a].a, RCX); let b = o.gpr(o.ir[x.a].b, RDX)
+                if !o.newer {
+                    o.j.b(0x48 | (if b >= 8 { 2 } else { 0 }) | (if a >= 8 { 1 } else { 0 })); o.j.b(0x8b)
+                    o.j.b(0x44); o.j.b((b & 7) << 3 | a & 7); o.j.b(0)
+                    o.j.shift(true, 4, RAX, 6)
+                    return
+                }
+                // rorx rax, [a + b], 58: only its place, see `near`.
                 o.j.b(0xc4); o.j.b(0x83 | (if b >= 8 { 0 } else { 0x40 }) | (if a >= 8 { 0 } else { 0x20 })); o.j.b(0xfb); o.j.b(0xf0)
                 o.j.b(0x44); o.j.b((b & 7) << 3 | a & 7); o.j.b(0); o.j.b(58)
                 return
@@ -1340,7 +1349,7 @@ pub fn Vm.trace_compile(mut vm: Vm) needs { Native } {
     if ways == 0 && vm.tr.loop_at != 0 { vm.tr.why = "no way out"; return }
     let at: Vec<u8> = []
     if vm.tr.places(last, given) is .Some(p) { at = p.clone() } else { vm.tr.why = "too many values"; return }
-    let o = Out { j: Asm.new((vm.jit.used + 63) & ~63u64), ir: vm.tr.ir.clone(), at, last, outs: [], cold: [], pool: [], whole: [], kept: 0, packed: vm.t.packed, ways: Vec.filled<u32>(vm.tr.snaps.len() * 2, NONE), goes: Vec.filled<bool>(vm.tr.ir.len(), false), given, near: vm.tr.near(last, at), modulo: vm.jit.modulo }
+    let o = Out { j: Asm.new((vm.jit.used + 63) & ~63u64), ir: vm.tr.ir.clone(), at, last, outs: [], cold: [], pool: [], whole: [], kept: 0, packed: vm.t.packed, ways: Vec.filled<u32>(vm.tr.snaps.len() * 2, NONE), goes: Vec.filled<bool>(vm.tr.ir.len(), false), given, near: vm.tr.near(last, at), modulo: vm.jit.modulo, newer: vm.jit.newer }
     for i in 1..o.ir.len() { if o.ir[i].op == IR_PHI { o.goes[o.ir[i].a] = true } }
     let id = vm.traces.len()
     let objects = false
@@ -1542,7 +1551,7 @@ fn Vm.trace_value(mut vm: Vm, id: u64, r: u32, limit: u32, mut made: Vec<(u32, u
     if x.op == IR_K { return Value { tag: x.t.to_u32(), bits: x.k } }
     if x.op == IR_BACK {
         let more = if x.b == 0 { 0i64 } else { vm.trace_value(id, x.b, limit, mut made).bits.to_i64() }
-        return Value.int((vm.trace_value(id, x.a, limit, mut made).bits.to_i64() >> (if vm.t.packed { 3 } else { 4 })) + 1 + more)
+        return Value.int((vm.trace_value(id, x.a, limit, mut made).bits.to_i64() >> (if vm.jit.packed { 3 } else { 4 })) + 1 + more)
     }
     if x.op == IR_SNEW {
         let s = vm.trace_value(id, x.a, limit, mut made)
@@ -1563,6 +1572,8 @@ fn Vm.trace_value(mut vm: Vm, id: u64, r: u32, limit: u32, mut made: Vec<(u32, u
         let key = vm.traces[id].ir[y.a]
         if key.op != IR_NEWKEY || key.a != r { continue }
         let v = vm.trace_value(id, y.b, limit, mut made)
+        // May change the lists; the code that was just left is dropped before it would run again.
+        if key.t.to_u32() == INT { vm.t.hold(v) }
         vm.t.fresh += vm.t.v[t].set(Value { tag: key.t.to_u32(), bits: key.k }, v)
     }
     Value.obj(TAB, t)

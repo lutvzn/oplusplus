@@ -208,7 +208,7 @@ fn Vm.s_gsub(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
                 }
                 if v.falsy() { out.push_bytes(vm.s.view(s.bits)[si..e]) }
                 else if v.tag == STR { out.push_bytes(vm.s.view(v.bits)); changed = true }
-                else if v.is_num() { push_num(mut out, v, vm.old); changed = true }
+                else if v.is_num() { push_num(mut out, v, vm.mode.old); changed = true }
                 else { let t = vm.type_of(v); fail vm.error("invalid replacement value (a $t)") }
             }
             si = e
@@ -243,8 +243,8 @@ fn Vm.expand(mut vm: Vm, mut out: std.bytes.Bytes, m: Match, s: Value, r: Value,
             let k = (d - '1').to_u64()
             if k >= m.level && k != 0 { fail vm.error("invalid capture index %${k + 1} in replacement string") }
             let v = vm.capture(m, k, s, si, e)?
-            if v.tag == STR { out.push_bytes(vm.s.view(v.bits)) } else { push_num(mut out, v, vm.old) }
-        } else if vm.old { out.push_byte(d) } else { fail vm.error("invalid use of '%' in replacement string") }
+            if v.tag == STR { out.push_bytes(vm.s.view(v.bits)) } else { push_num(mut out, v, vm.mode.old) }
+        } else if vm.mode.old { out.push_byte(d) } else { fail vm.error("invalid use of '%' in replacement string") }
     }
 }
 
@@ -680,8 +680,8 @@ fn Vm.s_unpack(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
         vm.ensure(vm.x.top)?
         match op {
             P_INT | P_UINT => { let v = vm.read_int(d, pos, h.size, h.little, op == P_INT)?; let _ = vm.push(Value.int(v)) }
-            P_FLOAT => { let v = vm.read_int(d, pos, 4, h.little, false)?; let x = Value.float(std.f32.from_bits(v.to_u32()).to_f64()); let _ = vm.push(if vm.t.packed { Value.foreign(x.bits) } else { x }) }
-            P_DOUBLE => { let v = vm.read_int(d, pos, 8, h.little, false)?; let _ = vm.push(if vm.t.packed { Value.foreign(v.to_u64()) } else { Value { bits: v.to_u64(), tag: FLT } }) }
+            P_FLOAT => { let v = vm.read_int(d, pos, 4, h.little, false)?; let x = Value.float(std.f32.from_bits(v.to_u32()).to_f64()); let _ = vm.push(vm.odd(x.bits)) }
+            P_DOUBLE => { let v = vm.read_int(d, pos, 8, h.little, false)?; let _ = vm.push(vm.odd(v.to_u64())) }
             P_CHAR => { let v = vm.sub_str(d, pos, pos + h.size); let _ = vm.push(v) }
             P_STRING => {
                 let l = vm.read_int(d, pos, h.size, h.little, false)?.to_u64()
@@ -831,4 +831,10 @@ fn Vm.u_next(mut vm: Vm, a: Args, strict: bool) -> u64 needs { Sys } fails { Thr
     let .Some(d) = decode(s, i, strict) else { fail vm.error("invalid UTF-8 code") }
     if cont(s, d.1) { fail vm.error("invalid UTF-8 code") }
     vm.ret2(a, Value.int(i.to_i64() + 1), Value.int(d.0.to_i64()))
+}
+
+/// A float from outside: packed lists have no room for some of its NaNs.
+fn Vm.odd(mut vm: Vm, bits: u64) -> Value {
+    if bits >= FLOATS && vm.t.packed { vm.t.unpack() }
+    if vm.t.packed { Value.foreign(bits) } else { Value { bits, tag: FLT } }
 }

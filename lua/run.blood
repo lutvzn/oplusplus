@@ -135,7 +135,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
             warm = false
             let at = vm.jat[pc]
             let from = pc
-            if at != 0 {
+            if at != 0 && !vm.settle() {
                 match vm.machine(at.to_u64()) { 1 => return, 2 => continue, _ => () }
                 fi = vm.x.frames.len() - 1
                 base = vm.x.frames[fi].base.to_u64()

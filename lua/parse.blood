@@ -11,15 +11,15 @@ priv fn Func.new(source: u32) -> Func {
 /// Compiles `src`, and leaves it empty. The functions go into `st`, the main one last, or none if it is refused.
 /// With `old` as Lua 5.1: functions with `...` have `arg`, and loop variables can be assigned to. Few programs do that,
 /// so only those are compiled `again`, with `copies` of such variables.
-pub fn compile(mut s: Strs, mut st: Store, mut src: std.bytes.Bytes, source: u32, depth: u32, old: bool, mut msg: std.bytes.Bytes) fails { Refused } {
+pub fn compile(mut s: Strs, mut st: Store, mut src: std.bytes.Bytes, source: u32, depth: u32, mode: Mode, mut msg: std.bytes.Bytes) fails { Refused } {
     let again = false
-    try { compile_as(mut s, mut st, mut src, source, depth, old, false, mut again, mut msg)? } catch { Refused { line } => {
+    try { compile_as(mut s, mut st, mut src, source, depth, mode, false, mut again, mut msg)? } catch { Refused { line } => {
         if !again { fail Refused { line } }
-        compile_as(mut s, mut st, mut src, source, depth, old, true, mut again, mut msg)?
+        compile_as(mut s, mut st, mut src, source, depth, mode, true, mut again, mut msg)?
     } }
 }
 
-priv fn compile_as(mut s: Strs, mut st: Store, mut src: std.bytes.Bytes, source: u32, depth: u32, old: bool, copies: bool, mut again: bool, mut msg: std.bytes.Bytes) fails { Refused } {
+priv fn compile_as(mut s: Strs, mut st: Store, mut src: std.bytes.Bytes, source: u32, depth: u32, mode: Mode, copies: bool, mut again: bool, mut msg: std.bytes.Bytes) fails { Refused } {
     let env = s.intern(b"_ENV")
     let brk = s.intern(b"break")
     let glb = s.intern(b"global")
@@ -43,7 +43,7 @@ priv fn compile_as(mut s: Strs, mut st: Store, mut src: std.bytes.Bytes, source:
         spare: []
         st: std.mem.replace(mut st, Store.new())
         depth
-        env, brk, glb, old, copies, again: false
+        env, brk, glb, mode, copies, again: false
     }
     let r = try c.main_func()
     let Comp { s: pool, msg: text2, st: into, again: retry, src: text, .. } = move c
@@ -289,7 +289,7 @@ priv fn Comp.check_writable(mut c: Comp, e: Exp) fails { Refused } {
         }
         _ => if e.ro { c.f.p.k[e.key_str.to_u64()].bits.to_u32() } else { 0 },
     }
-    if name != 0 && c.old && !c.copies { c.again = true }
+    if name != 0 && c.mode.old && !c.copies { c.again = true }
     if name != 0 { fail c.semantic("attempt to assign to const variable '${c.show(name)}'") }
 }
 
@@ -534,7 +534,7 @@ priv fn Comp.body(mut c: Comp, method: bool, line: i64) -> Exp fails { Refused }
                 dots = true
                 c.next()?
                 if c.t.t == TK_NAME { let id = c.name()?; let _ = c.new_var(id, VAR_VARARG) }
-                else if c.old { arg = c.s.intern(b"arg"); let _ = c.new_var(if c.copies { c.s.intern(COPIED) } else { arg }, VAR_VARARG) }
+                else if c.mode.old { arg = c.s.intern(b"arg"); let _ = c.new_var(if c.copies { c.s.intern(COPIED) } else { arg }, VAR_VARARG) }
                 else { c.new_internal("(vararg table)") }
             } else {
                 fail c.syntax("<name> or '...' expected")

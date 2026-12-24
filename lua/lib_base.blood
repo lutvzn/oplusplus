@@ -8,7 +8,7 @@ fn Vm.b_assert(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     }
     let _ = vm.need_any(a, 1)?
     if a.n >= 2 { fail vm.raise(vm.arg(a, 2), 1) }
-    if vm.old { let v = vm.str(b"assertion failed!"); fail vm.raise(v, 1) }
+    if vm.mode.old { let v = vm.str(b"assertion failed!"); fail vm.raise(v, 1) }
     fail vm.error("assertion failed!")
 }
 
@@ -55,7 +55,7 @@ fn Vm.b_error(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
 
 /// Throws `v`; a string gets the place of the caller at `level`.
 priv fn Vm.raise(mut vm: Vm, v0: Value, level: i64) -> Throw {
-    let v = if vm.old && v0.is_num() { vm.to_str(v0) } else { v0 }
+    let v = if vm.mode.old && v0.is_num() { vm.to_str(v0) } else { v0 }
     if v.tag != STR || level <= 0 { return vm.throw(v) }
     let msg = std.bytes.Bytes.new()
     msg.push_bytes(vm.bytes(v))
@@ -150,12 +150,12 @@ pub fn Vm.read_chunk(mut vm: Vm, path: str, stdin: bool) -> std.bytes.Bytes need
     // A byte order mark and a first line that starts with `#` are not Lua.
     let at: u64 = 0
     if src.len() >= 3 && src.byte(0) == 0xef && src.byte(1) == 0xbb && src.byte(2) == 0xbf { at = 3 }
-    vm.lib.for_51 = false
+    vm.lib.asks = LUA55
     if at < src.len() && src.byte(at) == '#' {
         let from = at
         at = std.bytes.find_byte(src, at, src.len(), '\n')
         let line = std.text.from_utf8_lossy(src.view_range(from, at))
-        vm.lib.for_51 = names_51(line)
+        vm.lib.asks = mode_for(line)
         // The newline stays, to keep line numbers right, except before a binary chunk.
         if at + 1 < src.len() && src.byte(at + 1) == 27 { at += 1 }
     }
@@ -292,7 +292,7 @@ fn Vm.b_tonumber(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
 }
 
 @overflow(wrap)
-priv fn in_base(s: [u8], base: u64) -> Value {
+fn in_base(s: [u8], base: u64) -> Value {
     let i: u64 = 0
     let n = s.len()
     while i < n && is_space(s[i]) { i += 1 }
@@ -410,11 +410,12 @@ pub fn Vm.t_insert(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     if a.n == 2 { vm.set(t, Value.int(e), vm.arg(a, 2))?; return 0 }
     if a.n != 3 { fail vm.error("wrong number of arguments to 'insert'") }
     let pos = vm.need_int(a, 2)?
-    if pos.wrapping_sub(1).to_u64() >= e.to_u64() && !vm.old { fail vm.arg_error(2, "position out of bounds") }
+    if pos.wrapping_sub(1).to_u64() >= e.to_u64() && !vm.mode.old { fail vm.arg_error(2, "position out of bounds") }
     let v = vm.arg(a, 3)
     if vm.plain(t) && pos >= 1 && pos < e && e.to_u64() <= vm.t.v[t.bits].slots() + 1 {
         // Everything moves within the array part.
         vm.t.changed(mut vm.gc, t.bits)
+        vm.t.hold(v)
         let last = vm.t.v[t.bits].at((e - 2).to_u64())
         vm.t.v[t.bits].shift(pos.to_u64(), pos.to_u64() - 1, (e - 1 - pos).to_u64())
         vm.t.v[t.bits].put((pos - 1).to_u64(), v)
@@ -436,7 +437,7 @@ pub fn Vm.t_remove(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let t = vm.table_like(a, 1, 7)?
     let size = vm.len_of(t)?
     let pos = vm.opt_int(a, 2, size)?
-    if vm.old && (pos < 1 || pos > size) { return 0 }
+    if vm.mode.old && (pos < 1 || pos > size) { return 0 }
     if a.n >= 2 && pos != size && pos.wrapping_sub(1).to_u64() > size.to_u64() { fail vm.arg_error(2, "position out of bounds") }
     if vm.plain(t) && size > 0 && pos >= 1 && pos <= size && size.to_u64() <= vm.t.v[t.bits].slots() {
         let v = vm.t.v[t.bits].at((pos - 1).to_u64())
@@ -511,7 +512,7 @@ fn Vm.t_concat(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
         vm.fits(out.len(), vm.x.top)?
         let v = if plain { vm.t.v[t.bits].get_int(i) } else { vm.get(t, Value.int(i))? }
         if v.tag == STR { out.push_bytes(vm.s.view(v.bits)) }
-        else if v.is_num() { push_num(mut out, v, vm.old) }
+        else if v.is_num() { push_num(mut out, v, vm.mode.old) }
         else { let ty = vm.type_of(v); fail vm.error("invalid value ($ty) at index $i in table for 'concat'") }
         if i == last { break }
         out.push_bytes(vm.s.view(sep.bits))
@@ -524,7 +525,7 @@ fn Vm.t_concat(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
 fn Vm.t_pack(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let t = vm.t.alloc().to_u64()
     vm.t.reserve(t, a.n, 1)
-    for i in 0..a.n { vm.t.fresh += vm.t.v[t].set_int((i + 1).to_i64(), vm.at(a.base + i)) }
+    for i in 0..a.n { vm.t.hold(vm.at(a.base + i)); vm.t.fresh += vm.t.v[t].set_int((i + 1).to_i64(), vm.at(a.base + i)) }
     vm.raw_set(t, Value.string(vm.mm[S_N]), Value.int(a.n.to_i64()))?
     vm.ret(a, Value.obj(TAB, t.to_u32()))
 }
@@ -564,8 +565,7 @@ fn Vm.t_sort(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     vm.x.top = a.base + 2
     let _ = vm.push(Value.obj(TAB, w))
     let nn = n.to_u64()
-    vm.t.reserve(w.to_u64(), nn, 0)
-    vm.t.v[w].widen_to(nn)
+    vm.t.whole(w.to_u64(), nn)
     for i in 1..nn + 1 {
         let v = if vm.plain(t) { vm.t.v[t.bits].get_int(i.to_i64()) } else { vm.get(t, Value.int(i.to_i64()))? }
         vm.t.v[w].put(i - 1, v)
@@ -611,30 +611,29 @@ fn Vm.quicksort(mut vm: Vm, w: u32, f: Value, lo0: u64, up0: u64, rnd0: u64) -> 
     let lo = lo0
     let up = up0
     let rnd = rnd0
-    let packed = vm.t.packed
     while lo < up {
-        if vm.sort_less(f, in_cells(vm.t.v[w].arr, up, packed), in_cells(vm.t.v[w].arr, lo, packed))? { vm.sort_swap(w, lo, up) }
+        if vm.sort_less(f, in_cells(vm.t.v[w].arr, up, false), in_cells(vm.t.v[w].arr, lo, false))? { vm.sort_swap(w, lo, up) }
         if up - lo == 1 { return true }
         let p = (lo + up) / 2
         if up - lo >= 100 && rnd != 0 {
             let r4 = (up - lo) / 4
             p = (rnd ^ lo ^ up) % (r4 * 2) + (lo + r4)
         }
-        if vm.sort_less(f, in_cells(vm.t.v[w].arr, p, packed), in_cells(vm.t.v[w].arr, lo, packed))? { vm.sort_swap(w, p, lo) }
-        else if vm.sort_less(f, in_cells(vm.t.v[w].arr, up, packed), in_cells(vm.t.v[w].arr, p, packed))? { vm.sort_swap(w, p, up) }
+        if vm.sort_less(f, in_cells(vm.t.v[w].arr, p, false), in_cells(vm.t.v[w].arr, lo, false))? { vm.sort_swap(w, p, lo) }
+        else if vm.sort_less(f, in_cells(vm.t.v[w].arr, up, false), in_cells(vm.t.v[w].arr, p, false))? { vm.sort_swap(w, p, up) }
         if up - lo == 2 { return true }
-        let pivot = in_cells(vm.t.v[w].arr, p, packed)
+        let pivot = in_cells(vm.t.v[w].arr, p, false)
         vm.sort_swap(w, p, up - 1)
         let i = lo
         let j = up - 1
         loop {
             i += 1
-            while vm.sort_less(f, in_cells(vm.t.v[w].arr, i, packed), pivot)? {
+            while vm.sort_less(f, in_cells(vm.t.v[w].arr, i, false), pivot)? {
                 if i == up - 1 { return false }
                 i += 1
             }
             j -= 1
-            while vm.sort_less(f, pivot, in_cells(vm.t.v[w].arr, j, packed))? {
+            while vm.sort_less(f, pivot, in_cells(vm.t.v[w].arr, j, false))? {
                 if j < i || j == 0 { return false }
                 j -= 1
             }
@@ -812,10 +811,10 @@ fn Vm.p_require(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     vm.put(p + 1, name)
     vm.put(p + 2, extra)
     vm.x.top = p
-    let _ = vm.call_at(p, if vm.old { 1 } else { 2 }, 1)?
+    let _ = vm.call_at(p, if vm.mode.old { 1 } else { 2 }, 1)?
     let r = vm.at(p)
     if !r.is_nil() { vm.raw_set(loaded, name, r)? }
     r = vm.t.v[loaded].get(name)
     if r.is_nil() { r = Value.bool(true); vm.raw_set(loaded, name, r)? }
-    if vm.old { vm.ret(a, r) } else { vm.ret2(a, r, extra) }
+    if vm.mode.old { vm.ret(a, r) } else { vm.ret2(a, r, extra) }
 }

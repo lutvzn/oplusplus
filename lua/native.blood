@@ -17,11 +17,13 @@ pub struct Lib {
     /// `os.exit` was called with this status; the host ends the program.
     pub started: u64
     /// The first line of the file that `read_chunk` read last names Lua 5.1 or LuaJIT.
-    pub for_51: bool
+    pub asks: Mode
+    pub bufs: Vec<Buf>
+    pub free_bufs: Vec<u32>
 }
 
 pub fn Lib.new() -> Lib {
-    Lib { moved: (0, 0), warn_on: false, warn_more: false, files: [], free_files: [], file_meta: 0, input: VNIL, output: VNIL, started: 0, for_51: false }
+    Lib { moved: (0, 0), warn_on: false, warn_more: false, files: [], free_files: [], file_meta: 0, input: VNIL, output: VNIL, started: 0, asks: LUA55, bufs: [], free_bufs: [] }
 }
 
 @inline(always)
@@ -88,7 +90,7 @@ pub fn Vm.need_int(mut vm: Vm, a: Args, i: u64) -> i64 fails { Throw } {
     let v = vm.arg(a, i)
     if v.tag == INT { return v.as_int() }
     if vm.to_int(v) is .Some(n) { return n }
-    if vm.old {
+    if vm.mode.old {
         let x = vm.to_num(v)
         if x.tag == FLT && x.as_float() > -9223372036854775808.0 && x.as_float() < 9223372036854775808.0 { return x.as_float().to_i64() }
     }
@@ -264,6 +266,8 @@ pub const N_C_ROOT: u32 = 154
 pub const N_PROXY: u32 = 155
 /// The `bit` library's 12 functions start here.
 pub const N_BIT: u32 = 156
+/// The 9 native functions of `string.buffer`.
+pub const N_BUF: u32 = 168
 
 pub fn Vm.native(mut vm: Vm, id: u32, a: Args) -> u64 needs { Sys } fails { Throw } {
     match id {
@@ -348,6 +352,7 @@ pub fn Vm.native(mut vm: Vm, id: u32, a: Args) -> u64 needs { Sys } fails { Thro
             if id >= 118 && id <= 133 { return vm.debug(id - 118, a)? }
             if id >= 144 && id <= 151 { return vm.s_arith(a, id - N_ARITH)? }
             if id >= N_BIT && id < N_BIT + 12 { return vm.bit_op(a, id - N_BIT)? }
+            if id >= N_BUF && id < N_BUF + 9 { return vm.buffer(a, id - N_BUF)? }
             if id >= C_FIRST { return vm.run_c(a, id - C_FIRST)? }
             if id < HOST { fail vm.error("unknown native") }
             let r = Host.call(mut vm, id - HOST, a)

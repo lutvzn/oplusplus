@@ -11,7 +11,7 @@ O++ makes machine code for x86-64 processors on Linux, Windows and Intel Macs. O
 | **Windows 10 or newer** | passes Lua's own tests and our benchmarks under Wine; not run on real Windows yet |
 | **macOS 15 or newer, Intel** | compiles; not run yet |
 
-The processor needs AVX2 and FMA, as on Linux.
+The processor needs SSE4.2 and POPCNT, as on Linux. Nearly all since 2011 have them.
 
 ## Building
 

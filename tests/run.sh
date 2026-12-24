@@ -5,7 +5,7 @@
 # whose small area for that is often full. It collects garbage all the time, in tiny steps, and checks each collection.
 cd "$(dirname "$0")/.."; root=$PWD; src=$(realpath "${1:?usage: tests/run.sh LUA_SOURCE_DIR}"); bad=0
 export root W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
-mkdir -p out
+mkdir -p out; export BLOOD_CPU=x86-64-v2
 [ -x out/opp ] || blood build cli --export-rt -o out/opp || exit 1
 tests/eager.sh "$W/eager" || exit 1
 (cd "$W/eager" && blood build cli --export-rt -o "$root/out/opp-eager") || exit 1
@@ -27,6 +27,9 @@ ln -s "$root/out/opp" "$W/lua5.1"
 for b in "out/opp --lua51" "out/opp-eager --lua51" "$W/lua5.1"; do timeout 60 $b tests/lua51.lua 2>&1 | cmp - tests/lua51.txt && echo "Lua 5.1 mode is as Lua 5.1" || { echo "FAIL lua51.lua with $b"; bad=1; }; done
 # What LuaJIT 2.1 prints for bit.lua is in bit.txt.
 for b in out/opp out/opp-eager; do timeout 60 $b --lua51 tests/bit.lua 2>&1 | cmp - tests/bit.txt && echo "bit is as in LuaJIT" || { echo "FAIL bit.lua with $b"; bad=1; }; done
+# What LuaJIT 2.1 prints for luajit.lua is in luajit.txt.
+ln -s "$root/out/opp" "$W/luajit"
+for b in "out/opp --luajit" "out/opp-eager --luajit" "$W/luajit"; do for t in luajit bit; do timeout 60 $b tests/$t.lua 2>&1 | cmp - tests/$t.txt && echo "LuaJIT mode is as LuaJIT" || { echo "FAIL $t.lua with $b"; bad=1; }; done; done
 for b in out/opp out/opp-eager; do timeout 60 $b --lua51 tests/lists51.lua || { echo "FAIL lists51.lua with $b"; bad=1; }; done
 "$W/ref/lua" tests/loops.lua > "$W/want" 2>&1 || bad=1
 for b in out/opp out/opp-eager; do timeout 60 $b tests/loops.lua 2>&1 | cmp - "$W/want" && echo "hot loops are as in C Lua" || { echo "FAIL loops.lua with $b"; bad=1; }; done
@@ -39,6 +42,7 @@ for b in "$W/ref/lua" out/opp out/opp-eager; do for t in jit calls; do timeout 6
 clang -O1 -Wall -shared -fPIC -Inative/lua tests/cmod.c -o "$W/cmod.so" || bad=1
 export LUA_CPATH="$W/?.so"
 "$W/ref/lua" tests/cmod.lua > "$W/want" 2>&1 || bad=1
+for b in "out/opp" "out/opp-eager" "out/opp --lua51" "out/opp-eager --lua51"; do timeout 60 $b tests/pointers.lua || { echo "FAIL pointers.lua with $b"; bad=1; }; done
 for b in out/opp out/opp-eager; do timeout 60 $b tests/cmod.lua 2>&1 | cmp - "$W/want" && echo "C modules are as in C Lua" || { echo "FAIL cmod.lua with $b"; bad=1; }; done
 unset LUA_CPATH
 tests/interrupt.sh out/opp out/opp-eager || bad=1

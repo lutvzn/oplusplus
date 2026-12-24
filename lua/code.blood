@@ -174,7 +174,7 @@ pub struct Comp {
     pub brk: u32
     pub glb: u32
     /// Lua 5.1: see `compile`.
-    pub old: bool
+    pub mode: Mode
     pub copies: bool
     pub again: bool
 }
@@ -656,8 +656,8 @@ pub fn Comp.indexed(mut c: Comp, mut t: Exp, key: Exp) fails { Refused } {
     t.ro = false
 }
 
-priv fn fold(op: u8, mut a: Exp, b: Exp) -> bool {
-    if !a.is_num() || !b.is_num() { return false }
+priv fn fold(op: u8, mut a: Exp, b: Exp, mode: Mode) -> bool {
+    if !a.is_num() || !b.is_num() || op == MOD && mode.loose_mod { return false }
     if (op == DIV || op == IDIV || op == MOD) && to_float(b.v) == 0.0 { return false }
     let .Some(r) = raw_arith(op, a.v, b.v) else { return false }
     if r.tag == FLT && (r.as_float().is_nan() || r.as_float() == 0.0) { return false }
@@ -746,7 +746,7 @@ pub const U_LEN: u8 = 3
 pub fn Comp.prefix(mut c: Comp, op: u8, mut e: Exp, line: i64) fails { Refused } {
     c.discharge_vars(mut e)
     if op == U_NOT { c.code_not(mut e)?; return }
-    if op != U_LEN && fold(op + UNM, mut e, Exp.num_lit(Value.int(0))) { return }
+    if op != U_LEN && fold(op + UNM, mut e, Exp.num_lit(Value.int(0)), c.mode) { return }
     let r = c.any_reg(mut e)?
     c.free_exp(e)
     let code = if op == U_MINUS { OP_UNM } else if op == U_BNOT { OP_BNOT } else { OP_LEN }
@@ -782,7 +782,7 @@ pub fn Comp.infix(mut c: Comp, op: u8, mut v: Exp) fails { Refused } {
 
 pub fn Comp.postfix(mut c: Comp, op: u8, mut a: Exp, mut b: Exp, line: i64) fails { Refused } {
     c.discharge_vars(mut b)
-    if op <= SHR && fold(op, mut a, b) { return }
+    if op <= SHR && fold(op, mut a, b, c.mode) { return }
     match op {
         B_AND => { b.f = c.concat_jumps(b.f, a.f); a = b }
         B_OR => { b.t = c.concat_jumps(b.t, a.t); a = b }

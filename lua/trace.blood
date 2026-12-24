@@ -106,6 +106,8 @@ pub const IR_BACK: u8 = 66
 pub const IR_BIT: u8 = 67
 /// Index `b`, which is 1 or more, is within table `a`'s array part.
 pub const IR_AMONG: u8 = 68
+/// Whole number `a` can go into a packed list.
+pub const IR_FITS: u8 = 69
 
 @derive(Copy)
 pub struct Ins { pub op: u8, pub t: u8, pub a: u32, pub b: u32, pub k: u64, pub snap: u32 }
@@ -166,7 +168,7 @@ pub struct Trace {
 
 pub fn Trace.new() -> Trace { Trace { on: false, head: 0, base: 0, depth: 0, ir: [], snaps: [], now: [], levels: [], pc: 0, open: 0, wait: 0, want: 0, why: "", loop_at: 0, from: 0, own: true, protos: [], inner: [], sure: [], ahead: (0, 0), rounds: [], choice: 0, fixed: [], unit: 16 } }
 
-priv fn guards(op: u8) -> bool { op == IR_SLOT || (op >= IR_LT && op <= IR_META) || op == IR_LOAD || op == IR_UP || op == IR_PROTO || op == IR_LOOP || op == IR_LINK || op == IR_PUSH || op == IR_CAP || op == IR_BOUND || op == IR_AMONG || op == IR_OFS || op == IR_THERE || op == IR_NODES || op == IR_WITHIN || op == IR_BASE || op == IR_DEPTH || op == IR_LEN || op == IR_SETUP || op == IR_FLOOR || op == IR_CEIL || op == IR_FIND || (op >= IR_STEP && op <= IR_KEY) }
+priv fn guards(op: u8) -> bool { op == IR_FITS || op == IR_SLOT || (op >= IR_LT && op <= IR_META) || op == IR_LOAD || op == IR_UP || op == IR_PROTO || op == IR_LOOP || op == IR_LINK || op == IR_PUSH || op == IR_CAP || op == IR_BOUND || op == IR_AMONG || op == IR_OFS || op == IR_THERE || op == IR_NODES || op == IR_WITHIN || op == IR_BASE || op == IR_DEPTH || op == IR_LEN || op == IR_SETUP || op == IR_FLOOR || op == IR_CEIL || op == IR_FIND || (op >= IR_STEP && op <= IR_KEY) }
 
 fn Trace.stop(mut t: Trace, why: str) { if t.on { t.on = false; t.why = why.clone() } }
 
@@ -339,6 +341,15 @@ fn Trace.emit(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
         }
     }
     t.raw(op, ty, a, b, k)
+}
+
+/// Before `x`, now `v`, is stored in a list.
+fn Vm.rec_fits(mut vm: Vm, x: u32, v: Value) {
+    if !vm.t.packed || v.tag != INT { return }
+    if !small(v.bits) { vm.tr.stop("too big for a list"); return }
+    let y = vm.tr.ir[x]
+    // What comes from a list fits.
+    if y.op != IR_K && y.op != IR_BYTE && !(y.op == IR_LOAD && vm.tr.ir[y.a].op == IR_ELEM) { let _ = vm.tr.emit(IR_FITS, 0, x, 0, 0) }
 }
 
 fn Trace.get(mut t: Trace, slot: u64, v: Value) -> u32 {
@@ -552,6 +563,7 @@ pub fn Vm.record(mut vm: Vm, fi: u64) {
             let v = if i_k(i) { vm.k[kb + i_c(i)] } else { vm.at(abs + c) }
             let x = if i_k(i) { vm.tr.k(v) } else { vm.tr.get(o + c, v) }
             if v.is_nil() { vm.tr.stop("store of nil"); return }
+            if !vm.tr.new_table(r) { vm.rec_fits(x, v) }
             if k.bits - 1 == vm.t.v[t.bits].dense() && !vm.tr.new_table(r) && vm.t.v[t.bits].meta == 0 && vm.t.v[t.bits].nodes.len() == 0 {
                 // When there is no room, the next round is likely to have some.
                 if vm.tr.from != 0 && k.bits > vm.t.v[t.bits].room() { vm.tr.stop("no room"); return }

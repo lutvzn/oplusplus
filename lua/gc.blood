@@ -332,8 +332,8 @@ fn Vm.mark_slots(mut vm: Vm, id: u64, from: u64, to: u64) -> bool {
             // Whole cells: a neighbour that is marked early does no harm.
             for i in a / 2..(b + 1) / 2 {
                 let c = vm.t.v[id].arr[i]
-                if is_object(c.a) { vm.mark(unpack(c.a)) }
-                if is_object(c.b) { vm.mark(unpack(c.b)) }
+                if is_object(c.a) { vm.mark(object(c.a)) }
+                if is_object(c.b) { vm.mark(object(c.b)) }
             }
         } else {
             for i in a..b {
@@ -613,6 +613,7 @@ fn Vm.sweep(mut vm: Vm, most: u64) -> bool {
                 if vm.t.v[i].live {
                     if vm.t.v[i].mark != m {
                         vm.t.v[i].reset()
+                        if vm.t.packed { vm.t.v[i].bits |= T_PACKED }
                         vm.t.free.push(i.to_u32())
                     }
                 }
@@ -651,6 +652,7 @@ fn Vm.sweep(mut vm: Vm, most: u64) -> bool {
                 if vm.uds[i].live {
                     if vm.uds[i].mark == m { live += 64 + vm.uds[i].size } else {
                         if vm.uds[i].kind == UD_C { vm.s.dropped.push(vm.uds[i].data) }
+                        if vm.uds[i].kind == UD_BUF { vm.drop_buffer(vm.uds[i].data) }
                         vm.uds[i].live = false
                         vm.uds[i].user.clear()
                         vm.free_uds.push(i.to_u32())
@@ -734,7 +736,7 @@ pub fn Vm.finalize(mut vm: Vm) needs { Sys } {
 
 /// Notes an object whose new metatable has `__gc`. In Lua 5.1 a userdata's may get it later.
 pub fn Vm.watch_gc(mut vm: Vm, v: Value, m: u32) {
-    if m == 0 || (vm.in_meta(m, M_GC).is_nil() && !(vm.old && v.tag == UDATA)) { return }
+    if m == 0 || (vm.in_meta(m, M_GC).is_nil() && !(vm.mode.old && v.tag == UDATA)) { return }
     if vm.gc.closing { return }
     if v.tag == TAB {
         if vm.t.v[v.bits].bits & T_FIN != 0 { return }

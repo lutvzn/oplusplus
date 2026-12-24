@@ -29,6 +29,7 @@ Only in O++:
 | `--res size` | reserves about `size` megabytes of addresses, instead of 240 |
 | `--no-res` | reserves none at the start |
 | `--lua51` | runs [programs written for Lua 5.1](/docs/guides/lua-51/) |
+| `--luajit` | runs [programs written for LuaJIT](/docs/guides/lua-51/#what-luajit-mode-adds). Newer than release 0.3 |
 
 ## Limit memory
 

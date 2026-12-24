@@ -2,17 +2,17 @@
 # port.sh LUA_SOURCE_DIR: the checks for Windows and Intel Macs, run there with what cross.sh made. Needs clang, git and bash.
 # What only depends on Lua itself is left to run.sh; these are about calls, files, memory and signals.
 cd "$(dirname "$0")/.."; root=$PWD; src=$(cd "${1:?usage: tests/port.sh LUA_SOURCE_DIR}" && pwd); bad=0; W=$(mktemp -d)
-flags="-O2 -march=x86-64-v3 -std=gnu11 -Wall"; c="native/sys.c native/capi.c native/lua/lauxlib.c"; exe=; os=macos
+flags="-O2 -march=x86-64-v2 -std=gnu11 -Wall"; c="native/sys.c native/capi.c native/lua/lauxlib.c"; exe=; os=macos; null='"/dev/null"'
 case $(uname) in
-  Darwin) libs="-lm"; lua="-DLUA_USE_MACOSX" ;;
-  *) os=windows; exe=.exe; lua=
+  Darwin) libs="-lm"; lua="-DLUA_USE_POSIX -DLUA_USE_DLOPEN" ;;
+  *) os=windows; exe=.exe; lua=; null='"NUL"'
      libs="-fms-runtime-lib=dll -fuse-ld=lld -Wl,/STACK:8388608 -lkernel32 -lsynchronization -lbcrypt -lws2_32 -llegacy_stdio_definitions" ;;
 esac
 for b in opp opp-eager; do clang $flags out/cross/$os-$b.o $c -o out/$b$exe $libs || exit 1; done
 cp -r "$src" "$W/lua"; (cd "$W/lua" && clang -O2 -std=gnu99 $lua $(ls ./*.c | grep -vE '/(onelua|ltests)\.c$') -o "$root/out/lua$exe" $([ $os = macos ] && echo -lm)) || exit 1
 fail() { echo "FAIL $*"; bad=1; }
 
-(cd "$src/testes" && cp -r . "$W/src"); (cd "$W/src" && for f in *.lua; do sed -f "$root/tests/deviations.sed" "$f" > x && mv x "$f"; done)
+(cd "$src/testes" && cp -r . "$W/src"); (cd "$W/src" && for f in *.lua; do sed -f "$root/tests/deviations.sed" -e "s#\"/dev/null\"#$null#" "$f" > x && mv x "$f"; done)
 for b in opp opp-eager; do n=0; for t in "$W"/src/*.lua; do
   t=$(basename "$t" .lua); case $t in heavy|all|main) continue ;; esac
   rm -rf "${W:?}/run"; cp -r "$W/src" "$W/run"
@@ -27,7 +27,7 @@ for f in tests/numbers.lua tests/loops.lua; do "out/opp$exe" $f > "$W/want" 2>&1
 for b in opp opp-eager; do "out/$b$exe" -m 64 tests/limit.lua || fail "limit.lua with $b"; done
 
 loops=("while true do end" "local s = 0.5 while true do s = s + math.sin(s) end" "local function f(n) if n > 0 then return f(n - 1) + 1 end return 0 end while true do f(50) end")
-[ $os = macos ] || clang tests/ctrlc.c -o out/ctrlc.exe || exit 1
+[ $os = macos ] || clang -D_CRT_SECURE_NO_WARNINGS tests/ctrlc.c -o out/ctrlc.exe || exit 1
 for b in opp opp-eager; do for l in "${loops[@]}"; do
   echo "print(pcall(function() $l end))" > "$W/loop.lua"
   if [ $os = macos ]; then out/$b "$W/loop.lua" > "$W/got" 2>&1 & sleep 1; kill -INT $!; sleep 1; kill -9 $! 2>/dev/null; wait $! 2>/dev/null

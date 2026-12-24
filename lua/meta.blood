@@ -190,7 +190,7 @@ pub fn Vm.is_less(mut vm: Vm, a: Value, b: Value) -> bool needs { Sys } fails { 
 // Conversions.
 
 /// A number, or a string that reads as one; else nil.
-pub fn Vm.to_num(vm: Vm, v: Value) -> Value { if v.is_num() { v } else if v.tag == STR { str_to_num(vm.bytes(v)) } else { VNIL } }
+pub fn Vm.to_num(vm: Vm, v: Value) -> Value { if v.is_num() { v } else if v.tag == STR { vm.mode.number(vm.bytes(v)) } else { VNIL } }
 
 pub fn Vm.to_int(vm: Vm, v: Value) -> Option<i64> { num_to_int(vm.to_num(v)) }
 
@@ -205,7 +205,7 @@ pub fn Vm.to_str(mut vm: Vm, v: Value) -> Value {
     if v.tag == STR { return v }
     if !v.is_num() { return VNIL }
     vm.buf.clear()
-    push_num(mut vm.buf, v, vm.old)
+    push_num(mut vm.buf, v, vm.mode.old)
     Value.string(vm.s.intern(vm.buf))
 }
 
@@ -215,10 +215,15 @@ pub fn Vm.to_str(mut vm: Vm, v: Value) -> Value {
 @inline(never)
 pub fn Vm.arith(mut vm: Vm, op: u8, a: Value, b: Value, dst: u64, oa: i64, ob: i64) needs { Sys } fails { Throw } {
     if (op == IDIV || op == MOD) && a.tag == INT && b.tag == INT && b.bits == 0 {
-        if vm.old && op == MOD { vm.put(dst, Value.float(std.f64.NAN)); return }
+        if vm.mode.old && op == MOD { vm.put(dst, Value.float(std.f64.NAN)); return }
         fail vm.rt_error(if op == MOD { "attempt to perform 'n%0'" } else { "attempt to divide by zero" })
     }
     if op == POW && a.is_num() && b.is_num() { let r = vm.pow(to_float(a), to_float(b)); vm.put(dst, Value.float(r)); return }
+    if op == MOD && vm.mode.loose_mod && a.is_num() && b.is_num() && !(a.tag == INT && b.tag == INT) {
+        let (x, y) = (to_float(a), to_float(b))
+        vm.put(dst, Value.float(x - std.f64.floor(x / y) * y))
+        return
+    }
     if raw_arith(op, a, b) is .Some(v) { vm.put(dst, v); return }
     let m = vm.metamethod(a, M_ARITH + op.to_u64())
     if m.is_nil() { m = vm.metamethod(b, M_ARITH + op.to_u64()) }
@@ -281,7 +286,7 @@ pub fn Vm.concat(mut vm: Vm, at: u64, n0: u64) needs { Sys } fails { Throw } {
         vm.buf.clear()
         for i in at + n - m..at + n {
             let v = vm.x.stk[i]
-            if v.tag == STR { vm.buf.push_bytes(vm.s.view(v.bits)) } else { push_num(mut vm.buf, v, vm.old) }
+            if v.tag == STR { vm.buf.push_bytes(vm.s.view(v.bits)) } else { push_num(mut vm.buf, v, vm.mode.old) }
         }
         if vm.buf.len() > 0x7fffffff { fail vm.rt_error("string length overflow") }
         let id = vm.s.intern(vm.buf)
@@ -330,7 +335,7 @@ pub fn Vm.order(mut vm: Vm, ev: u64, a: Value, b: Value, k: bool) needs { Sys } 
     if vm.raw_order(ev, a, b) is .Some(r) { vm.branch(r == k); return }
     let m = vm.metamethod(a, ev)
     if m.is_nil() { m = vm.metamethod(b, ev) }
-    if m.is_nil() && vm.old && ev == M_LE {
+    if m.is_nil() && vm.mode.old && ev == M_LE {
         // `not (b < a)`.
         m = vm.metamethod(b, M_LT)
         if m.is_nil() { m = vm.metamethod(a, M_LT) }
@@ -417,7 +422,7 @@ pub fn Vm.for_prep(mut vm: Vm, a: u64) -> bool fails { Throw } {
 pub fn Vm.set_list(mut vm: Vm, t: u64, from: u64, n: u64, after: u64) {
     vm.t.reserve(t, after + n, 0)
     vm.t.changed(mut vm.gc, t)
-    for i in 0..n { vm.t.fresh += vm.t.v[t].set_int((after + i + 1).to_i64(), vm.x.stk[from + i]) }
+    for i in 0..n { vm.t.hold(vm.x.stk[from + i]); vm.t.fresh += vm.t.v[t].set_int((after + i + 1).to_i64(), vm.x.stk[from + i]) }
 }
 
 pub fn Vm.make_closure(mut vm: Vm, p: u32, outer: u64, base: u64) -> u32 {
@@ -444,7 +449,7 @@ pub fn Vm.vararg_prep(mut vm: Vm, fi: u64) needs { Sys } fails { Throw } {
     if h.flags & F_VATAB != 0 {
         let t = vm.t.alloc().to_u64()
         vm.t.reserve(t, extra, 1)
-        for i in 0..extra { vm.t.fresh += vm.t.v[t].set_int((i + 1).to_i64(), vm.at(base + np + i)) }
+        for i in 0..extra { vm.t.hold(vm.at(base + np + i)); vm.t.fresh += vm.t.v[t].set_int((i + 1).to_i64(), vm.at(base + np + i)) }
         vm.raw_set(t, Value.string(vm.mm[S_N]), Value.int(extra.to_i64()))?
         vm.put(base + np, Value.obj(TAB, t.to_u32()))
         vm.x.frames[fi].nvar = 0

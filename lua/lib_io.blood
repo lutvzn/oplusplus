@@ -551,7 +551,7 @@ fn Vm.write_items(mut vm: Vm, a: Args, i: u64, first: u64, me: Value) -> u64 nee
         if e == 0 {
             if vm.lib.files[i].rbuf.len() > 0 { vm.unread(i) }
             let before = vm.lib.files[i].wbuf.len()
-            if s.tag == STR { vm.lib.files[i].wbuf.push_bytes(vm.s.view(s.bits)) } else { push_num(mut vm.lib.files[i].wbuf, s, vm.old) }
+            if s.tag == STR { vm.lib.files[i].wbuf.push_bytes(vm.s.view(s.bits)) } else { push_num(mut vm.lib.files[i].wbuf, s, vm.mode.old) }
             total += (vm.lib.files[i].wbuf.len() - before).to_i64()
             e = vm.after_write(i)
         }

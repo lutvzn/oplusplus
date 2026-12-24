@@ -409,6 +409,7 @@ fn Vm.c_answer(mut vm: Vm, base: u64, mut r: [u64]) needs { Sys } fails { Throw 
             r[0] = if bad { 2 } else { 0 }
         }
         41 => r[0] = vm.c_state(r[1].to_u32()),
+        42 => vm.t.unpack(),
         _ => r[0] = match r[1] { 1 => vm.cur.to_u64(), 2 => if vm.x.nested == 0 { 1 } else { 0 }, _ => vm.registry.to_u64() },
     }
 }

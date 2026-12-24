@@ -8,6 +8,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef __x86_64__
+#include <cpuid.h>
+#endif
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -64,6 +67,21 @@ void opp_s_free(uint64_t base, uint64_t size) {
   VirtualFree((void *)(uintptr_t)base, 0, MEM_RELEASE);
 #else
   munmap((void *)(uintptr_t)base, size);
+#endif
+}
+
+/* 0 if the processor is too old for how O++ is built (x86-64-v2), 2 if it has FMA and BMI2, else 1. */
+int32_t opp_s_cpu(void) {
+#ifdef __x86_64__
+  const unsigned old = 1u << 9 | 1u << 13 | 1u << 19 | 1u << 20 | 1u << 23; /* SSSE3, CMPXCHG16B, SSE4.1, SSE4.2, POPCNT */
+  const unsigned avx = 1u << 12 | 1u << 27 | 1u << 28;                      /* FMA, XGETBV, AVX */
+  unsigned a, b, c, d;
+  if (!__get_cpuid(1, &a, &b, &c, &d) || (c & old) != old) return 0;
+  if ((c & avx) != avx || !__get_cpuid_count(7, 0, &a, &b, &c, &d) || !(b & 1u << 8)) return 1;
+  __asm__("xgetbv" : "=a"(a), "=d"(d) : "c"(0));
+  return (a & 6) == 6 ? 2 : 1; /* whether the system keeps the registers too */
+#else
+  return 1;
 #endif
 }
 

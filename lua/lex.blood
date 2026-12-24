@@ -286,7 +286,7 @@ priv fn Comp.numeral(mut c: Comp) -> Token fails { Refused } {
     }
     let ch = c.cur()
     if ch != EOZ && is_name_start(ch.to_u8()) { c.save() }
-    let v = str_to_num(c.buf)
+    let v = c.mode.number(c.buf)
     if v.is_nil() { fail c.lex_error("malformed number", TK_FLT) }
     Token { t: if v.tag == INT { TK_INT } else { TK_FLT }, v }
 }
@@ -401,7 +401,7 @@ priv fn Comp.short_string(mut c: Comp, del: i64) fails { Refused } {
             c.buf.truncate(from)
             push_utf8(mut c.buf, r)
         } else {
-            if c.old && !is_digit(e.to_u8()) {
+            if c.mode.old && !is_digit(e.to_u8()) {
                 c.buf.truncate(from)
                 c.buf.push_byte(e.to_u8())
                 c.pos += 1

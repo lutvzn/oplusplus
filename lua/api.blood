@@ -64,7 +64,7 @@ pub fn Vm.use_env(mut vm: Vm) needs { Sys } {
 
 fn Vm.env_path(mut vm: Vm, field: str, name: str) needs { Sys } {
     let def = vm.text(vm.package_field(field).bits.to_u32())
-    let v = if vm.old { Option<str>.None } else { std.sys.Env.var("${name}_5_5") }
+    let v = if vm.mode.old { Option<str>.None } else { std.sys.Env.var("${name}_5_5") }
     if v is .None { v = std.sys.Env.var(name) }
     let .Some(path) = v else { return }
     // The first `;;` stands for the default path.

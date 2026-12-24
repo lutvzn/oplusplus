@@ -29,26 +29,35 @@ pub struct Cell { pub a: u64, pub b: u64 }
 pub const FLOATS: u64 = 0xfff8800000000000
 /// The smallest whole number that is too big, which becomes a float as it would be in Lua 5.1.
 priv const INT_END: i64 = 1 << 46
+/// A packed whole number is this plus the number, so that it takes one addition.
+pub const INT_AT: u64 = ((0xfff0 | INT.to_u64()) << 47 | 1 << 63) + (1 << 46)
 
 @inline @overflow(wrap)
 pub fn Value.pack(v: Value) -> u64 {
     if v.tag == FLT { return v.bits }
     if v.tag <= TRUE { return ~v.tag.to_u64() }
     if v.tag == INT && (v.as_int() >= INT_END || v.as_int() < 0 - INT_END) { return v.as_int().to_f64().to_bits() }
-    // shortcut: a light userdata keeps 47 bits and a sign, enough for every address; needs an error once C code puts others in.
+    if v.tag == INT { return v.bits + INT_AT }
+    // 47 bits have room for the address of any light userdata; for other numbers in one, C asks for wider lists first.
     (0xfff0 | v.tag.to_u64()) << 47 | (v.bits & 0x7fffffffffff) | 1 << 63
 }
 
+/// Whether whole number `i` can be packed.
+@inline(always) @overflow(wrap) pub fn small(i: u64) -> bool { i + (1 << 46) < 1 << 47 }
+
 /// Whether packed value `q` is an object: a string or one of the tags after it.
 @inline(always) pub fn is_object(q: u64) -> bool { q >= 0xfff8 << 48 | STR.to_u64() << 47 && q < ~TRUE.to_u64() }
+
+/// `unpack` for what `is_object` says yes to.
+@inline(always) pub fn object(q: u64) -> Value { Value { bits: q & 0x7fffffffffff, tag: (q >> 47 & 15).to_u32() } }
 
 @inline @overflow(wrap)
 pub fn unpack(q: u64) -> Value {
     if q < FLOATS { return Value { bits: q, tag: FLT } }
     let tag = (q >> 47 & 15).to_u32()
     if tag == 15 { return Value { bits: 0, tag: (~q & 3).to_u32() } }
-    let bits = (q << 17).to_i64()
-    Value { bits: if tag == INT || tag == LIGHT { (bits >> 17).to_u64() } else { bits.to_u64() >> 17 }, tag }
+    if tag == INT { return Value { bits: q - INT_AT, tag } }
+    Value { bits: q & 0x7fffffffffff, tag }
 }
 
 pub const VNIL: Value = Value { bits: 0, tag: NIL }

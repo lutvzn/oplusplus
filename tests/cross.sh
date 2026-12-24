@@ -1,6 +1,7 @@
 #!/bin/bash
 # cross.sh: compiles O++ for Windows and Intel Macs into out/cross; port.sh links and tests it there. Needs blood, clang and llvm.
 cd "$(dirname "$0")/.."; out=$PWD/out/cross; W=$(mktemp -d); trap 'rm -rf "$W"' EXIT; mkdir -p "$out"
+export BLOOD_CPU=x86-64-v2
 tests/eager.sh "$W/eager" || exit 1
 one() { # system, name, source
   cd "$3" && blood build cli --emit ir --target $1-x64 -o "$W/$1-$2" || return 1

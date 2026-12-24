@@ -38,11 +38,13 @@ pub struct Table {
 }
 /// It is on the list of objects to finalize.
 pub const T_FIN: u8 = 1
-/// `arr` has two elements in each `Cell`; with an odd number of them the last half is nil.
+/// `arr` has two elements in each `Cell`; see `T_ODD`.
 pub const T_PACKED: u8 = 2
+/// When packed: the last half cell is no slot yet.
+pub const T_ODD: u8 = 8
 
 /// How many array slots there are, and room for how many.
-@inline(always) pub fn Table.slots(t: Table) -> u64 { if t.bits & T_PACKED != 0 { t.arr.len() * 2 } else { t.arr.len() } }
+@inline(always) pub fn Table.slots(t: Table) -> u64 { if t.bits & T_PACKED != 0 { t.arr.len() * 2 - (t.bits / T_ODD).to_u64() } else { t.arr.len() } }
 @inline(always) pub fn Table.room(t: Table) -> u64 { if t.bits & T_PACKED != 0 { t.arr.cap() * 2 } else { t.arr.cap() } }
 /// How many slots compiled loops take as there: when packed only those before `n`.
 pub fn Table.dense(t: Table) -> u64 { if t.bits & T_PACKED != 0 { t.n.to_u64() } else { t.arr.len() } }
@@ -70,11 +72,12 @@ pub fn Table.swap(mut t: Table, i: u64, j: u64) {
     t.put(i, w); t.put(j, v)
 }
 
-/// How many array slots from `from` on, which starts a cell, are not nil.
+/// How many array slots from `from` on are not nil.
 priv fn Table.used(t: Table, from: u64) -> u64 {
     let n: u64 = 0
     if t.bits & T_PACKED != 0 {
         for i in from / 2..t.arr.len() { let c = t.arr[i]; if c.a != ~0 { n += 1 }; if c.b != ~0 { n += 1 } }
+        if from & 1 != 0 && t.at(from - 1).tag != NIL { n -= 1 }
     } else {
         for i in from..t.arr.len() { if t.arr[i].b & 0xffffffff != 0 { n += 1 } }
     }
@@ -87,13 +90,13 @@ pub fn Table.shift(mut t: Table, to: u64, from: u64, n: u64) {
     for k in 0..n { let i = if to > from { n - 1 - k } else { k }; let v = t.at(from + i); t.put(to + i, v) }
 }
 
-/// One more cell, for `v` and when packed for what the hash part has at the key after it.
+/// One more array slot, for `v`.
 @inline
 priv fn Table.add(mut t: Table, v: Value) {
     if t.bits & T_PACKED == 0 { t.arr.push(Cell { a: v.bits, b: v.tag.to_u64() }); if v.tag != NIL { t.n = t.arr.len().to_u32() }; return }
-    let w = if t.nodes.len() == 0 { VNIL } else { t.take(t.slots() + 2) }
-    t.arr.push(Cell { a: v.pack(), b: w.pack() })
-    if w.tag != NIL { t.n = t.slots().to_u32() } else if v.tag != NIL { t.n = t.slots().to_u32() - 1 }
+    if t.bits & T_ODD == 0 { t.arr.push(Cell { a: v.pack(), b: ~0 }) } else { t.arr[t.arr.len() - 1].b = v.pack() }
+    t.bits ^= T_ODD
+    if v.tag != NIL { t.n = t.slots().to_u32() }
 }
 
 /// Takes the value of integer key `k` out of the hash part.
@@ -112,7 +115,7 @@ pub fn Table.widen_to(mut t: Table, n: u64) { while t.slots() < n { t.add(VNIL) 
 /// Changes over to packed cells.
 pub fn Table.repack(mut t: Table) {
     let old = std.mem.replace(mut t.arr, [])
-    t.bits |= T_PACKED
+    t.bits = t.bits & ~T_ODD | T_PACKED
     t.n = 0
     t.widen_to(old.len())
     for i in 0..old.len() { t.set_slot(i, in_cells(old, i, false)) }
@@ -146,7 +149,29 @@ pub const AGAIN: u8 = 3
 /// Before `t[k] = v` for table `id`: the collector may have looked at the table already, and then has to know.
 @inline(always)
 pub fn Tabs.wrote(mut t: Tabs, mut g: Gc, id: u64, k: Value, v: Value) {
+    if k.tag != STR { t.hold(v) }
     if t.v[id].mark == t.black { t.tell(mut g, id, k, v) }
+}
+
+/// Before `v` goes into a list.
+@inline(always)
+pub fn Tabs.hold(mut t: Tabs, v: Value) { if v.tag == INT && !small(v.bits) && t.packed { t.unpack() } }
+
+/// Changes all lists over to a value per cell. Machine code for the others is dropped before it would run: `Vm.settle`.
+@inline(never)
+pub fn Tabs.unpack(mut t: Tabs) {
+    if !t.packed { return }
+    t.packed = false
+    for id in 1..t.v.len() {
+        if t.v[id].bits & T_PACKED == 0 { continue }
+        let old = std.mem.replace(mut t.v[id].arr, [])
+        let n = old.len() * 2 - (t.v[id].bits / T_ODD).to_u64()
+        t.v[id].bits &= ~(T_PACKED | T_ODD)
+        if !t.v[id].live || old.len() == 0 { continue }
+        t.v[id].arr = Vec.with_capacity(n)
+        for i in 0..n { let v = in_cells(old, i, true); t.v[id].arr.push(Cell { a: v.bits, b: v.tag.to_u64() }) }
+        t.fresh += old.len() * VAL_COST
+    }
 }
 
 /// A small table is looked at again, once. That takes too long for a big one, so `k` and `v` are noted each time.
@@ -213,6 +238,16 @@ pub fn Tabs.alloc(mut t: Tabs) -> u32 {
         t.v[id].mark = t.born
         id.to_u32()
     }
+}
+
+/// Makes `n` slots of 16 bytes in new table `id`, which no machine code may see, until it is freed.
+pub fn Tabs.whole(mut t: Tabs, id: u64, n: u64) {
+    t.v[id].bits &= ~T_PACKED
+    let spare = t.packed
+    t.packed = false
+    t.reserve(id, n, 0)
+    t.packed = spare
+    t.v[id].widen_to(n)
 }
 
 /// More free tables with room for `na` and `nh`, as `reserve` has it, once none are left: machine code makes
@@ -404,7 +439,7 @@ pub fn Table.set_int(mut t: Table, k: i64, v: Value) -> u64 {
 pub fn Table.push(mut t: Table, v: Value) -> u64 {
     let cost: u64 = 0
     let cap = t.arr.cap()
-    if t.arr.len() == cap {
+    if t.arr.len() == cap && t.bits & T_ODD == 0 {
         if cap >= 64 && t.mostly_nil() { return t.spill(v) }
         t.widen(cap)
         cost = (t.arr.cap() - cap) * VAL_COST
@@ -454,6 +489,7 @@ priv fn Table.spill(mut t: Table, v: Value) -> u64 {
     let packed = t.bits & T_PACKED != 0
     let len = t.slots()
     let old = std.mem.replace(mut t.arr, [])
+    t.bits &= ~T_ODD
     t.n = 0
     let cost: u64 = 0
     for i in 0..len {
@@ -633,6 +669,7 @@ pub fn Table.cost(t: Table) -> u64 { TAB_COST + t.arr.cap() * VAL_COST + t.nodes
 /// Empties a dead table. Small buffers stay for the next table that takes the slot.
 pub fn Table.reset(mut t: Table) {
     if t.arr.cap() > 16 { t.arr = [] } else { t.arr.clear() }
+    t.bits &= ~T_ODD
     if t.nodes.len() > 4 { t.nodes = [] }
     for i in 0..t.nodes.len() { t.nodes[i] = FREE_NODE }
     t.n = 0

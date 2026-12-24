@@ -102,6 +102,7 @@ pub const T_META: i64 = 56
 pub const T_ABSENT: i64 = 60
 pub const T_MARK: i64 = 61
 pub const T_LIVE: i64 = 62
+pub const T_BITS: i64 = 63
 
 // `Thread`, which starts with its `Exec`, and that from its own start.
 priv const TH_STATUS: i64 = 152
@@ -172,6 +173,10 @@ pub struct Jit {
     pub pack: u64
     /// `float_mod` of xmm0 and xmm1, which changes only these two, rax and rcx; or 0.
     pub modulo: u64
+    /// The processor has FMA and BMI2.
+    pub newer: bool
+    /// `Mode.loose_mod`.
+    pub loose: bool
     pub yield_co: u64
     /// Goes on in the frame at r14 after a comparison's metamethod; calls the metamethod of an operator, or `__call`.
     pub tested: u64
@@ -182,7 +187,7 @@ pub struct Jit {
     pub t_flt: u64
 }
 
-pub fn Jit.new() -> Jit { Jit { off: false, used: 0, base: 0, heat: JIT_HEAT, enter: 0, exit: 0, chain: 0, place: 0, done: 0, chain_from: 0, resume: 0, special: 0, close: 0, capture: 0, next: 0, random: 0, resume_co: 0, packed: false, unpack: 0, pack: 0, modulo: 0, yield_co: 0, tested: 0, oper: 0, object: 0, t_int: 0, t_flt: 0 } }
+pub fn Jit.new() -> Jit { Jit { off: false, used: 0, base: 0, heat: JIT_HEAT, enter: 0, exit: 0, chain: 0, place: 0, done: 0, chain_from: 0, resume: 0, special: 0, close: 0, capture: 0, next: 0, random: 0, resume_co: 0, packed: false, unpack: 0, pack: 0, modulo: 0, newer: false, loose: false, yield_co: 0, tested: 0, oper: 0, object: 0, t_int: 0, t_flt: 0 } }
 
 /// Whether machine code has to follow Windows' rules for calls.
 priv fn win64() -> bool { std.os.target() is .Windows }
@@ -292,11 +297,11 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64, fmod: u64) -> Vec<u8> {
     for r in [R15, R14, R13, R12, RBP, RBX] { j.head_pop(r) }
     j.b(0xc3)
 
-    if fmod != 1 { g.modulo = j.buf.len(); j.modulo(fmod) }
+    if fmod != 1 { g.modulo = j.buf.len(); if g.loose { j.loose_modulo() } else { j.modulo(fmod, g.newer) } }
 
     // `unpack` of rcx, bits there and tag in edx, which is all it changes.
     if g.packed {
-        let object = j.label(); let special = j.label(); let signed = j.label()
+        let object = j.label(); let special = j.label(); let signed = j.label(); let whole = j.label()
         g.unpack = j.buf.len()
         j.rm(true, X_CMP, RCX, RBX, VM_FLOATS)
         j.jcc(CC_AE, object)
@@ -306,26 +311,27 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64, fmod: u64) -> Vec<u8> {
         j.mov(RDX, RCX)
         j.shift(true, 7, RDX, 47)
         j.ri(false, X_ADD, RDX, 16)
-        j.ri(false, X_CMP, RDX, 15)
-        j.jcc(CC_E, special)
         j.shift(true, 4, RCX, 17)
         j.ri(false, X_CMP, RDX, INT.to_i64())
-        j.jcc(CC_E, signed)
-        j.ri(false, X_CMP, RDX, LIGHT.to_i64())
-        j.jcc(CC_E, signed)
+        j.jcc(CC_E, whole)
+        j.ri(false, X_CMP, RDX, 15)
+        j.jcc(CC_E, special)
         j.shift(true, 5, RCX, 17)
         j.b(0xc3)
-        j.bind(signed)
+        j.bind(whole)
+        // Turns the highest bit around: the number starts at -2^46.
+        j.r(0, true, 0x0fba, 7, RCX); j.b(63)
         j.shift(true, 7, RCX, 17)
         j.b(0xc3)
         j.bind(special)
+        j.shift(true, 7, RCX, 17)
         j.mov(RDX, RCX)
         j.r(0, true, 0xf7, 2, RDX)
         j.movi(RCX, 0)
         j.b(0xc3)
 
         // `Value.pack` of rdi with tag r8d. Changes rdx and xmm0.
-        let done = j.label(); let some = j.label(); let fits = j.label()
+        let done = j.label(); let some = j.label(); let fits = j.label(); let int = j.label()
         g.pack = j.buf.len()
         j.ri(false, X_CMP, R8, FLT.to_i64())
         j.jcc(CC_E, done)
@@ -341,9 +347,13 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64, fmod: u64) -> Vec<u8> {
         j.shift(true, 4, RDX, 17)
         j.shift(true, 7, RDX, 17)
         j.rr(true, X_CMP, RDX, RDI)
-        j.jcc(CC_E, fits)
+        j.jcc(CC_E, int)
         j.r(0xf2, true, 0x0f2a, 0, RDI)
         j.r(0x66, true, 0x0f7e, 0, RDI)
+        j.b(0xc3)
+        j.bind(int)
+        j.movi(RDX, INT_AT)
+        j.rr(true, X_ADD, RDI, RDX)
         j.bind(done)
         j.b(0xc3)
         j.bind(fits)
@@ -712,7 +722,16 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64, fmod: u64) -> Vec<u8> {
         j.jcc(CC_E, items)
         j.mov(RSI, RCX)
         j.movi(R9, INT.to_u64())
+        let other = j.label()
         j.mov(RCX, R8)
+        j.shift(true, 7, R8, 47)
+        j.ri(false, X_CMP, R8, INT.to_i64() - 16)
+        j.jcc(CC_NE, other)
+        j.movi(RDX, ~INT_AT + 1)
+        j.rr(true, X_ADD, RCX, RDX)
+        j.movi(R8, INT.to_u64())
+        j.b(0xc3)
+        j.bind(other)
         j.far(0xe8, g.unpack)
         j.movw(R8, RDX)
         j.b(0xc3)
@@ -1777,16 +1796,22 @@ priv fn Vm.find(vm: Vm, mut gen: Gen) {
     }
 }
 
+/// Makes the code for processors without FMA and BMI2 everywhere, to test it.
+priv const OLD_CPU: bool = false
+
 /// The code area with the shared routines, if there is none yet.
 pub fn Vm.jit_start(mut vm: Vm) needs { Native } {
-    if vm.jc[0] == 0 {
+    if vm.jit.used == 0 {
         let g = Jit.new()
         g.packed = vm.t.packed
+        g.newer = !OLD_CPU && Native.newer()
+        g.loose = vm.mode.loose_mod
         let fmod = vm.libm_at(LM_FMOD)
         let code = shared(mut g, vm.t.ix.to_u64(), vm.mm[M_EQ].to_u64(), fmod)
         g.used = code.len()
         g.base = g.used
-        vm.jc[0] = Native.install(0, 0, code)
+        // After `settle` the area is there already.
+        vm.jc[0] = Native.install(vm.jc[0], 0, code)
         if vm.jc[0] == 0 { vm.jit.off = true; return }
         let (x, y) = (vm.str(b"integer"), vm.str(b"float"))
         let _ = vm.pin(x)
@@ -1795,6 +1820,17 @@ pub fn Vm.jit_start(mut vm: Vm) needs { Native } {
         g.t_flt = y.bits
         vm.jit = g
     }
+}
+
+/// Drops machine code for packed lists once there are none; whether there was any.
+@inline(always)
+pub fn Vm.settle(mut vm: Vm) -> bool {
+    if !vm.jit.packed || vm.t.packed { return false }
+    vm.jit.packed = false
+    vm.drop_code()
+    // The shared routines are for packed lists as well.
+    vm.jit.used = 0
+    true
 }
 
 /// Forgets all machine code, of which none is running.
@@ -3062,7 +3098,7 @@ priv fn Gen.divide(mut s: Gen, a: u64, b: u64, c: Src) {
 
 /// The code for `Jit.modulo`: a - trunc(a / b) * b with one rounding, which is exact if the quotient is below 2^52 and right or
 /// one too big. Its sign shows both that and what `float_mod` corrects. Anything else is for C's `fmod`.
-priv fn Asm.modulo(mut j: Asm, fmod: u64) {
+priv fn Asm.modulo(mut j: Asm, fmod: u64, fma: bool) {
     let slow = j.label(); let fix = j.label(); let zero = j.label(); let done = j.label()
     let saved: [u8; 7] = [RDX, RSI, RDI, R8, R9, R10, R11]
     // Below the stack pointer; on Windows that is not ours, but the 32 bytes above the return address are.
@@ -3080,8 +3116,9 @@ priv fn Asm.modulo(mut j: Asm, fmod: u64) {
     j.r(0x66, true, 0x0f7e, 0, RAX)
     j.shift(true, 4, RAX, 1)
     j.shift(true, 5, RAX, 53)
-    j.ri(false, X_CMP, RAX, 1023 + 52)
+    j.ri(false, X_CMP, RAX, if fma { 1023 + 52 } else { 1023 + 26 })
     j.jcc(CC_AE, slow)
+    if !fma { j.split_modulo(keep, fix) }
     // vfnmadd213sd xmm0, xmm1, [rsp + keep]
     j.b(0xc4); j.b(0xe2); j.b(0xf1); j.b(0xad); j.b(0x44); j.b(0x24); j.b((keep & 0xff).to_u8())
     j.bind(fix)
@@ -3114,6 +3151,56 @@ priv fn Asm.modulo(mut j: Asm, fmod: u64) {
     for x in 1..16 { j.m(0, false, 0x0f10, x.to_u8(), RSP, (80 + x * 16).to_i64()) }
     j.ri(true, X_ADD, RSP, 344)
     j.m(0xf2, false, 0x0f11, 0, RSP, keep)
+    j.jmp(fix)
+}
+
+/// `Jit.modulo` for `Mode.loose_mod`: a - floor(a / b) * b, rounded after each step.
+priv fn Asm.loose_modulo(mut j: Asm) {
+    let keep: i64 = if win64() { 8 } else { -8 }
+    j.m(0xf2, false, 0x0f11, 0, RSP, keep)
+    j.r(0xf2, false, 0x0f5e, 0, 1)
+    j.r(0x66, false, 0x0f3a0b, 0, 0); j.b(9)
+    j.r(0xf2, false, 0x0f59, 0, 1)
+    j.m(0xf2, false, 0x0f10, 1, RSP, keep)
+    j.r(0xf2, false, 0x0f5c, 1, 0)
+    j.r(0, false, 0x0f28, 0, 1)
+    j.b(0xc3)
+}
+
+/// xmm0 = a - xmm0 * b without FMA, for a whole xmm0 below 2^26; then on to `fix`. `a` is at rsp + `keep`, b in xmm1.
+priv fn Asm.split_modulo(mut j: Asm, keep: i64, fix: u32) {
+    let split = j.label()
+    let step: i64 = if keep > 0 { 8 } else { -8 }
+    let (load, store, mul, sub) = (0x0f10u32, 0x0f11u32, 0x0f59u32, 0x0f5cu32)
+    j.r(0x66, true, 0x0f7e, 1, RAX)
+    j.b(0xa9); j.i32(0x7ffffff)
+    j.jcc(CC_NE, split)
+    // So few bits of b are in use that the product is exact.
+    j.r(0xf2, false, mul, 0, 1)
+    j.m(0xf2, false, store, 0, RSP, keep + step)
+    j.m(0xf2, false, load, 0, RSP, keep)
+    j.m(0xf2, false, sub, 0, RSP, keep + step)
+    j.jmp(fix)
+    // Else b = h + l, and q * h and q * l are exact. With p = q * b, rounded: (a - p) - ((q * h - p) + q * l).
+    j.bind(split)
+    j.m(0xf2, false, store, 2, RSP, keep + step)
+    j.m(0xf2, false, store, 3, RSP, keep + step * 2)
+    j.ri(true, X_AND, RAX, -0x8000000)
+    j.r(0x66, true, 0x0f6e, 2, RAX)
+    j.r(0, false, 0x0f28, 3, 0)
+    j.r(0xf2, false, mul, 3, 1)
+    j.m(0xf2, false, store, 3, RSP, keep + step * 3)
+    j.r(0, false, 0x0f28, 3, 0)
+    j.r(0xf2, false, mul, 3, 2)
+    j.m(0xf2, false, sub, 3, RSP, keep + step * 3)
+    j.r(0xf2, false, sub, 2, 1)
+    j.r(0xf2, false, mul, 2, 0)
+    j.r(0xf2, false, sub, 3, 2)
+    j.m(0xf2, false, load, 0, RSP, keep)
+    j.m(0xf2, false, sub, 0, RSP, keep + step * 3)
+    j.r(0xf2, false, sub, 0, 3)
+    j.m(0xf2, false, load, 2, RSP, keep + step)
+    j.m(0xf2, false, load, 3, RSP, keep + step * 2)
     j.jmp(fix)
 }
 
@@ -3557,6 +3644,7 @@ priv fn Gen.slot(mut s: Gen, a: u64, far: u32) {
 /// `t[rcx + 1] = v` for the table at `rax`, in the array part or right after it.
 priv fn Gen.set_slot(mut s: Gen, v: Src) {
     let push = s.j.label(); let live = s.j.label(); let nil = s.j.label(); let done = s.j.label()
+    if !s.fits(v) { return }
     if s.may_hold(v) { s.wrote(RAX) }
     s.tag_of(v)
     let packed = s.g.packed
@@ -3568,6 +3656,16 @@ priv fn Gen.set_slot(mut s: Gen, v: Src) {
     s.j.jcc(CC_NE, live)
     s.j.mi(false, X_CMP, RAX, T_META, 0)
     s.leave(CC_NE)
+    if packed {
+        // The last half cell becomes a slot. Taking another one for it does no harm: there are no keys after it.
+        s.j.test(false, R8)
+        s.j.jcc(CC_E, live)
+        s.j.odd(0xf6, 0, T_ODD)
+        s.j.jcc(CC_E, live)
+        s.j.mi(true, X_CMP, RAX, T_NLEN, 0)
+        s.leave(CC_NE)
+        s.j.odd(0x80, 4, ~T_ODD)
+    }
     s.j.bind(live)
     s.j.ri(false, X_ADD, RCX, 1)
     s.j.test(false, R8)
@@ -3584,7 +3682,7 @@ priv fn Gen.set_slot(mut s: Gen, v: Src) {
     s.j.jmp(done)
     s.j.bind(push)
     s.leave(CC_NE)
-    if packed { s.j.ld(RDX, RAX, T_LEN) }
+    if packed { s.j.odd(0xf6, 0, T_ODD); s.leave(CC_NE); s.j.ld(RDX, RAX, T_LEN) }
     s.j.rm(true, X_CMP, if packed { RDX } else { RCX }, RAX, T_CAP)
     s.leave(CC_AE)
     s.j.mi(false, X_CMP, RAX, T_META, 0)
@@ -3598,12 +3696,14 @@ priv fn Gen.set_slot(mut s: Gen, v: Src) {
     s.j.ri(true, X_ADD, RCX, 1)
     s.j.mi(true, X_ADD, RAX, T_LEN, 1)
     s.j.stw(RAX, T_N, RCX)
-    if packed { s.put_bits(RSI, 8, ~0) }
+    if packed { s.put_bits(RSI, 8, ~0); s.j.odd(0x80, 1, T_ODD) }
     s.put_elem(v, RSI)
     s.j.bind(done)
 }
 
-/// Compares slot number `i` with how many there are, using `tmp`.
+/// Tests, clears, sets or flips `T_ODD` of the table at rax.
+pub fn Asm.odd(mut j: Asm, op: u32, kind: u8, with: u8) { j.m(0, false, op, kind, RAX, T_BITS); j.b(with) }
+/// Compares slot number `i` with how many there are, or one more when packed, using `tmp`.
 pub fn Asm.slots(mut j: Asm, packed: bool, i: u8, tmp: u8) {
     if !packed { j.rm(true, X_CMP, i, RAX, T_LEN); return }
     j.ld(tmp, RAX, T_LEN)
@@ -3619,6 +3719,26 @@ pub fn Asm.slot(mut j: Asm, packed: bool, r: u8) {
 pub fn Asm.is_nil(mut j: Asm, packed: bool, base: u8, back: i64) {
     if packed { j.mi(true, X_CMP, base, back * -8, -1) } else { j.mi(false, X_CMP, base, 8 - back * 16, NIL.to_i64()) }
 }
+/// Leaves if `v` is a whole number that a packed list has no room for: the interpreter changes the lists. False if it
+/// always is. Changes rdx, rdi and r8.
+priv fn Gen.fits(mut s: Gen, v: Src) -> bool {
+    if !s.g.packed { return true }
+    match v {
+        .K(k) => { if k.tag == INT && !small(k.bits) { s.stop(); return false } }
+        .Reg(r) => {
+            if !s.may(r, INT) { return true }
+            let ok = s.j.label()
+            if s.fact(r) != INT { s.load_tag(R8, r); s.j.ri(false, X_CMP, R8, INT.to_i64()); s.j.jcc(CC_NE, ok) }
+            s.get(RDX, r)
+            s.j.movi(RDI, 1 << 46)
+            s.j.rr(true, X_ADD, RDI, RDX)
+            s.j.shift(true, 5, RDI, 47)
+            s.leave(CC_NE)
+            s.j.bind(ok)
+        }
+    }
+    true
+}
 /// Stores `v` in the array slot at `base`. When packed that changes rdi, r8 and xmm0.
 priv fn Gen.put_elem(mut s: Gen, v: Src, base: u8) {
     if !s.g.packed { s.put_val(v, base, 0, 8); return }
@@ -3626,7 +3746,12 @@ priv fn Gen.put_elem(mut s: Gen, v: Src, base: u8) {
         .K(k) => s.put_bits(base, 0, k.pack()),
         .Reg(r) => {
             s.get(RDI, r)
-            if s.fact(r) != FLT { s.load_tag(R8, r); s.j.far(0xe8, s.g.pack) }
+            let t = s.fact(r)
+            if t == INT || t == TAB || t == STR || t == FN {
+                // `fits` has looked at it, or it is a number of 32 bits.
+                s.j.movi(RDX, if t == INT { INT_AT } else { (0xfff0 | t.to_u64()) << 47 | 1 << 63 })
+                s.j.rr(true, X_ADD, RDI, RDX)
+            } else if t != FLT { s.load_tag(R8, r); s.j.far(0xe8, s.g.pack) }
             s.j.st(base, 0, RDI)
         }
     }
@@ -4360,6 +4485,7 @@ priv fn Gen.set_open(mut s: Gen, a: u64, after: u64) {
     let packed = s.g.packed
     s.j.mi(true, X_CMP, RAX, T_LEN, if packed { (after + 1) / 2 } else { after }.to_i64())
     s.leave(CC_NE)
+    if packed && after > 0 { s.j.mi(false, X_CMP, RAX, T_N, after.to_i64()); s.leave(CC_NE) }
     s.j.mi(true, X_CMP, RAX, T_NLEN, 0)
     s.leave(CC_NE)
     // r8 = how many, at least one.
@@ -4372,6 +4498,7 @@ priv fn Gen.set_open(mut s: Gen, a: u64, after: u64) {
     if packed { s.j.ri(true, X_ADD, RCX, 1); s.j.shift(true, 5, RCX, 1) }
     s.j.rm(true, X_CMP, RCX, RAX, T_CAP)
     s.leave(CC_A)
+    if packed { s.pack_open(a, after); return }
     s.j.mov(R9, R8)
     s.j.shift(true, 4, R9, 4)
     // No nils.
@@ -4384,33 +4511,6 @@ priv fn Gen.set_open(mut s: Gen, a: u64, after: u64) {
     s.j.ri(true, X_SUB, RDX, 16)
     s.j.jcc(CC_NE, look)
     s.j.ri(true, X_ADD, RSI, 8)
-    if packed {
-        // One nil past the last, which is half a cell or gets overwritten.
-        s.j.st(RAX, T_LEN, RCX)
-        s.j.ri(true, X_ADD, R8, after.to_i64())
-        s.j.stw(RAX, T_N, R8)
-        s.j.rr(true, X_ADD, R9, RSI)
-        s.j.ld(RCX, RAX, T_ARR)
-        s.j.ri(true, X_ADD, RCX, after.to_i64() * 8)
-        let odd = s.j.label()
-        s.j.r(0, false, 0xf6, 0, R8); s.j.b(1)
-        s.j.jcc(CC_E, odd)
-        s.j.mov(RDX, R8)
-        s.j.shift(true, 4, RDX, 3)
-        s.j.rm(true, X_ADD, RDX, RAX, T_ARR)
-        s.j.mi(true, X_OR, RDX, 0, -1)
-        s.j.bind(odd)
-        let each = s.j.here()
-        s.j.ld(RDI, RSI, 0)
-        s.j.ldw(R8, RSI, 8)
-        s.j.far(0xe8, s.g.pack)
-        s.j.st(RCX, 0, RDI)
-        s.j.ri(true, X_ADD, RCX, 8)
-        s.j.ri(true, X_ADD, RSI, 16)
-        s.j.rr(true, X_CMP, RSI, R9)
-        s.j.jcc(CC_NE, each)
-        return
-    }
     s.j.ld(RCX, RAX, T_ARR)
     s.j.ri(true, X_ADD, RCX, after.to_i64() * 16)
     let copy = s.j.here()
@@ -4423,6 +4523,57 @@ priv fn Gen.set_open(mut s: Gen, a: u64, after: u64) {
     s.j.st(RAX, T_LEN, R8)
     s.j.stw(RAX, T_N, R8)
 }
+
+/// `set_open` for a packed list with room for the r8 values. What it stores past the end does not count until it is done.
+@overflow(wrap)
+priv fn Gen.pack_open(mut s: Gen, a: u64, after: u64) {
+    s.j.lea(RSI, RBP, rb(a + 1))
+    s.j.mov(R9, R8)
+    s.j.shift(true, 4, R9, 4)
+    s.j.rr(true, X_ADD, R9, RSI)
+    s.j.ld(RCX, RAX, T_ARR)
+    s.j.ri(true, X_ADD, RCX, after.to_i64() * 8)
+    let other = s.j.label(); let put = s.j.label(); let even = s.j.label(); let done = s.j.label()
+    s.j.movi(R10, INT_AT)
+    let each = s.j.here()
+    s.j.ldw(R8, RSI, 8)
+    s.j.ld(RDI, RSI, 0)
+    s.j.ri(false, X_CMP, R8, INT.to_i64())
+    s.j.jcc(CC_NE, other)
+    s.j.rr(true, X_ADD, RDI, R10)
+    s.j.mov(RDX, RDI)
+    s.j.shift(true, 7, RDX, 47)
+    s.j.ri(false, X_CMP, RDX, INT.to_i64() - 16)
+    s.leave(CC_NE)
+    s.j.bind(put)
+    s.j.st(RCX, 0, RDI)
+    s.j.ri(true, X_ADD, RCX, 8)
+    s.j.ri(true, X_ADD, RSI, 16)
+    s.j.rr(true, X_CMP, RSI, R9)
+    s.j.jcc(CC_NE, each)
+    s.j.jmp(done)
+    s.j.bind(other)
+    // No nils.
+    s.j.test(false, R8)
+    s.leave(CC_E)
+    s.j.far(0xe8, s.g.pack)
+    s.j.jmp(put)
+    s.j.bind(done)
+    s.j.rr(true, X_SUB, R9, RBP)
+    s.j.ri(true, X_SUB, R9, rb(a + 1))
+    s.j.shift(true, 5, R9, 4)
+    s.j.ri(true, X_ADD, R9, after.to_i64())
+    s.j.stw(RAX, T_N, R9)
+    s.j.odd(0x80, 4, ~T_ODD)
+    s.j.lea(RDX, R9, 1)
+    s.j.shift(true, 5, RDX, 1)
+    s.j.st(RAX, T_LEN, RDX)
+    s.j.ri(false, X_AND, R9, 1)
+    s.j.jcc(CC_E, even)
+    s.put_bits(RCX, 0, ~0)
+    s.j.odd(0x80, 1, T_ODD)
+    s.j.bind(even)
+}
 priv fn Gen.set_list(mut s: Gen, a: u64, n: u64, after: u64) {
     if n > 16 || a + n >= 256 || after > 1 << 20 { s.stop(); return }
     s.table_of(a)
@@ -4432,6 +4583,7 @@ priv fn Gen.set_list(mut s: Gen, a: u64, n: u64, after: u64) {
     let (before, cells) = if packed { ((after + 1) / 2, (after + n + 1) / 2) } else { (after, after + n) }
     s.j.mi(true, X_CMP, RAX, T_LEN, before.to_i64())
     s.leave(CC_NE)
+    if packed && after > 0 { s.j.mi(false, X_CMP, RAX, T_N, after.to_i64()); s.leave(CC_NE) }
     s.j.mi(true, X_CMP, RAX, T_CAP, cells.to_i64())
     s.leave(CC_B)
     s.j.mi(true, X_CMP, RAX, T_NLEN, 0)
@@ -4439,12 +4591,14 @@ priv fn Gen.set_list(mut s: Gen, a: u64, n: u64, after: u64) {
     for k in 1..n + 1 {
         if s.fact(a + k) == NIL { s.stop(); return }
         if s.fact(a + k) == ANY.to_u32() { s.j.mi(false, X_CMP, RBP, rt(a + k), NIL.to_i64()); s.leave(CC_E) }
+        let _ = s.fits(.Reg(a + k))
     }
     s.j.ld(RCX, RAX, T_ARR)
     if packed {
         s.j.ri(true, X_ADD, RCX, after.to_i64() * 8)
         for k in 0..n { s.put_elem(.Reg(a + 1 + k), RCX); s.j.ri(true, X_ADD, RCX, 8) }
         if (after + n) % 2 != 0 { s.put_bits(RCX, 0, ~0) }
+        if n % 2 != 0 { s.j.odd(0x80, 6, T_ODD) }
     } else { for k in 0..n { let at = (after + k).to_i64() * 16; s.put_val(.Reg(a + 1 + k), RCX, at, at + 8) } }
     s.j.mi(true, X_ADD, RAX, T_LEN, (cells - before).to_i64())
     s.j.stwi(RAX, T_N, (after + n).to_i64())

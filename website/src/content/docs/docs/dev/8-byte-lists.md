@@ -1,14 +1,10 @@
 ---
 title: 8-byte lists
-description: A prototype that halves the size of lists in Lua 5.5 mode, how it works and what it costs.
+description: Why a value in a list takes 8 bytes, how that works with 64-bit whole numbers, and what it costs.
 sidebar: { order: 2 }
 ---
 
-:::caution[Not in O++ yet]
-This describes a prototype from December 2026. It is not in the source code or in any release.
-:::
-
-O++ uses [16 bytes for each value in a list](/docs/internals/memory/#values-in-lists), and 8 in Lua 5.1 mode. The prototype uses 8 bytes in normal mode too.
+Lists had [16 bytes for each value](/docs/internals/memory/#values-in-lists) in normal mode up to release 0.3, and 8 in Lua 5.1 mode. The source code after it uses 8 in all modes, and in Lua 5.1 mode, large whole numbers in lists no longer become floats.
 
 ## How it works
 
@@ -19,7 +15,7 @@ O++ uses [16 bytes for each value in a list](/docs/internals/memory/#values-in-l
 
 ## What it brings
 
-Compared with the source code after release 0.3, on builds without profile data. Most of the 24 benchmarks stay within 3%; these change most:
+Compared with the source code just before, on builds without profile data. Most of the 24 benchmarks stay within 3%; these change most:
 
 | Benchmark | Speed | Peak memory |
 |---|---|---|
@@ -28,7 +24,7 @@ Compared with the source code after release 0.3, on builds without profile data.
 | `matmul` | 4% faster | about the same |
 | `insert` | 2% faster | 15 MB instead of 25 |
 | `pairs` | 4% slower | about the same |
-| `vararg` | 4% slower | about the same |
+| `vararg`, `gc` | 5% slower | about the same |
 
 Over all benchmarks it is about 1% faster, and the peak memory is 1.03 times that of standard Lua instead of 1.09.
 
@@ -37,15 +33,11 @@ Over all benchmarks it is about 1% faster, and the peak memory is 1.03 times tha
 - Reading and writing a list has to convert between 8 and 16 bytes, since values outside lists keep 16.
 - Changing over takes a moment: about 60 ms with a million small lists. Programs that keep 64-bit hashes in lists would see that once.
 
-## Still open
+- A pointer from a module written in C has room for 47 bits, enough for every address of a program. Anything wider changes all lists too.
 
-- Speed on the build with profile data, and the playground.
-- Random programs in Lua 5.1 mode.
-- Unusual decimals (NaNs) and large pointers that come from modules written in C.
+## Mistakes it uncovered
 
-## A mistake it uncovered
-
-In release 0.3, Lua 5.1 mode can give a wrong length for a list with gaps:
+In release 0.3, Lua 5.1 mode damages most pointers (light userdata) that a module written in C puts into a list. It can also give a wrong length for a list with gaps:
 
 ```lua
 local t = {}
@@ -54,4 +46,4 @@ table.insert(t, "x")
 print(#t)  --> 1 in Lua 5.1, 3 in O++ with --lua51
 ```
 
-The next `table.insert` then puts its value in the wrong place. Normal mode is right. The prototype fixes it, and it needs its own fix if the prototype is dropped.
+The next `table.insert` then puts its value in the wrong place. Normal mode is right in both cases, and the source code after 0.3 is right in all modes.

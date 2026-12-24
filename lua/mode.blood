@@ -1,0 +1,391 @@
+/// Language modes: Lua 5.5, Lua 5.1 and LuaJIT. The engine is the same for all; a `Mode` says which rules the parser and
+/// the library follow. The functions that only some versions have are in Lua, below.
+///
+/// shortcut: numbers stay integers and floats in all modes, so whole numbers wrap around at 2^63 where 5.1 would round
+/// them; numerals read as floats would fix that, at a cost in speed.
+namespace opp
+
+/// The rules in which the modes differ. A new version of the language gets its own constant below, and a field here for
+/// each rule that no other mode has.
+@derive(Copy)
+pub struct Mode {
+    /// Those of Lua 5.1, which LuaJIT shares.
+    pub old: bool
+    /// Numerals like 0b101.
+    pub binary: bool
+    /// `%` on floats rounds after each step, as LuaJIT does it.
+    pub loose_mod: bool
+}
+pub const LUA55: Mode = Mode { old: false, binary: false, loose_mod: false }
+pub const LUA51: Mode = Mode { old: true, binary: false, loose_mod: false }
+pub const LUAJIT: Mode = Mode { old: true, binary: true, loose_mod: true }
+
+/// The mode that a program's name or a script's first line asks for.
+pub fn mode_for(text: str) -> Mode {
+    if std.text.contains(text, "luajit") { LUAJIT }
+    else if std.text.contains(text, "lua5.1") || std.text.contains(text, "lua51") { LUA51 }
+    else { LUA55 }
+}
+
+/// The number that `text` is, or nil.
+pub fn Mode.number(m: Mode, text: [u8]) -> Value {
+    let v = str_to_num(text)
+    if !m.binary || !v.is_nil() { return v }
+    let i: u64 = 0
+    while i < text.len() && is_space(text[i]) { i += 1 }
+    let neg = i < text.len() && text[i] == '-'
+    if i < text.len() && (neg || text[i] == '+') { i += 1 }
+    if i + 2 >= text.len() || text[i] != '0' || text[i + 1] | 0x20 != 'b' || !is_digit(text[i + 2]) { return VNIL }
+    let n = in_base(text[i + 2..text.len()], 2)
+    if neg && n.tag == INT { Value.int(0 - n.as_int()) } else { n }
+}
+
+/// Uses `mode` for all code that is loaded from now on. Lua 5.1 and LuaJIT can't be left again.
+pub fn Vm.use_mode(mut vm: Vm, mode: Mode) needs { Sys } fails { Throw } {
+    if vm.mode.old || !mode.old { return }
+    vm.mode = mode
+    vm.set_global("newproxy", Value.obj(NAT, N_PROXY))
+    let b = vm.make_lib(BIT, N_BIT)
+    vm.add_lib("bit", b)
+    let _ = vm.eval(std.bytes.of_str(PRELUDE), "=[lua51]")?
+    if !mode.binary { return }
+    let b = vm.make_lib(BUFFER, N_BUF)
+    vm.set_global("buffer", Value.obj(TAB, b.to_u32()))
+    let source = vm.str(BUFFER_LUA)
+    vm.set_global("buffer_source", source)
+    let _ = vm.eval(std.bytes.of_str(JIT_PRELUDE), "=[luajit]")?
+}
+pub fn Vm.use_lua51(mut vm: Vm) needs { Sys } fails { Throw } { vm.use_mode(LUA51)? }
+pub fn Vm.use_luajit(mut vm: Vm) needs { Sys } fails { Throw } { vm.use_mode(LUAJIT)? }
+
+priv const BIT: str = "tobit bnot band bor bxor lshift rshift arshift rol ror bswap tohex"
+
+/// Argument `i` as LuaJIT's `bit` takes it: rounded to the nearest whole number, of which the low 32 bits count.
+fn Vm.bit_arg(mut vm: Vm, a: Args, i: u64) -> i64 fails { Throw } {
+    let v = vm.arg(a, i)
+    if v.tag != INT { v = vm.to_num(v) }
+    if v.tag == INT { return v.as_int() & 0xffffffff }
+    let x = vm.need_num(a, i)?
+    let r = x - std.f64.floor(x / 4294967296.0) * 4294967296.0
+    if !(r >= 0.0) { return 0 }
+    // Adding 2^52 leaves no room for a fraction.
+    ((r + 4503599627370496.0) - 4503599627370496.0).to_i64() & 0xffffffff
+}
+
+/// LuaJIT's `bit` library: works on 32 bits and returns them as a signed number.
+fn Vm.bit_op(mut vm: Vm, a: Args, op: u32) -> u64 fails { Throw } {
+    let x = vm.bit_arg(a, 1)?
+    match op {
+        1 => { x = x ^ 0xffffffff }
+        2 | 3 | 4 => {
+            for i in 2..a.n + 1 {
+                let y = vm.bit_arg(a, i)?
+                x = if op == 2 { x & y } else if op == 3 { x | y } else { x ^ y }
+            }
+        }
+        5 | 6 | 7 | 8 | 9 => {
+            let n = vm.bit_arg(a, 2)? & 31
+            if op == 5 { x = x << n }
+            else if op == 6 { x = x >> n }
+            else if op == 7 { x = ((x ^ 0x80000000) - 0x80000000) >> n }
+            else {
+                if op == 9 { n = (32 - n) & 31 }
+                x = (x << n) | (x >> (32 - n))
+            }
+        }
+        10 => { x = (x >> 24) | ((x >> 8) & 0xff00) | ((x << 8) & 0xff0000) | (x << 24) }
+        11 => {
+            let n: i64 = 8
+            if !vm.arg(a, 2).none_or_nil() { n = (vm.bit_arg(a, 2)? ^ 0x80000000) - 0x80000000 }
+            let digits = if n < 0 { b"0123456789ABCDEF" } else { b"0123456789abcdef" }
+            if n < 0 { n = 0 - n }
+            if n > 254 { n = 254 }
+            let out = std.bytes.Bytes.new()
+            for k in 0..n {
+                let at = n - 1 - k
+                out.push_byte(digits[if at >= 8 { 0 } else { ((x >> (at * 4)) & 15).to_u64() }])
+            }
+            return vm.ret_str(a, out)
+        }
+        _ => {}
+    }
+    vm.ret(a, Value.int(((x & 0xffffffff) ^ 0x80000000) - 0x80000000))
+}
+
+/// An empty userdata: with a new metatable for true, with another proxy's for that proxy, else with none.
+fn Vm.b_newproxy(mut vm: Vm, a: Args) -> u64 fails { Throw } {
+    let v = vm.arg(a, 1)
+    let meta: u32 = 0
+    if v.tag == UDATA && vm.uds[v.bits].kind == 0 { meta = vm.uds[v.bits].meta }
+    else if v.tag == TRUE { meta = vm.t.alloc(); vm.put(a.base - 1, Value.obj(TAB, meta)) }
+    else if !v.falsy() && v.tag != ABSENT { fail vm.arg_error(1, "boolean or proxy expected") }
+    let u = vm.new_udata(0, 0, meta)
+    vm.ret(a, u)
+}
+
+priv const PRELUDE: str = r#"
+local G = _G
+local debug, load, loadfile, cg, execute, running = debug, load, loadfile, collectgarbage, os.execute, coroutine.running
+local getinfo, getupvalue, exp = debug.getinfo, debug.getupvalue, math.exp
+local type, error, assert, next, rawget, rawset = type, error, assert, next, rawget, rawset
+_VERSION = "Lua 5.1"
+unpack = table.unpack
+
+-- Environments. A function that uses no globals has no place for one, so it is only remembered.
+local envs = setmetatable({}, { __mode = "k" })
+local function env_at(f)
+  for i = 1, 255 do
+    local name, v = getupvalue(f, i)
+    if name == "_ENV" then return i, v elseif not name then return end
+  end
+end
+local function target(f, what)
+  if type(f) == "function" then return f end
+  local level = tonumber(f)
+  if not level then error("bad argument #1 to '" .. what .. "' (number expected, got " .. type(f) .. ")", 3) end
+  if level < 0 then error("bad argument #1 to '" .. what .. "' (level must be non-negative)", 3) end
+  local info = getinfo(level + 2, "f")
+  if not info then error("bad argument #1 to '" .. what .. "' (invalid level)", 3) end
+  return info.func
+end
+function getfenv(f)
+  if f == nil then f = 1 elseif f == 0 then return G end
+  f = target(f, "getfenv")
+  local _, env = env_at(f)
+  return env or envs[f] or G
+end
+function setfenv(f, env)
+  if type(env) ~= "table" then error("bad argument #2 to 'setfenv' (table expected, got " .. type(env) .. ")", 2) end
+  if f == 0 then G = env return end
+  f = target(f, "setfenv")
+  if getinfo(f, "S").what == "C" then error("'setfenv' cannot change environment of given object", 2) end
+  local i = env_at(f)
+  if i then debug.upvaluejoin(f, i, function() return env end, 1) else envs[f] = env end
+  return f
+end
+function debug.getfenv(f) return type(f) == "function" and getfenv(f) or nil end
+function debug.setfenv(f, env) return setfenv(f, env) end
+function _G.load(f, name, mode, env) return load(f, name, mode, env or G) end
+function loadstring(s, name) return load(s, name, "bt", G) end
+function _G.loadfile(name, mode, env) return loadfile(name, mode, env or G) end
+function dofile(name)
+  local f, message = loadfile(name, "bt", G)
+  if not f then error(message, 0) end
+  return f()
+end
+
+-- Modules.
+local package = package
+package.loaders = package.searchers
+package.path = "./?.lua;/usr/local/share/lua/5.1/?.lua;/usr/local/share/lua/5.1/?/init.lua;/usr/local/lib/lua/5.1/?.lua;/usr/local/lib/lua/5.1/?/init.lua"
+package.cpath = "./?.so;/usr/local/lib/lua/5.1/?.so;/usr/local/lib/lua/5.1/loadall.so"
+function package.seeall(module)
+  local meta = getmetatable(module) or {}
+  setmetatable(module, meta)
+  meta.__index = G
+end
+function module(name, ...)
+  local t = package.loaded[name]
+  if type(t) ~= "table" then
+    t = G
+    for part in name:gmatch("[^.]+") do
+      local inner = rawget(t, part)
+      if inner == nil then inner = {} rawset(t, part, inner) end
+      if type(inner) ~= "table" then error("name conflict for module '" .. name .. "'", 2) end
+      t = inner
+    end
+    package.loaded[name] = t
+  end
+  if t._NAME == nil then t._M, t._NAME, t._PACKAGE = t, name, name:match("^(.*%.)") or "" end
+  local caller = getinfo(2, "f")
+  if not caller or getinfo(2, "S").what == "C" then error("'module' not called from a Lua function", 2) end
+  setfenv(caller.func, t)
+  for i = 1, select('#', ...) do (select(i, ...))(t) end
+end
+
+-- Tables.
+function table.getn(t) return #t end
+function table.setn() error("'setn' is obsolete", 2) end
+function table.maxn(t)
+  local most = 0
+  for k in next, t do if type(k) == "number" and k > most then most = k end end
+  return most
+end
+function table.foreach(t, f)
+  for k, v in next, t do
+    local r = f(k, v)
+    if r ~= nil then return r end
+  end
+end
+function table.foreachi(t, f)
+  for i = 1, #t do
+    local r = f(i, t[i])
+    if r ~= nil then return r end
+  end
+end
+string.gfind = string.gmatch
+
+-- Mathematics.
+math.mod, math.atan2 = math.fmod, math.atan
+function math.pow(x, y) return x ^ y end
+function math.log10(x) return math.log(x, 10) end
+function math.cosh(x) return (exp(x) + exp(-x)) / 2 end
+function math.sinh(x)
+  if x > -0.01 and x < 0.01 then return x + x ^ 3 / 6 + x ^ 5 / 120 end
+  return (exp(x) - exp(-x)) / 2
+end
+function math.tanh(x)
+  if x > 20 then return 1 elseif x < -20 then return -1 end
+  return math.sinh(x) / math.cosh(x)
+end
+
+-- The rest.
+function coroutine.running()
+  local co, main = running()
+  return not main and co or nil
+end
+function os.execute(command)
+  if command == nil then return execute() and 1 or 0 end
+  local _, how, n = execute(command)
+  return how == "exit" and n * 256 or n
+end
+function gcinfo() return cg("count") // 1 end
+function collectgarbage(what, n)
+  if what == "setpause" then return cg("param", "pause", n or 0) end
+  if what == "setstepmul" then return cg("param", "stepmul", n or 0) end
+  return cg(what, n)
+end
+"#
+
+priv const BUFFER: str = "new put putf get skip set reset __tostring __len"
+priv const JIT_PRELUDE: str = r#"
+local next, load, native, source, package = next, load, buffer, buffer_source, package
+buffer, buffer_source = nil
+
+local on = true
+jit = {
+  version = "LuaJIT 2.1.0", version_num = 20199, arch = "x64",
+  os = package.config:sub(1, 1) == "\\" and "Windows" or io.open("/proc/self/stat") and "Linux" or "OSX",
+  -- O++ decides itself what to compile, so these only keep up appearances.
+  on = function(f) if f == nil then on = true end end, off = function(f) if f == nil then on = false end end,
+  flush = function() end, status = function() return on end, opt = { start = function() end },
+}
+package.loaded.jit, package.loaded["jit.opt"] = jit, jit.opt
+
+local create = table.create
+package.preload["table.new"] = function() return function(narr, nhash) return create(narr + 0, nhash + 0) end end
+-- shortcut: gives the table's memory back, where LuaJIT keeps it; a native function could too.
+package.preload["table.clear"] = function() return function(t) for k in next, t do t[k] = nil end end end
+
+package.preload["string.buffer"] = function() return load(source, "=[string.buffer]")(native) end
+"#
+
+// Compiled when it is first asked for.
+priv const BUFFER_LUA: str = r#"
+local type, next, error, tostring, select, floor, rawget = type, next, error, tostring, select, math.floor, rawget
+local pack, unpack, sub, byte, char, concat = string.pack, string.unpack, string.sub, string.byte, string.char, table.concat
+local getmetatable, native = debug.getmetatable, ...
+local encode_into
+local function size(n)
+  if n < 0xe0 then return char(n) elseif n < 0x1fe0 then n = n - 0xe0 return char(0xe0 + n // 256, n % 256) end
+  return pack("<BI4", 0xff, n)
+end
+function encode_into(out, v, depth)
+  local t = type(v)
+  if t == "number" then out[#out + 1] = pack("<Bd", 7, v)
+  elseif t == "string" then out[#out + 1] = size(#v + 32) out[#out + 1] = v
+  elseif t == "nil" then out[#out + 1] = "\0"
+  elseif t == "boolean" then out[#out + 1] = v and "\2" or "\1"
+  elseif t == "table" then
+    if depth == 100 then error("too deep to serialize", 0) end
+    local n, rest = #v, 0
+    for k in next, v do if not (type(k) == "number" and k >= 1 and k <= n and floor(k) == k) then rest = rest + 1 end end
+    out[#out + 1] = char(8 + (rest > 0 and 1 or 0) + (n > 0 and 4 or 0))
+    if n > 0 then out[#out + 1] = size(n + 1) end
+    if rest > 0 then out[#out + 1] = size(rest) end
+    for i = 1, n do encode_into(out, rawget(v, i), depth + 1) end
+    if rest > 0 then
+      for k, x in next, v do
+        if not (type(k) == "number" and k >= 1 and k <= n and floor(k) == k) then encode_into(out, k, depth + 1) encode_into(out, x, depth + 1) end
+      end
+    end
+  else error("cannot serialize '" .. t .. "'", 0) end
+end
+local function encode(v) local out = {} encode_into(out, v, 0) return concat(out) end
+
+local function short() error("unexpected end of buffer", 0) end
+local function read_size(s, at)
+  local n = byte(s, at)
+  if not n then short() end
+  if n < 0xe0 then return n, at + 1 end
+  if n < 0xff then return (n - 0xe0) * 256 + (byte(s, at + 1) or short()) + 0xe0, at + 2 end
+  if #s < at + 4 then short() end
+  return unpack("<I4", s, at + 1)
+end
+local function decode_at(s, at, depth)
+  local tag = byte(s, at)
+  if not tag then short() end
+  if tag >= 32 then
+    local n
+    n, at = read_size(s, at)
+    n = n - 32
+    if at + n - 1 > #s then short() end
+    return sub(s, at, at + n - 1), at + n
+  elseif tag == 0 then return nil, at + 1
+  elseif tag == 1 then return false, at + 1
+  elseif tag == 2 then return true, at + 1
+  elseif tag == 6 then if #s < at + 4 then short() end return unpack("<i4", s, at + 1)
+  elseif tag == 7 then if #s < at + 8 then short() end return unpack("<d", s, at + 1)
+  elseif tag >= 8 and tag <= 13 then
+    if depth == 100 then error("too deep to serialize", 0) end
+    local t, n, rest, from = {}, 0, 0, tag >= 12 and 1 or 0
+    at = at + 1
+    if tag >= 10 then n, at = read_size(s, at) end
+    if tag % 2 == 1 then rest, at = read_size(s, at) end
+    for i = from, n - 1 do t[i], at = decode_at(s, at, depth + 1) end
+    for _ = 1, rest do
+      local k, v
+      k, at = decode_at(s, at, depth + 1)
+      if k == nil or k ~= k then error("bad table key in buffer", 0) end
+      v, at = decode_at(s, at, depth + 1)
+      t[k] = v
+    end
+    return t, at
+  end
+  error("unsupported tag in buffer", 0)
+end
+
+local meta = { __metatable = "buffer", __tostring = native.__tostring, __len = native.__len }
+local new, put, get, skip = native.new, native.put, native.get, native.skip
+local B = { put = put, putf = native.putf, get = get, skip = skip, set = native.set, reset = native.reset, free = native.reset, tostring = native.__tostring }
+meta.__index = B
+function meta.__concat(a, b)
+  if getmetatable(a) == meta then a = tostring(a) end
+  if getmetatable(b) == meta then b = tostring(b) end
+  return a .. b
+end
+function B:encode(v) return put(self, encode(v)) end
+function B:decode()
+  local s = tostring(self)
+  local v, at = decode_at(s, 1, 0)
+  skip(self, at - 1)
+  return v
+end
+local lib = {}
+function lib.new(size, options)
+  if type(size) == "table" then size, options = nil, size end
+  if options and (options.dict or options.metatable) then error("O++ has no 'dict' and 'metatable' for buffers yet", 2) end
+  return new(meta)
+end
+function lib.encode(...)
+  if select('#', ...) == 0 then error("bad argument #1 to 'encode' (value expected)", 2) end
+  return encode((...))
+end
+function lib.decode(s)
+  if type(s) ~= "string" then s = tostring(s) end
+  local v, at = decode_at(s, 1, 0)
+  if at <= #s then error("left-over data in buffer", 0) end
+  return v
+end
+return lib
+"#

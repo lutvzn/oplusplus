@@ -1,0 +1,115 @@
+/// The native half of LuaJIT's `string.buffer`; the rest is in `mode.blood`.
+namespace opp
+
+/// `Udata.kind` of a buffer; `data` is its place in `Lib.bufs`.
+pub const UD_BUF: u32 = 2
+
+/// What was read from the front, up to `at`, goes away when the rest is moved there.
+pub struct Buf { pub b: std.bytes.Bytes, pub at: u64 }
+
+fn Vm.drop_buffer(mut vm: Vm, i: u64) {
+    vm.lib.bufs[i] = Buf { b: std.bytes.Bytes.new(), at: 0 }
+    vm.lib.free_bufs.push(i.to_u32())
+}
+
+priv fn Vm.need_buffer(mut vm: Vm, a: Args) -> u64 fails { Throw } {
+    let v = vm.arg(a, 1)
+    if v.tag != UDATA || vm.uds[v.bits].kind != UD_BUF { fail vm.arg_type_error(a, 1, "buffer") }
+    vm.uds[v.bits].data
+}
+
+/// A length, for which nil means all of the `most` there are.
+priv fn Vm.need_length(mut vm: Vm, a: Args, i: u64, most: u64) -> u64 fails { Throw } {
+    if vm.arg(a, i).tag == NIL { return most }
+    let n = vm.need_int(a, i)?
+    if n < 0 { fail vm.arg_error(i, "number out of range") }
+    std.num.min(n.to_u64(), most)
+}
+
+/// Appends string `s`, after making room.
+priv fn Vm.buffer_add(mut vm: Vm, a: Args, i: u64, s: Value) needs { Sys } fails { Throw } {
+    let n = vm.s.len(s.bits)
+    let (len, at, cap) = (vm.lib.bufs[i].b.len(), vm.lib.bufs[i].at, vm.lib.bufs[i].b.cap())
+    if len + n > cap {
+        vm.fits(cap + n, vm.x.top)?
+        if at > 0 && at >= len / 2 {
+            vm.lib.bufs[i].b.copy_within(0, at, len - at)
+            vm.lib.bufs[i].b.truncate(len - at)
+            vm.lib.bufs[i].at = 0
+        }
+    }
+    vm.lib.bufs[i].b.push_bytes(vm.s.view(s.bits))
+    let now = vm.lib.bufs[i].b.cap()
+    if now > cap {
+        vm.t.fresh += now - cap
+        vm.uds[vm.arg(a, 1).bits].size = now
+    }
+}
+
+fn Vm.buffer(mut vm: Vm, a: Args, op: u32) -> u64 needs { Sys } fails { Throw } {
+    if op == 0 {
+        let meta = vm.need_table(a, 1)?
+        let i = vm.lib.bufs.len()
+        if vm.lib.free_bufs.len() > 0 { i = (vm.lib.free_bufs.pop() ?? 0).to_u64() } else { vm.lib.bufs.push(Buf { b: std.bytes.Bytes.new(), at: 0 }) }
+        let u = vm.new_udata(UD_BUF, i, meta.to_u32())
+        return vm.ret(a, u)
+    }
+    let i = vm.need_buffer(a)?
+    let me = vm.arg(a, 1)
+    let (len, at) = (vm.lib.bufs[i].b.len(), vm.lib.bufs[i].at)
+    match op {
+        1 => {
+            for k in 2..a.n + 1 {
+                let v = vm.arg(a, k)
+                let s = v
+                if v.tag == UDATA && vm.uds[v.bits].kind == UD_BUF {
+                    let from = vm.uds[v.bits].data
+                    if from == i { fail vm.arg_error(k, "cannot put buffer into itself") }
+                    s = Value.string(vm.s.intern(vm.lib.bufs[from].b.view_range(vm.lib.bufs[from].at, vm.lib.bufs[from].b.len())))
+                } else if v.is_num() { s = vm.to_str(v) }
+                else if v.tag != STR {
+                    if vm.in_meta(vm.meta_of(v), M_TOSTRING).is_nil() { fail vm.arg_type_error(a, k, "string/number/__tostring") }
+                    s = vm.show(v)?
+                }
+                vm.buffer_add(a, i, s)?
+            }
+        }
+        2 => {
+            let _ = vm.s_format(Args { base: a.base + 1, n: a.n - 1 })?
+            let s = vm.at(a.base)
+            vm.put(a.base, s)
+            vm.buffer_add(a, i, s)?
+        }
+        3 => {
+            if a.n == 1 { let s = vm.take_front(i, len - at); return vm.ret(a, s) }
+            for k in 2..a.n + 1 {
+                let n = vm.need_length(a, k, vm.lib.bufs[i].b.len() - vm.lib.bufs[i].at)?
+                let s = vm.take_front(i, n)
+                vm.put(a.base + k - 1, s)
+            }
+            for k in 2..a.n + 1 { let v = vm.at(a.base + k - 1); vm.put(a.base + k - 3, v) }
+            return a.n - 1
+        }
+        4 => { let n = vm.need_length(a, 2, len - at)?; vm.drop_front(i, n) }
+        5 | 6 => {
+            let s = if op == 5 { vm.need_str(a, 2)? } else { VNIL }
+            vm.lib.bufs[i].b.clear()
+            vm.lib.bufs[i].at = 0
+            if op == 5 { vm.buffer_add(a, i, s)? }
+        }
+        7 => { let s = vm.s.intern(vm.lib.bufs[i].b.view_range(at, len)); return vm.ret(a, Value.string(s)) }
+        _ => return vm.ret(a, Value.int((len - at).to_i64())),
+    }
+    vm.ret(a, me)
+}
+
+priv fn Vm.drop_front(mut vm: Vm, i: u64, n: u64) {
+    vm.lib.bufs[i].at += n
+    if vm.lib.bufs[i].at == vm.lib.bufs[i].b.len() { vm.lib.bufs[i].b.clear(); vm.lib.bufs[i].at = 0 }
+}
+priv fn Vm.take_front(mut vm: Vm, i: u64, n: u64) -> Value {
+    let at = vm.lib.bufs[i].at
+    let s = Value.string(vm.s.intern(vm.lib.bufs[i].b.view_range(at, at + n)))
+    vm.drop_front(i, n)
+    s
+}

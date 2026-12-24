@@ -8,6 +8,7 @@ int main(int n, char **a) {
   for (int i = 1; i < n; i++) { strcat(cmd, "\""); strcat(cmd, a[i]); strcat(cmd, "\" "); }
   FreeConsole();
   if (!AllocConsole()) return printf("no console\n"), 1;
+  SetConsoleCtrlHandler(NULL, FALSE); /* a program inherits it if its parent ignores Ctrl-C, as GitHub's does */
   if (!CreateProcessA(NULL, cmd, NULL, NULL, TRUE, 0, NULL, NULL, &s, &p)) return printf("cannot start\n"), 1;
   Sleep(1500); SetConsoleCtrlHandler(stay, TRUE);
   if (!GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0)) printf("no event %lu\n", GetLastError());

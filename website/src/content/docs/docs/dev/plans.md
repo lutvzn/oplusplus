@@ -9,7 +9,7 @@ This section is for people who work on O++, or want to know why it is the way it
 ## Next
 
 - **[Windows and Intel Macs](/docs/dev/platforms/):** the code is there. It still needs tests on real machines, and downloads.
-- **[8-byte lists](/docs/dev/8-byte-lists/)** in normal Lua 5.5 mode. A prototype works and is waiting for a decision.
+- **Numbers in Lua 5.1 and LuaJIT mode** that round beyond 2^53, as there.
 - **Random tests for speed.** They run the same random program under different compiler settings and report those that are unexpectedly slow. The idea is from the paper on [Jittery](https://arxiv.org/html/2603.06551v1).
 - **Leaving compiled code at random points**, to test the way back to the interpreter more often than normal programs do.
 
@@ -17,8 +17,11 @@ This section is for people who work on O++, or want to know why it is the way it
 
 - **[Java and the JVM](/docs/dev/jvm/):** run O++ inside Java programs.
 
+- **LuaJIT's `ffi`** in LuaJIT mode. Many LuaJIT programs need it. It has to read C declarations, call C functions and be fast in compiled code.
+
 ## Ideas
 
+- **Luau and Kahlua modes**, on top of the Lua 5.1 rules, as LuaJIT mode is. Luau adds a lot of syntax, such as types, `continue` and `+=`. Kahlua is a smaller Lua 5.1, but its programs mostly need [Java objects](/docs/dev/jvm/).
 - A shorter way for `x % 1.5` and other divisors that are written in the program.
 - Reading source files in pieces, so that loading a large file needs less memory for a moment.
 - Machine code for ARM processors.
@@ -26,7 +29,11 @@ This section is for people who work on O++, or want to know why it is the way it
 ## Left out on purpose
 
 - **Faster `math.atan` and `math.random(100)`:** the faster versions could give other results than standard Lua.
-- **8-byte values everywhere**, as in LuaJIT: Lua 5.5's whole numbers have 64 bits, so there is no room for a type. It would also mean rewriting most of O++.
+- **8-byte values everywhere**, not [only in lists](/docs/dev/8-byte-lists/): Lua 5.5's whole numbers have 64 bits, so there is no room for a type. It would also mean rewriting most of O++.
+
+## Language modes
+
+Lua 5.5, Lua 5.1 and LuaJIT share one engine. `lua/mode.blood` has a `Mode` for each: a short list of the rules in which they differ, which the parser, the library and the machine code ask for. Library functions that only some modes have are in Lua, in the same file. A new version of Lua would get its own `Mode` there.
 
 ## Adding a page
 
