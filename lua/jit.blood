@@ -42,18 +42,21 @@ pub const VM_THRS: i64 = 536
 pub const VM_RNG: i64 = 560
 pub const VM_AREA: i64 = 592
 /// In `Vm.area`: not 0 if the current thread's `Thread.x` is an old copy of `Vm.x`, and the empty one that belongs there.
+/// It is another number each time that machine code starts switching: until it is 0 again nothing else has run.
 priv const VM_COPY: i64 = VM_AREA + 110 * 8
 priv const VM_EMPTY: i64 = VM_AREA + 96 * 8
 /// In `Vm.area`: where the current thread and the one that resumed it probably are.
 priv const VM_CUR_AT: i64 = VM_AREA + 112 * 8
 priv const VM_FROM_AT: i64 = VM_AREA + 113 * 8
+/// In `Vm.area`: the last `VM_COPY`.
+priv const VM_EPOCH: i64 = VM_AREA + 114 * 8
 /// In `Vm.area`: `FLOATS`.
 pub const VM_FLOATS: i64 = VM_AREA + 111 * 8
-pub const VM_CONT: i64 = 1504
-pub const VM_HITS: i64 = 1528
-pub const VM_SIDE: i64 = 1552
-pub const VM_ENTS: i64 = 1600
-pub const VM_BLOB: i64 = 1624
+pub const VM_CONT: i64 = 1512
+pub const VM_HITS: i64 = 1536
+pub const VM_SIDE: i64 = 1560
+pub const VM_ENTS: i64 = 1608
+pub const VM_BLOB: i64 = 1632
 pub const VM_DONE: i64 = 32
 /// The highest `rbp` and `r14` that leave room.
 pub const VM_STACK_LIMIT: i64 = 16
@@ -118,7 +121,10 @@ priv const TH_FROM: i64 = 156
 priv const TH_IDLE: i64 = 178
 priv const TH_AT: i64 = 184
 priv const TH_BASE: i64 = 192
-priv const TH_SIZE: i64 = 200
+/// `VM_COPY` when the thread began to wait in machine code, and its limits.
+priv const TH_EPOCH: i64 = 200
+priv const TH_LIMITS: i64 = 208
+priv const TH_SIZE: i64 = 224
 pub const VM_X: i64 = 64
 priv const X_FRAMES: i64 = 24
 /// Two lists of 24 bytes.
@@ -919,74 +925,59 @@ pub fn Asm.oper_code(mut j: Asm, g: Jit, object: bool, eq: u64) {
 /// called function's slot in r9d and the wanted results in r10d; for a resume, the new frame's kind in r11d.
 /// Leaves to the interpreter, with nothing changed, unless a plain switch between two Lua functions is all there is.
 /// What it does is `Vm.resume`, or `Vm.yield_vals` and `Vm.back`.
-/// Each address on the way to the other side needs the one before, which adds up. So they are remembered from last
-/// time, and what they should be is only compared: the processor goes on before it knows the answer.
+/// What it needs to know of the other thread is looked at once: see `VM_COPY`. An address that may be another one by now is
+/// used first and compared with what it should be: the processor goes on before it knows the answer.
 pub fn Asm.switch_code(mut j: Asm, g: Jit, resume: bool) {
     let no = j.label()
     // Remembered addresses that turned out to be wrong: where from, where to, the register and the one with the right address.
     let wrong: Vec<(u32, u32, u8, u8)> = []
+    let first = j.label(); let saved = j.label(); let check = j.label(); let ready = j.label()
     // rdi = the current thread, rsi = the other one, r12d and r15d their numbers.
     j.ldw(R12, RBX, VM_CUR)
-    j.r(0, true, 0x69, RDX, R12); j.i32(TH_SIZE)
-    j.rm(true, X_ADD, RDX, RBX, VM_THRS)
-    j.ld(RDI, RBX, VM_CUR_AT)
-    j.expect(RDI, RDX, mut wrong)
-    j.st(RDI, TH_BASE, RBP)
-    if resume { j.movw(R15, RSI) } else {
-        j.test(false, R12)
-        j.jcc(CC_E, no)
-        j.mi(false, X_CMP, RBX, VM_X + X_NESTED, 0)
-        j.jcc(CC_NE, no)
-        j.ldw(R15, RDI, TH_FROM)
-    }
-    j.r(0, true, 0x69, if resume { RSI } else { RBP }, R15); j.i32(TH_SIZE)
-    j.rm(true, X_ADD, if resume { RSI } else { RBP }, RBX, VM_THRS)
     if resume {
+        j.movw(R15, RSI)
+        j.r(0, true, 0x69, RSI, R15); j.i32(TH_SIZE)
+        j.rm(true, X_ADD, RSI, RBX, VM_THRS)
         j.m(0, false, 0x80, X_CMP, RSI, TH_STATUS); j.b(T_YIELDED)
         j.jcc(CC_NE, no)
         j.mi(false, X_CMP, RBX, VM_DEPTH, (MAX_DEPTH_CALLS - 5).to_i64())
         j.jcc(CC_AE, no)
+    } else {
+        j.test(false, R12)
+        j.jcc(CC_E, no)
+        j.mi(false, X_CMP, RBX, VM_X + X_NESTED, 0)
+        j.jcc(CC_NE, no)
+    }
+    j.ld(RDI, RBX, VM_CUR_AT)
+    j.ld(RDX, RBX, VM_COPY)
+    j.test(true, RDX)
+    j.jcc(CC_E, first)
+    j.bind(saved)
+    j.st(RDI, TH_BASE, RBP)
+    if resume {
         // The collector may have taken the spare slots.
-        j.ld(RDX, RSI, X_TOP)
-        j.rr(true, X_ADD, RDX, RCX)
-        j.ri(true, X_ADD, RDX, (SLACK + 256).to_i64())
-        j.rm(true, X_CMP, RDX, RSI, 8)
+        j.ld(RBP, RSI, X_TOP)
+        j.rr(true, X_ADD, RBP, RCX)
+        j.ri(true, X_ADD, RBP, (SLACK + 256).to_i64())
+        j.rm(true, X_CMP, RBP, RSI, 8)
         j.jcc(CC_A, no)
     } else {
+        j.ldw(R15, RDI, TH_FROM)
+        j.r(0, true, 0x69, RBP, R15); j.i32(TH_SIZE)
+        j.rm(true, X_ADD, RBP, RBX, VM_THRS)
         j.ld(RSI, RBX, VM_FROM_AT)
         j.expect(RSI, RBP, mut wrong)
     }
-    j.ld(RBP, RSI, X_FRAMES + 8)
-    j.lea(RDX, RBP, PASTE_DEPTH)
-    j.rm(true, X_CMP, RDX, RSI, X_FRAMES + 16)
+    j.lea(RBP, R14, 2 * FRAME_SIZE)
+    j.rm(true, X_CMP, RBP, RBX, VM_FRAME_LIMIT)
     j.jcc(CC_A, no)
-    // No hooks on the other side; `first` looks at this one.
-    j.m(0, false, 0x0fb6, RDX, RSI, X_HMASK)
-    j.rm(false, X_OR, RDX, RSI, X_HOOK_TAG)
-    j.jcc(CC_NE, no)
-    j.lea(RDX, R14, 2 * FRAME_SIZE)
-    j.rm(true, X_CMP, RDX, RBX, VM_FRAME_LIMIT)
-    j.jcc(CC_A, no)
-    // rdx = the frame that the other thread waits in, r13d its kind.
-    j.r(0, true, 0x6b, RBP, RBP); j.b(FRAME_SIZE.to_u8())
-    j.rm(true, X_ADD, RBP, RSI, X_FRAMES)
-    j.ri(true, X_SUB, RBP, FRAME_SIZE)
+    // If only machine code ran since the other one began to wait, all is as it was left.
+    j.rm(true, X_CMP, RDX, RSI, TH_EPOCH)
+    j.jcc(CC_NE, check)
+    j.bind(ready)
+    j.st(RDI, TH_EPOCH, RDX)
+    // rdx = the frame that the other thread waits in.
     j.ld(RDX, RSI, TH_AT)
-    j.expect(RDX, RBP, mut wrong)
-    j.m(0, false, 0x80, X_CMP, RDX, F_KIND - FRAME_SIZE); j.b(K_LUA)
-    j.jcc(CC_NE, no)
-    // With `cont`, the byte after it, which has to be C_CALL: 0.
-    j.m(0, false, 0x0fb7, R13, RDX, F_KIND)
-    if resume { j.ri(false, X_CMP, R13, K_YIELD.to_i64()); j.jcc(CC_NE, no) } else {
-        j.lea(RBP, R13, 0 - K_RESUME.to_i64())
-        j.ri(false, X_CMP, RBP, (K_WRAP - K_RESUME).to_i64())
-        j.jcc(CC_A, no)
-    }
-
-    let first = j.label(); let saved = j.label()
-    j.mi(true, X_CMP, RBX, VM_COPY, 0)
-    j.jcc(CC_E, first)
-    j.bind(saved)
 
     // This thread waits in a frame of its own.
     let f = FRAME_SIZE
@@ -1019,11 +1010,11 @@ pub fn Asm.switch_code(mut j: Asm, g: Jit, resume: bool) {
     j.shift(true, 4, RBP, 4)
     j.rm(true, X_ADD, RBP, RSI, 0)
     j.movw(R10, RCX)
-    j.movi(RAX, 0)
     if !resume {
         let wrap = j.label()
-        j.ri(false, X_CMP, R13, K_RESUME.to_i64())
+        j.m(0, false, 0x80, X_CMP, RDX, F_KIND); j.b(K_RESUME)
         j.jcc(CC_NE, wrap)
+        j.movi(RAX, 0)
         j.st(RBP, 0, RAX)
         j.stwi(RBP, 8, TRUE.to_i64())
         j.ri(true, X_ADD, RBP, 16)
@@ -1064,8 +1055,6 @@ pub fn Asm.switch_code(mut j: Asm, g: Jit, resume: bool) {
     j.m(0, false, 0xc6, 0, RDI, TH_STATUS); j.b(if resume { T_NORMAL } else { T_YIELDED })
     j.m(0, false, 0xc6, 0, RSI, TH_STATUS); j.b(T_RUNNING)
     if resume { j.stw(RSI, TH_FROM, R12) }
-    // The collector has to look at this stack again, and at the other: see `first`.
-    j.m(0, false, 0xc6, 0, RSI, TH_IDLE); j.b(0)
     j.stw(RBX, VM_CUR, R15)
     j.mi(false, X_ADD, RBX, VM_DEPTH, if resume { 1 } else { -1 })
     // `Vm.switch_to`, but the new thread keeps a copy of its state. Nothing here changes where its stack and its frames
@@ -1086,29 +1075,72 @@ pub fn Asm.switch_code(mut j: Asm, g: Jit, resume: bool) {
         j.ld(RAX, RSI, at)
         j.st(RBX, VM_X + at, RAX)
     }
-    j.limits()
+    j.block(RBX, VM_STACK_LIMIT, RSI, TH_LIMITS, 16)
     j.ld(R12, RBX, VM_TABS)
-    // As `resume`, but with `rbp` as it was.
-    j.ldw(RAX, R14, F_BASE)
-    j.shift(true, 4, RAX, 4)
-    j.rm(true, X_ADD, RAX, RSI, 0)
-    j.ri(true, X_ADD, RAX, 128)
     j.ld(RBP, RSI, TH_BASE)
-    j.expect(RBP, RAX, mut wrong)
     j.go_on(g)
     j.bind(lists)
     j.block(RDI, X_OPEN, RBX, VM_X + X_OPEN, 48)
     j.block(RBX, VM_X + X_OPEN, RSI, X_OPEN, 48)
     j.jmp(same)
     j.bind(first)
-    j.m(0, false, 0x0fb6, RBP, RBX, VM_X + X_HMASK)
-    j.rm(false, X_OR, RBP, RBX, VM_X + X_HOOK_TAG)
+    j.m(0, false, 0x0fb6, RDX, RBX, VM_X + X_HMASK)
+    j.rm(false, X_OR, RDX, RBX, VM_X + X_HOOK_TAG)
     j.jcc(CC_NE, no)
+    j.r(0, true, 0x69, RDI, R12); j.i32(TH_SIZE)
+    j.rm(true, X_ADD, RDI, RBX, VM_THRS)
+    j.st(RBX, VM_CUR_AT, RDI)
+    // The collector has to look at this stack again, and at the other: see `check`.
     j.m(0, false, 0xc6, 0, RDI, TH_IDLE); j.b(0)
     j.block(RBX, VM_EMPTY, RDI, 0, 112)
     j.block(RDI, 0, RBX, VM_X, 112)
-    j.mi(true, X_OR, RBX, VM_COPY, 1)
+    j.block(RDI, TH_LIMITS, RBX, VM_STACK_LIMIT, 16)
+    j.mi(true, X_ADD, RBX, VM_EPOCH, 1)
+    j.ld(RDX, RBX, VM_EPOCH)
+    j.st(RBX, VM_COPY, RDX)
     j.jmp(saved)
+
+    // Whether the other thread can go on here, and where: `at`, `base` and its limits.
+    j.bind(check)
+    j.ld(RBP, RSI, X_FRAMES + 8)
+    j.lea(R13, RBP, PASTE_DEPTH)
+    j.rm(true, X_CMP, R13, RSI, X_FRAMES + 16)
+    j.jcc(CC_A, no)
+    // No hooks.
+    j.m(0, false, 0x0fb6, R13, RSI, X_HMASK)
+    j.rm(false, X_OR, R13, RSI, X_HOOK_TAG)
+    j.jcc(CC_NE, no)
+    j.r(0, true, 0x6b, RBP, RBP); j.b(FRAME_SIZE.to_u8())
+    j.rm(true, X_ADD, RBP, RSI, X_FRAMES)
+    j.ri(true, X_SUB, RBP, FRAME_SIZE)
+    j.m(0, false, 0x80, X_CMP, RBP, F_KIND - FRAME_SIZE); j.b(K_LUA)
+    j.jcc(CC_NE, no)
+    // With `cont`, the byte after it, which has to be C_CALL: 0.
+    j.m(0, false, 0x0fb7, R13, RBP, F_KIND)
+    if resume { j.ri(false, X_CMP, R13, K_YIELD.to_i64()); j.jcc(CC_NE, no) } else {
+        j.ri(false, X_SUB, R13, K_RESUME.to_i64())
+        j.ri(false, X_CMP, R13, (K_WRAP - K_RESUME).to_i64())
+        j.jcc(CC_A, no)
+    }
+    j.st(RSI, TH_AT, RBP)
+    j.ldw(R13, RBP, F_BASE - FRAME_SIZE)
+    j.shift(true, 4, R13, 4)
+    j.rm(true, X_ADD, R13, RSI, 0)
+    j.ri(true, X_ADD, R13, 128)
+    j.st(RSI, TH_BASE, R13)
+    // As `limits`.
+    j.ld(R13, RSI, X_FRAMES + 16)
+    j.r(0, true, 0x6b, R13, R13); j.b(FRAME_SIZE.to_u8())
+    j.rm(true, X_ADD, R13, RSI, X_FRAMES)
+    j.ri(true, X_SUB, R13, PASTE_DEPTH * FRAME_SIZE)
+    j.st(RSI, TH_LIMITS + 8, R13)
+    j.ld(R13, RSI, 8)
+    j.ri(true, X_SUB, R13, (SLACK + 512).to_i64())
+    j.shift(true, 4, R13, 4)
+    j.rm(true, X_ADD, R13, RSI, 0)
+    j.st(RSI, TH_LIMITS, R13)
+    j.m(0, false, 0xc6, 0, RSI, TH_IDLE); j.b(0)
+    j.jmp(ready)
     for k in 0..wrong.len() { let (l, back, reg, right) = wrong[k]; j.bind(l); j.mov(reg, right); j.jmp(back) }
     j.bind(no)
     j.far(0xe9, g.exit)

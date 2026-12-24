@@ -22,8 +22,9 @@ priv const KEEP: u64 = 36
 pub struct Done { pub ir: Vec<Ins>, pub snaps: Vec<Snap>, pub at: Vec<u8>, pub head: u32, pub fails: u32, pub hits: u32, pub root: bool, pub code: u32, pub old: bool, pub deep: u8, pub protos: Vec<u32>, pub fixed: Vec<u32> }
 
 /// `kept` is the value whose copy is in xmm15 all through the loop, or 0. `cold` has divisions that need `floor_div`: where from, where to, by what, whether for the rest, the registers, and the way out for what is not exact as a float. `ways` has the label of each in `outs`,
-/// twice for each snapshot, and `goes` which values are others in the next round. `given` has the registers from `Vm.given`.
-priv struct Out { j: Asm, ir: Vec<Ins>, at: Vec<u8>, last: Vec<u32>, outs: Vec<(u32, u32)>, cold: Vec<(u32, u32, u64, bool, u8, u8, u32)>, pool: Vec<(u32, u64)>, whole: Vec<(u32, u64, u64)>, kept: u64, packed: bool, ways: Vec<u32>, goes: Vec<bool>, given: Vec<u8> }
+/// twice for each snapshot, and `goes` which values are others in the next round. `given` has the registers from `Vm.given`,
+/// and `near` is from `Trace.near`.
+priv struct Out { j: Asm, ir: Vec<Ins>, at: Vec<u8>, last: Vec<u32>, outs: Vec<(u32, u32)>, cold: Vec<(u32, u32, u64, bool, u8, u8, u32)>, pool: Vec<(u32, u64)>, whole: Vec<(u32, u64, u64)>, kept: u64, packed: bool, ways: Vec<u32>, goes: Vec<bool>, given: Vec<u8>, near: Vec<bool> }
 
 priv fn area(x: u64) -> i64 { VM_AREA + x.to_i64() * 8 }
 priv fn slot_at(k: u64) -> i64 { k.to_i64() * 16 - 128 }
@@ -168,6 +169,26 @@ fn Vm.dead_regs(vm: Vm, pc: u64) -> [bool; 256] {
         if sets { for r in a..std.num.min(last + 1, 256) { if !read[r] { dead[r] = true } } }
     }
     dead
+}
+
+/// Which tables are loaded from a list only for the instructions right after that, which look for where the table's own list
+/// is and take something from it. All of these leave rax alone: it has the table's place, and a way out gets the number from that.
+priv fn Trace.near(t: Trace, last: Vec<u32>, at: Vec<u8>) -> Vec<bool> {
+    let near = Vec.filled<bool>(t.ir.len(), false)
+    if t.unit == 8 { return near }
+    for i in 1..t.ir.len() {
+        let x = t.ir[i]
+        if x.op != IR_LOAD || x.t.to_u32() != TAB || t.ir[x.a].op != IR_ELEM || t.ir[t.ir[x.a].b].op == IR_K || at[i] == 0 || at[i] >= 16 { continue }
+        let end = last[i].to_u64()
+        let ok = end > i && end < t.ir.len()
+        for k in i + 1..std.num.min(end + 1, t.ir.len()) {
+            let y = t.ir[k]
+            let list = y.a.to_u64() == i && (y.op == IR_ARR || y.op == IR_ALEN || y.op == IR_AMONG)
+            if !(list || y.op == IR_NONE || y.op == IR_ELEM || (k == end && y.op == IR_LOAD && t.ir[y.a].op == IR_ELEM && y.b == 0)) { ok = false; break }
+        }
+        near[i] = ok
+    }
+    near
 }
 
 priv fn has_place(x: Ins) -> bool {
@@ -745,7 +766,7 @@ priv fn Out.one(mut o: Out, i: u64) {
             if o.at[i] == 0 { return }
             // After another one of the same table rax still has its place.
             let p = o.ir[i - 1]
-            if !((p.op == IR_ARR || p.op == IR_ALEN) && p.a == x.a && o.at[i - 1] != 0) { o.place(x.a) }
+            if !o.near[x.a] && !((p.op == IR_ARR || p.op == IR_ALEN) && p.a == x.a && o.at[i - 1] != 0) { o.place(x.a) }
             let d = o.dest(i, RCX)
             // Of a packed list, what is before `n`.
             if o.packed && x.op == IR_ALEN { o.j.md(0, false, 0x8b, d, R12, RAX, T_N.to_u8()); o.j.shift(true, 4, d, 3) } else {
@@ -765,7 +786,7 @@ priv fn Out.one(mut o: Out, i: u64) {
         }
         IR_AMONG => {
             let p = o.ir[i - 1]
-            if !((p.op == IR_ARR || p.op == IR_ALEN) && p.a == x.a && o.at[i - 1] != 0) { o.place(x.a) }
+            if !o.near[x.a] && !((p.op == IR_ARR || p.op == IR_ALEN) && p.a == x.a && o.at[i - 1] != 0) { o.place(x.a) }
             let y = o.ir[x.b]
             let len = if o.packed { T_N } else { T_LEN }.to_u8()
             if y.op == IR_K && fits32(y.k.to_i64()) { o.j.md(0, !o.packed, 0x81, 7, R12, RAX, len); o.j.i32(y.k.to_i64()); o.leave(CC_B, x.snap) }
@@ -977,6 +998,13 @@ priv fn Out.one(mut o: Out, i: u64) {
             o.j.b(x.t)
             o.leave(CC_NE, x.snap)
             if o.at[i] == 0 || o.direct(i) { return }
+            if o.near[i] {
+                // rorx rax, [a + b], 58: only its place, see `near`.
+                let a = o.gpr(o.ir[x.a].a, RCX); let b = o.gpr(o.ir[x.a].b, RDX)
+                o.j.b(0xc4); o.j.b(0x83 | (if b >= 8 { 0 } else { 0x40 }) | (if a >= 8 { 0 } else { 0x20 })); o.j.b(0xfb); o.j.b(0xf0)
+                o.j.b(0x44); o.j.b((b & 7) << 3 | a & 7); o.j.b(0); o.j.b(58)
+                return
+            }
             if x.t.to_u32() == FLT { let d = o.dest(i, 0); o.element(0xf2, false, 0x0f10, d, x.a, 0); o.keep(i, d, true) }
             else { let d = o.dest(i, RAX); o.element(0, true, 0x8b, d, x.a, 0); o.keep(i, d, false) }
         }
@@ -1226,8 +1254,8 @@ pub fn Vm.trace_end(mut vm: Vm) needs { Native } {
         let i = vm.tr.from - 1
         if i.to_u64() >= vm.side.len() { return }
         if vm.side[i] == 0 {
-            // What comes after leaves the function: that will not change.
-            vm.side_tries[i] = if vm.tr.why == "return" { TRIES.to_u8() } else { vm.side_tries[i] + 1 }
+            // What comes after leaves the function, or a list was full, which is why this way was taken: that will not change.
+            vm.side_tries[i] = if vm.tr.why == "return" || vm.tr.why == "no room" { TRIES.to_u8() } else { vm.side_tries[i] + 1 }
             vm.hits[i] = if vm.side_tries[i] < TRIES { 0 - (HOT_EXIT << vm.side_tries[i]) } else { 1 << 31 }
         } else if vm.tr.depth < vm.x.frames.len() {
             let f = vm.x.frames[vm.tr.depth]
@@ -1240,7 +1268,8 @@ pub fn Vm.trace_end(mut vm: Vm) needs { Native } {
         let k: u64 = 0
         while k < vm.tried.len() && vm.tried[k].0.to_u64() != pc { k += 1 }
         if k == vm.tried.len() { vm.tried.push((vm.tr.head, 0)) }
-        vm.tried[k].1 += 1
+        // Such a loop hardly ever gets short.
+        vm.tried[k].1 += if vm.tr.why == "a long loop inside" { 2 } else { 1 }
         if vm.tried[k].1 < TRIES { return }
     }
     if vm.tr.depth >= vm.x.frames.len() { return }
@@ -1299,7 +1328,7 @@ pub fn Vm.trace_compile(mut vm: Vm) needs { Native } {
     if ways == 0 && vm.tr.loop_at != 0 { vm.tr.why = "no way out"; return }
     let at: Vec<u8> = []
     if vm.tr.places(last, given) is .Some(p) { at = p.clone() } else { vm.tr.why = "too many values"; return }
-    let o = Out { j: Asm.new((vm.jit.used + 63) & ~63u64), ir: vm.tr.ir.clone(), at, last, outs: [], cold: [], pool: [], whole: [], kept: 0, packed: vm.t.packed, ways: Vec.filled<u32>(vm.tr.snaps.len() * 2, NONE), goes: Vec.filled<bool>(vm.tr.ir.len(), false), given }
+    let o = Out { j: Asm.new((vm.jit.used + 63) & ~63u64), ir: vm.tr.ir.clone(), at, last, outs: [], cold: [], pool: [], whole: [], kept: 0, packed: vm.t.packed, ways: Vec.filled<u32>(vm.tr.snaps.len() * 2, NONE), goes: Vec.filled<bool>(vm.tr.ir.len(), false), given, near: vm.tr.near(last, at) }
     for i in 1..o.ir.len() { if o.ir[i].op == IR_PHI { o.goes[o.ir[i].a] = true } }
     let id = vm.traces.len()
     let objects = false
@@ -1333,7 +1362,7 @@ pub fn Vm.trace_compile(mut vm: Vm) needs { Native } {
                 o.give_back()
                 o.j.far(0xe9, vm.jat[vm.tr.pc].to_u64())
             } else { let l = o.way(snap | UNCOUNTED); o.j.jmp(l) }
-        } else { o.one(i); o.overwrote(i) }
+        } else { o.one(i); if vm.tr.from != 0 { o.overwrote(i) } }
     }
     if o.ir[o.ir.len() - 1].op != IR_LINK {
         // A few rounds in a row for each look at whether to stop.
@@ -1358,6 +1387,7 @@ pub fn Vm.trace_compile(mut vm: Vm) needs { Native } {
         let (l, which) = o.outs[k]
         let snap = which & ~UNCOUNTED
         o.j.bind(l)
+        for r in vm.tr.held(snap) { if o.near[r] { o.j.mov(o.at[r], RAX); o.j.shift(true, 5, o.at[r], 6) } }
         // Straight to the function's own code, if nothing has to be made for that.
         let first = vm.tr.snaps[snap].pc == vm.tr.head
         if plain(vm.tr.ir, vm.tr.snaps, snap) {

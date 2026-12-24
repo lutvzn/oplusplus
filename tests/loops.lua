@@ -505,3 +505,40 @@ do
   local co = coroutine.create(function(a, b) while true do local function deep(n) if n == 0 then a, b = coroutine.yield(a + b, a - b) else deep(n - 1) end end deep(a % 9) end end)
   local u = 0 for i = 1, 3000 do local ok, x, y = coroutine.resume(co, i, i // 3) u = (u * 3 + x - y) % 1000003 if i % 500 == 0 then collectgarbage() end end print(u)
 end
+
+-- Rows of a table that are too short, of another type or with a metatable in the middle of a loop.
+do
+  local rows = {}
+  for i = 1, 200 do local r = {} for j = 1, 8 do r[j] = i * j + 0.5 end rows[i] = r end
+  local function sum(j) local s = 0 for i = 1, #rows do local v = rows[i][j] if v then s = s + v end end return s end
+  for j = 1, 9 do print(sum(j)) end
+  for i = 50, 200, 50 do rows[i] = setmetatable({ 1 }, { __index = function(t, k) return #t * k + i end }) end
+  for j = 1, 9 do print(sum(j)) end
+  for i = 30, 200, 7 do rows[i][3] = i end
+  for j = 1, 9 do print(sum(j)) end
+  rows[120] = "text"
+  for j = 1, 3 do print(sum(j)) end
+  rows[121] = 5
+  print(pcall(sum, 2))
+end
+
+-- Coroutines between whose switches a hook is set, the stack grows, others are made and the collector runs.
+do
+  local seen = 0
+  local function count(co) debug.sethook(co, function() seen = seen + 1 end, "", 1) end
+  local function deep(n) if n == 0 then return coroutine.yield(1) end return 1 + deep(n - 1) end
+  local s, extra = 0, {}
+  local co = coroutine.create(function() for i = 1, 4000 do s = s + (i % 500 == 0 and deep(i // 20) or coroutine.yield(i)) end return "done" end)
+  local other = coroutine.wrap(function() while true do coroutine.yield(select("#", table.unpack({}, 1, 150))) end end)
+  local ok, v = coroutine.resume(co)
+  for i = 1, 6000 do
+    if coroutine.status(co) == "dead" then break end
+    if i % 7 == 0 then s = s + other() end
+    if i == 1500 then count(co) elseif i == 1503 then debug.sethook(co) end
+    if i % 400 == 0 then extra[#extra + 1] = coroutine.wrap(function(...) local t = { ... } while true do t[1] = t[1] + coroutine.yield(t[1]) end end) extra[#extra](i) end
+    if i % 900 == 0 then collectgarbage() end
+    for k = 1, #extra do s = s + extra[k](1) end
+    ok, v = coroutine.resume(co, i)
+  end
+  print(ok, v, s, seen > 0, coroutine.status(co))
+end
