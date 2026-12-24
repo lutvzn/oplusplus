@@ -172,7 +172,7 @@ fn Trace.stop(mut t: Trace, why: str) { if t.on { t.on = false; t.why = why.clon
 
 fn Trace.raw(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
     let snap: u32 = NONE
-    if guards(op) {
+    if guards(op) || (op == IR_IDIV && k == 1) {
         let s = Snap { pc: t.pc, at: t.ir.len().to_u32(), slots: [], levels: t.levels.clone(), open: t.open }
         for i in 0..t.now.len() { if t.now[i] != 0 { s.slots.push((i.to_u32(), t.now[i])) } }
         t.snaps.push(move s)
@@ -240,6 +240,14 @@ fn Trace.emit(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
             let (p, q) = (x.k.to_i64(), y.k.to_i64())
             if !(match op { IR_LT => p < q, IR_LE => p <= q, IR_GE => p >= q, _ => p > q }) { t.stop("never so") }
             return 0
+        }
+        // The floor of i / n is i // n, as long as `i` is exact as a float: `k` = 1 has that looked at.
+        IR_FLOOR if x.op == IR_DIV && t.ir[x.a].op == IR_FLOAT && t.ir[x.b].op == IR_K => {
+            let n = std.f64.from_bits(t.ir[x.b].k)
+            if n >= 1.0 && n < 2147483648.0 && std.f64.floor(n) == n {
+                let c = t.k(Value.int(std.f64.to_i64(n)))
+                return t.emit(IR_IDIV, INT, t.ir[x.a].a, c, 1)
+            }
         }
         IR_SLEN if x.op == IR_SNEW => return t.ir[x.b].b,
         // A new table is not any that was there before.
@@ -322,7 +330,7 @@ fn Trace.emit(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
             while i > 1 {
                 i -= 1
                 let o = t.ir[i]
-                if o.op == op && o.t.to_u32() == ty && o.a == a && o.b == b && o.k == k { return i.to_u32() }
+                if o.op == op && o.t.to_u32() == ty && o.a == a && o.b == b && (o.k == k || (op == IR_IDIV && k == 0)) { return i.to_u32() }
                 if op == IR_THERE && (o.op == IR_LOAD || o.op == IR_STORE) && o.a == a { return 0 }
                 if (op == IR_LEN || op == IR_ALEN) && o.op == IR_PUSH { break }
                 if (op == IR_META && o.op == IR_SETMETA && !t.new_table(o.a)) || (op == IR_LACKS && o.op == IR_NEWKEY && !t.new_table(o.a) && o.k == k) { break }

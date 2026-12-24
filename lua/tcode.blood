@@ -11,7 +11,7 @@ pub const ROUNDS: u64 = 64
 priv const MORE_ROUNDS: u64 = 61
 priv const TRIES: u32 = 4
 /// After how many times a way out gets code of its own.
-pub const HOT_EXIT: u32 = 60
+pub const HOT_EXIT: u32 = 25
 /// In `Out.outs`: leaving here says nothing about the loop.
 priv const UNCOUNTED: u32 = 1 << 31
 /// The last two belong to the function around the loop: `area` keeps what they had.
@@ -21,8 +21,9 @@ priv const KEEP: u64 = 36
 /// A loop's code: what `trace_exit` needs of it.
 pub struct Done { pub ir: Vec<Ins>, pub snaps: Vec<Snap>, pub at: Vec<u8>, pub head: u32, pub fails: u32, pub hits: u32, pub root: bool, pub code: u32, pub old: bool, pub deep: u8, pub protos: Vec<u32>, pub fixed: Vec<u32> }
 
-/// `kept` is the value whose copy is in xmm15 all through the loop, or 0. `cold` has divisions that need `floor_div`: where from, where to, by what, and whether for the rest.
-priv struct Out { j: Asm, ir: Vec<Ins>, at: Vec<u8>, last: Vec<u32>, outs: Vec<(u32, u32)>, cold: Vec<(u32, u32, u64, bool)>, pool: Vec<(u32, u64)>, whole: Vec<(u32, u64, u64)>, kept: u64, packed: bool }
+/// `kept` is the value whose copy is in xmm15 all through the loop, or 0. `cold` has divisions that need `floor_div`: where from, where to, by what, whether for the rest, the registers, and the way out for what is not exact as a float. `ways` has the label of each in `outs`,
+/// twice for each snapshot, and `goes` which values are others in the next round. `given` has the registers from `Vm.given`.
+priv struct Out { j: Asm, ir: Vec<Ins>, at: Vec<u8>, last: Vec<u32>, outs: Vec<(u32, u32)>, cold: Vec<(u32, u32, u64, bool, u8, u8, u32)>, pool: Vec<(u32, u64)>, whole: Vec<(u32, u64, u64)>, kept: u64, packed: bool, ways: Vec<u32>, goes: Vec<bool>, given: Vec<u8> }
 
 priv fn area(x: u64) -> i64 { VM_AREA + x.to_i64() * 8 }
 priv fn slot_at(k: u64) -> i64 { k.to_i64() * 16 - 128 }
@@ -114,10 +115,12 @@ fn Vm.trim_snaps(mut vm: Vm) {
     let n = vm.tr.ir.len()
     let moves = Vec.filled<bool>(n, false)
     for i in 1..n { if vm.tr.ir[i].op == IR_PHI { moves[vm.tr.ir[i].a] = true } }
+    let at: u32 = NONE
+    let dead: [bool; 256] = [false; 256]
     for s in 0..vm.tr.snaps.len() {
         let k = vm.tr.snaps[s].levels.len()
         let o: u64 = if k == 0 { 0 } else { vm.tr.snaps[s].levels[k - 1].base.to_u64() }
-        let dead = vm.dead_regs(vm.tr.snaps[s].pc.to_u64())
+        if vm.tr.snaps[s].pc != at { at = vm.tr.snaps[s].pc; dead = vm.dead_regs(at.to_u64()) }
         let keep: Vec<(u32, u32)> = []
         for i in 0..vm.tr.snaps[s].slots.len() {
             let (slot, r) = vm.tr.snaps[s].slots[i]
@@ -180,8 +183,11 @@ priv fn Trace.lives(t: Trace, mut last: Vec<u32>) -> str {
     let n = t.ir.len()
     let end = n.to_u32()
     for _i in 0..n { last.push(0) }
-    for i in 1..n {
+    for back in 1..n {
+        let i = n - back
         let x = t.ir[i]
+        // Nothing needs it.
+        if last[i] == 0 && x.op >= IR_ADD && x.op <= IR_FLOAT && x.snap == NONE { continue }
         let at = if x.op == IR_PHI { end } else { i.to_u32() }
         for r in t.reads(x) {
             if r == 0 { continue }
@@ -210,7 +216,7 @@ priv fn Trace.lives(t: Trace, mut last: Vec<u32>) -> str {
     ""
 }
 
-priv fn Trace.places(t: Trace, last: Vec<u32>) -> Option<Vec<u8>> {
+priv fn Trace.places(t: Trace, last: Vec<u32>, given: Vec<u8>) -> Option<Vec<u8>> {
     let at: Vec<u8> = Vec.filled<u8>(t.ir.len(), 0)
     let taken: Vec<bool> = Vec.filled<bool>(SPILL.to_u64() + SPILLS, false)
     let n = t.ir.len()
@@ -242,6 +248,11 @@ priv fn Trace.places(t: Trace, last: Vec<u32>) -> Option<Vec<u8>> {
         let from = std.num.max(i.to_u32(), t.loop_at)
         if last[i] > from { long[i] = last[i] - from }
     }
+    // Until when each register has something that is still to be taken from it.
+    let hold: [u64; 32] = [0; 32]
+    for i in 1..n { if last[i] > 0 && given[i] != 0 { hold[given[i]] = i } }
+    let calls: Vec<u64> = []
+    for i in 1..n { if t.ir[i].op == IR_CMATH { calls.push(i) } }
     // The value in each place, 0 if there are two.
     let who: Vec<u32> = Vec.filled<u32>(SPILL.to_u64() + SPILLS, 0)
     let deep = SPILL.to_u64()
@@ -258,10 +269,26 @@ priv fn Trace.places(t: Trace, last: Vec<u32>) -> Option<Vec<u8>> {
             // It goes round: right where the next round has it.
             if was != 0 && !goes[was] && i > t.loop_at.to_u64() && own && at[was] != 0 && read[was] <= i.to_u32() && !(x.b == was && x.a != was) && last[was] > i.to_u32() { at[i] = at[was]; }
             let both = at[i] != 0
+            // Whether a C function runs while it is needed.
+            let over = false
+            for c in calls { if c > i && c < last[i].to_u64() { over = true } }
             if both { p = at[i] }
-            else if x.t.to_u32() == FLT { for r in 18..32 { if !taken[r] { p = r.to_u8(); break } } }
-            else { for r in GPRS { if !taken[r] { p = r; break } } }
-            if p == 0 {
+            // Rather memory for what the loop itself does not need.
+            else if over && i < t.loop_at.to_u64() && uses[i] < 64 && last[i].to_u64() == n {}
+            // Right where the operand was: no copy.
+            else if early && at[x.a] < 32 && (at[x.a] >= 16) == (x.t.to_u32() == FLT) { p = at[x.a] }
+            else if given[i] != 0 && !taken[given[i]] && !over { p = given[i] }
+            else if x.t.to_u32() == FLT {
+                for r in 18..32 { if !taken[r] && hold[r] <= i { p = r.to_u8(); break } }
+                if p == 0 { for r in 18..32 { if !taken[r] { p = r.to_u8(); break } } }
+            }
+            else {
+                // C functions leave these three alone.
+                if over { for r in [R15, R14, R13] { if !taken[r] { p = r; break } } }
+                if p == 0 { for r in GPRS { if !taken[r] && hold[r] <= i { p = r; break } } }
+                if p == 0 { for r in GPRS { if !taken[r] { p = r; break } } }
+            }
+            if p == 0 && !(over && uses[i] < 64) {
                 // The one that is worth a register least goes to memory, for all of its time, unless that is this one.
                 let v = i.to_u32()
                 for r in 2..32 {
@@ -325,7 +352,13 @@ priv fn Out.keep(mut o: Out, i: u64, reg: u8, float: bool) {
     if p < SPILL { return }
     if float { o.j.m(0xf2, false, 0x0f11, reg, RBX, area(p.to_u64())) } else { o.j.st(RBX, area(p.to_u64()), reg) }
 }
-priv fn Out.leave(mut o: Out, cc: u8, snap: u32) { let l = o.j.label(); o.j.jcc(cc, l); o.outs.push((l, snap)) }
+priv fn Out.leave(mut o: Out, cc: u8, snap: u32) { let l = o.way(snap); o.j.jcc(cc, l) }
+/// Each round has the same ways out.
+priv fn Out.way(mut o: Out, which: u32) -> u32 {
+    let at = (which & ~UNCOUNTED).to_u64() * 2 + (if which & UNCOUNTED == 0 { 0 } else { 1 })
+    if o.ways[at] == NONE { let l = o.j.label(); o.ways[at] = l; o.outs.push((l, which)) }
+    o.ways[at]
+}
 
 /// Whether instruction `i` is a node whose value is loaded right away.
 priv fn Out.loads_next(o: Out, i: u64) -> bool { o.ir[i].op == IR_NODE && i + 1 < o.ir.len() && o.ir[i + 1].op == IR_LOAD && o.ir[i + 1].a.to_u64() == i }
@@ -489,13 +522,23 @@ priv fn Out.one(mut o: Out, i: u64) {
     let int = x.t.to_u32() == INT
     match x.op {
         IR_SLOT => {
-            o.j.mi(false, X_CMP, RBP, slot_at(x.k) + 8, x.t.to_i64())
-            o.leave(CC_NE, x.snap)
+            if o.given[i] != 0 { if o.at[i] != 0 { o.move_to(o.at[i], o.given[i]) }; return }
+            if x.snap != NONE {
+                o.j.mi(false, X_CMP, RBP, slot_at(x.k) + 8, x.t.to_i64())
+                o.leave(CC_NE, x.snap)
+            }
             o.load(i, RBP, slot_at(x.k))
         }
         IR_ADD | IR_SUB | IR_MUL if int => {
             if o.at[i] == 0 { return }
             let d = o.dest(i, RAX)
+            if x.op == IR_SUB && o.ir[x.a].op == IR_K && o.ir[x.a].k == 0 {
+                let b = o.gpr(x.b, RAX)
+                if d != b { o.j.mov(d, b) }
+                o.j.r(0, true, 0xf7, 3, d)
+                o.keep(i, d, false)
+                return
+            }
             let a = o.gpr(x.a, RAX)
             let y = o.ir[x.b]
             if x.op == IR_ADD && d != a && y.op == IR_K && fits32(y.k.to_i64()) { o.j.lea(d, a, y.k.to_i64()); o.keep(i, d, false); return }
@@ -545,13 +588,13 @@ priv fn Out.one(mut o: Out, i: u64) {
             }
             let by = o.ir[x.b].k
             let a = o.gpr(x.a, RAX)
-            if a != RAX { o.j.mov(RAX, a) }
             let d = o.dest(i, RDX)
             if by & (by - 1) == 0 && by <= 1 << 30 {
                 let n: u8 = 0
                 while (1u64 << n) < by { n += 1 }
-                if mod { o.j.ri(true, X_AND, RAX, (by - 1).to_i64()) } else if n > 0 { o.j.shift(true, 7, RAX, n) }
-                o.j.mov(d, RAX)
+                if x.k == 1 { o.exact(a, x.snap) }
+                if d != a { o.j.mov(d, a) }
+                if mod { o.j.ri(true, X_AND, d, (by - 1).to_i64()) } else if n > 0 { o.j.shift(true, 7, d, n) }
                 o.keep(i, d, false)
                 return
             }
@@ -560,17 +603,23 @@ priv fn Out.one(mut o: Out, i: u64) {
                 // See `Gen.whole_div`.
                 let e: u8 = 0
                 while (1u64 << e) < by { e += 1 }
-                o.j.mov(RDX, RAX)
+                o.j.mov(RDX, a)
                 o.j.shift(true, 5, RDX, 31)
                 o.j.jcc(CC_NE, wide)
                 o.j.movi(RDX, (1u64 << (31 + e)) / by + 1)
-                o.j.r(0, true, 0x0faf, RDX, RAX)
+                o.j.r(0, true, 0x0faf, RDX, a)
                 o.j.shift(true, 5, RDX, 31 + e)
-                if mod { o.j.r(0, true, 0x69, RDX, RDX); o.j.i32(by.to_i64()); o.j.rr(true, X_SUB, RAX, RDX) } else { o.j.mov(RAX, RDX) }
+                // The rest is what the product is short of `a`: negative first.
+                if mod { o.j.r(0, true, 0x69, RDX, RDX); o.j.i32(by.to_i64()); if d == RDX { o.j.r(0, true, 0xf7, 3, d); o.j.rr(true, X_ADD, d, a) } else { if d != a { o.j.mov(d, a) }; o.j.rr(true, X_SUB, d, RDX) } }
+                else if d != RDX { o.j.mov(d, RDX) }
                 o.j.bind(done)
-                o.cold.push((wide, done, by, mod))
-            } else { o.floor_div(by, mod) }
-            o.j.mov(d, RAX)
+                o.cold.push((wide, done, by, mod, a, d, if x.k == 1 { x.snap } else { NONE }))
+            } else {
+                if a != RAX { o.j.mov(RAX, a) }
+                if x.k == 1 { o.exact(RAX, x.snap) }
+                o.floor_div(by, mod)
+                o.j.mov(d, RAX)
+            }
             o.keep(i, d, false)
         }
         IR_FLOAT => {
@@ -849,27 +898,33 @@ priv fn Out.one(mut o: Out, i: u64) {
             if o.at[i] == 0 { return }
             let d = o.dest(i, RAX)
             let a = o.gpr(x.a, RAX)
-            if a != d { o.j.mov(d, a) }
-            o.j.mov(RCX, d)
-            o.j.shift(true, 7, RCX, 63)
-            o.j.rr(true, X_XOR, d, RCX)
-            o.j.rr(true, X_SUB, d, RCX)
+            if a == d { o.j.mov(RCX, a); a = RCX } else { o.j.mov(d, a) }
+            // The number itself again if this was not less than 0.
+            o.j.r(0, true, 0xf7, 3, d)
+            o.j.r(0, true, 0x0f48, d, a)
             o.keep(i, d, false)
         }
         IR_ABS | IR_NEG => {
             if o.at[i] == 0 { return }
             let a = o.xmm(x.a, 0)
-            o.j.r(0x66, true, 0x0f7e, a, RAX)
-            // btr or btc rax, 63: the sign.
-            o.j.r(0, true, 0x0fba, if x.op == IR_ABS { 6 } else { 7 }, RAX); o.j.b(63)
+            let sign = o.number(if x.op == IR_ABS { ~0u64 >> 1 } else { 1 << 63 })
             let d = o.dest(i, 0)
-            o.j.r(0x66, true, 0x0f6e, d, RAX)
+            if d != a { o.j.r(0, false, 0x0f28, d, a) }
+            o.j.rip(0xf2, 0x0f10, 1, sign)
+            o.j.r(0x66, false, if x.op == IR_ABS { 0x0f54 } else { 0x0f57 }, d, 1)
             o.keep(i, d, true)
         }
         IR_MAX | IR_MIN if int => {
             if o.at[i] == 0 { return }
             let d = o.dest(i, RAX)
             let a = o.gpr(x.a, RAX)
+            if a != d && o.ir[x.b].op == IR_K && fits32(o.ir[x.b].k.to_i64()) {
+                o.j.movi(d, o.ir[x.b].k)
+                o.j.ri(true, X_CMP, a, o.ir[x.b].k.to_i64())
+                o.j.r(0, true, if x.op == IR_MAX { 0x0f4f } else { 0x0f4c }, d, a)
+                o.keep(i, d, false)
+                return
+            }
             if a != d { o.j.mov(d, a) }
             let b = o.gpr(x.b, RCX)
             o.j.rr(true, X_CMP, d, b)
@@ -983,6 +1038,15 @@ priv fn Out.one(mut o: Out, i: u64) {
         // What never gets made.
         _ => {}
     }
+}
+
+/// Leaves if the integer in `a` is not between -2^53 and 2^53. Changes rdx.
+priv fn Out.exact(mut o: Out, a: u8, snap: u32) {
+    o.j.mov(RDX, a)
+    o.j.shift(true, 7, RDX, 63)
+    o.j.rr(true, X_XOR, RDX, a)
+    o.j.shift(true, 5, RDX, 53)
+    o.leave(CC_NE, snap)
 }
 
 /// rax = rax // `by`, or the rest of that, for a positive `by`; 0 is for what rcx has.
@@ -1162,8 +1226,9 @@ pub fn Vm.trace_end(mut vm: Vm) needs { Native } {
         let i = vm.tr.from - 1
         if i.to_u64() >= vm.side.len() { return }
         if vm.side[i] == 0 {
-            vm.side_tries[i] += 1
-            vm.hits[i] = if vm.side_tries[i] < 4 { 0 - (HOT_EXIT << vm.side_tries[i]) } else { 1 << 31 }
+            // What comes after leaves the function: that will not change.
+            vm.side_tries[i] = if vm.tr.why == "return" { TRIES.to_u8() } else { vm.side_tries[i] + 1 }
+            vm.hits[i] = if vm.side_tries[i] < TRIES { 0 - (HOT_EXIT << vm.side_tries[i]) } else { 1 << 31 }
         } else if vm.tr.depth < vm.x.frames.len() {
             let f = vm.x.frames[vm.tr.depth]
             if f.kind == K_LUA { vm.keep_traced(vm.clos[f.cl].proto.to_u64()) }
@@ -1224,6 +1289,7 @@ pub fn Vm.trace_compile(mut vm: Vm) needs { Native } {
     }
     vm.trim_snaps()
     vm.tr.thin()
+    let given = vm.given(parent)
     let last: Vec<u32> = []
     let why = vm.tr.lives(mut last)
     if why != "" { vm.tr.why = why; return }
@@ -1232,8 +1298,9 @@ pub fn Vm.trace_compile(mut vm: Vm) needs { Native } {
     for i in vm.tr.loop_at.to_u64() + 1..vm.tr.ir.len() { if vm.tr.ir[i].snap != NONE { ways += 1 } }
     if ways == 0 && vm.tr.loop_at != 0 { vm.tr.why = "no way out"; return }
     let at: Vec<u8> = []
-    if vm.tr.places(last) is .Some(p) { at = p.clone() } else { vm.tr.why = "too many values"; return }
-    let o = Out { j: Asm.new((vm.jit.used + 63) & ~63u64), ir: vm.tr.ir.clone(), at, last, outs: [], cold: [], pool: [], whole: [], kept: 0, packed: vm.t.packed }
+    if vm.tr.places(last, given) is .Some(p) { at = p.clone() } else { vm.tr.why = "too many values"; return }
+    let o = Out { j: Asm.new((vm.jit.used + 63) & ~63u64), ir: vm.tr.ir.clone(), at, last, outs: [], cold: [], pool: [], whole: [], kept: 0, packed: vm.t.packed, ways: Vec.filled<u32>(vm.tr.snaps.len() * 2, NONE), goes: Vec.filled<bool>(vm.tr.ir.len(), false), given }
+    for i in 1..o.ir.len() { if o.ir[i].op == IR_PHI { o.goes[o.ir[i].a] = true } }
     let id = vm.traces.len()
     let objects = false
     for i in 1..o.ir.len() { if (o.ir[i].op == IR_SETUP || (o.ir[i].op == IR_STORE && o.ir[o.ir[i].a].op != IR_NEWKEY)) && o.ir[o.ir[i].b].t.to_u32() >= STR { objects = true } }
@@ -1261,12 +1328,12 @@ pub fn Vm.trace_compile(mut vm: Vm) needs { Native } {
         else if o.ir[i].op == IR_LINK {
             o.j.rm(true, X_CMP, RBX, RBX, VM_STOP)
             o.leave(CC_E, snap | UNCOUNTED)
-            if vm.tr.simple(snap) {
+            if simple(vm.tr.ir, vm.tr.snaps, snap) {
                 o.put_slots(vm.tr.snaps[snap])
                 o.give_back()
                 o.j.far(0xe9, vm.jat[vm.tr.pc].to_u64())
-            } else { let l = o.j.label(); o.j.jmp(l); o.outs.push((l, snap | UNCOUNTED)) }
-        } else { o.one(i) }
+            } else { let l = o.way(snap | UNCOUNTED); o.j.jmp(l) }
+        } else { o.one(i); o.overwrote(i) }
     }
     if o.ir[o.ir.len() - 1].op != IR_LINK {
         // A few rounds in a row for each look at whether to stop.
@@ -1282,7 +1349,7 @@ pub fn Vm.trace_compile(mut vm: Vm) needs { Native } {
         o.j.jcc(CC_NE, body)
         o.j.jmp(top)
     }
-    for k in 0..o.cold.len() { let (l, back, by, mod) = o.cold[k]; o.j.bind(l); o.floor_div(by, mod); o.j.jmp(back) }
+    for k in 0..o.cold.len() { let (l, back, by, mod, a, d, snap) = o.cold[k]; o.j.bind(l); if snap != NONE { o.exact(a, snap) }; if a != RAX { o.j.mov(RAX, a) }; o.floor_div(by, mod); o.j.mov(d, RAX); o.j.jmp(back) }
     let hits = vm.hits.len().to_u32()
     for _i in 0..vm.tr.snaps.len() { vm.hits.push(0 - HOT_EXIT); vm.side.push(0); vm.side_tries.push(0) }
     let hot: Vec<(u32, u32)> = []
@@ -1290,15 +1357,10 @@ pub fn Vm.trace_compile(mut vm: Vm) needs { Native } {
     for k in 0..o.outs.len() {
         let (l, which) = o.outs[k]
         let snap = which & ~UNCOUNTED
-        // Each round has the same ways out.
-        let made = false
-        for m in 0..k { if o.outs[m].1 == which { made = true } }
-        if made { continue }
         o.j.bind(l)
-        for m in k + 1..o.outs.len() { if o.outs[m].1 == which { o.j.bind(o.outs[m].0) } }
         // Straight to the function's own code, if nothing has to be made for that.
         let first = vm.tr.snaps[snap].pc == vm.tr.head
-        if vm.tr.plain(snap) {
+        if plain(vm.tr.ir, vm.tr.snaps, snap) {
             o.put_slots(vm.tr.snaps[snap])
                 o.give_back()
             if which == snap {
@@ -1369,19 +1431,55 @@ pub fn Vm.trace_compile(mut vm: Vm) needs { Native } {
     }
     vm.traces.push(Done { ir: vm.tr.ir.clone(), snaps: vm.tr.take_snaps(), at: o.at.clone(), head: vm.tr.head, fails: 0, hits, root: vm.tr.from == 0, code: from.to_u32(), old: false, deep: if vm.tr.from == 0 { 0 } else { vm.traces[parent].deep + 1 }, protos: vm.tr.protos.clone(), fixed: vm.tr.fixed.clone() })
 }
+/// The code after way out `tr.from` begins with what loop `parent` knows and has there. Takes out the guards which that makes
+/// certain, and says for each value from the stack which register it is still in, or 0.
+fn Vm.given(mut vm: Vm, parent: u64) -> Vec<u8> {
+    let given: Vec<u8> = Vec.filled<u8>(vm.tr.ir.len(), 0)
+    if vm.tr.from == 0 { return given }
+    let s = vm.tr.from - 1 - vm.traces[parent].hits
+    let from = vm.traces[parent].snaps[s].at.to_u64()
+    let dead = vm.dead_regs(vm.traces[parent].snaps[s].pc.to_u64())
+    let n = vm.traces[parent].ir.len()
+    let calls = false
+    if !plain(vm.traces[parent].ir, vm.traces[parent].snaps, s) { return given }
+    for k in 1..n { if vm.traces[parent].ir[k].op == IR_CMATH { calls = true } }
+    for i in 1..vm.tr.ir.len() {
+        let x = vm.tr.ir[i]
+        if x.op != IR_SLOT { continue }
+        let r: u64 = 0
+        let sure = true
+        for k in 0..vm.traces[parent].snaps[s].slots.len() { let (slot, v) = vm.traces[parent].snaps[s].slots[k]; if slot.to_u64() == x.k { r = v.to_u64() } }
+        if r == 0 && x.k < 256 && !dead[x.k] {
+            // Not changed since that came in; still in its register if nothing else ever was there.
+            for k in 1..from { let y = vm.traces[parent].ir[k]; if y.op == IR_SLOT && y.k == x.k { r = k } }
+            sure = !calls
+            if r != 0 { for k in 1..n { if k != r && vm.traces[parent].at[k] == vm.traces[parent].at[r] { sure = false } } }
+        }
+        if r == 0 || vm.traces[parent].ir[r].t != x.t { continue }
+        vm.tr.ir[i].snap = NONE
+        let p = vm.traces[parent].at[r]
+        if sure && p < 32 && p != R13 && p != R14 { given[i] = p }
+    }
+    given
+}
+/// What instruction `i` made is in a register that a value from the stack was to be taken from.
+priv fn Out.overwrote(mut o: Out, i: u64) {
+    let p = o.at[i]
+    for k in i + 1..o.ir.len() { if o.given[k] != 0 && (o.ir[i].op == IR_CMATH || (o.given[k] == p && o.given[i] != p)) { o.given[k] = 0 } }
+}
 /// Whether instruction `pc` starts a loop that has its own code.
 pub fn Vm.traced(vm: Vm, pc: u64) -> bool {
     for i in 0..vm.traces.len() { if vm.traces[i].root && !vm.traces[i].old && vm.traces[i].head.to_u64() == pc && vm.jat[pc] != 0 { return true } }
     false
 }
 /// Whether leaving at this snapshot only has to put values on the stack. Not after a Ctrl-C, which the interpreter sees to.
-priv fn Trace.plain(t: Trace, snap: u32) -> bool {
-    let op = t.ir[t.snaps[snap].at].op
-    op != IR_LOOP && op != IR_LINK && t.simple(snap)
+priv fn plain(ir: Vec<Ins>, snaps: Vec<Snap>, snap: u32) -> bool {
+    let op = ir[snaps[snap].at].op
+    op != IR_LOOP && op != IR_LINK && simple(ir, snaps, snap)
 }
-priv fn Trace.simple(t: Trace, snap: u32) -> bool {
-    if t.snaps[snap].levels.len() > 0 || t.snaps[snap].open != 0 { return false }
-    for i in 0..t.snaps[snap].slots.len() { if t.ir[t.snaps[snap].slots[i].1].op == IR_NEW || t.ir[t.snaps[snap].slots[i].1].op == IR_SNEW { return false } }
+priv fn simple(ir: Vec<Ins>, snaps: Vec<Snap>, snap: u32) -> bool {
+    if snaps[snap].levels.len() > 0 || snaps[snap].open != 0 { return false }
+    for i in 0..snaps[snap].slots.len() { if ir[snaps[snap].slots[i].1].op == IR_NEW || ir[snaps[snap].slots[i].1].op == IR_SNEW { return false } }
     true
 }
 /// Puts on the stack what a snapshot has there.
@@ -1389,13 +1487,11 @@ priv fn Out.put_slots(mut o: Out, s: Snap) {
     for n in 0..s.slots.len() {
         let (slot, r) = s.slots[n]
         let y = o.ir[r]
-        if y.op == IR_SLOT && y.k == slot.to_u64() && !o.moves(r) { continue }
+        if y.op == IR_SLOT && y.k == slot.to_u64() && !o.goes[r] { continue }
         o.store(r, RBP, slot_at(slot.to_u64()))
         o.j.stwi(RBP, slot_at(slot.to_u64()) + 8, y.t.to_i64())
     }
 }
-/// Whether value `r` is another one in the next round.
-priv fn Out.moves(o: Out, r: u32) -> bool { for i in 1..o.ir.len() { if o.ir[i].op == IR_PHI && o.ir[i].a == r { return true } }; false }
 fn Trace.take_snaps(mut t: Trace) -> Vec<Snap> { let s: Vec<Snap> = []; std.mem.swap(mut s, mut t.snaps); s }
 
 /// The value that instruction `r` had when guard number `limit` failed; makes the tables that the loop did without.

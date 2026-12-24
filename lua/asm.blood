@@ -83,56 +83,58 @@ pub fn Asm.here(mut j: Asm) -> u32 { let l = j.label(); j.bind(l); l }
 
 pub fn Asm.b(mut j: Asm, x: u8) { j.buf.push(x) }
 @overflow(wrap)
-pub fn Asm.i32(mut j: Asm, v: i64) { for k in 0..4 { j.buf.push((v.to_u64() >> (k * 8)).to_u8()) } }
-@overflow(wrap)
-pub fn Asm.i64(mut j: Asm, v: u64) { for k in 0..8 { j.buf.push((v >> (k * 8)).to_u8()) } }
+pub fn Asm.i32(mut j: Asm, v: i64) { j.buf.push_u32_le(v.to_u32()) }
+pub fn Asm.i64(mut j: Asm, v: u64) { j.buf.push_u64_le(v) }
+/// The lowest `n` bytes of `v`: at most 8, in one store.
+priv fn Asm.some(mut j: Asm, v: u64, n: u64) { let to = j.buf.len() + n; j.buf.push_u64_le(v); j.buf.truncate(to) }
 
-priv fn Asm.head(mut j: Asm, pre: u8, w: bool, op: u32, reg: u8, idx: u8, base: u8) {
-    if pre != 0 { j.b(pre) }
+/// Prefixes and opcode, then the `n` bytes in `rest`: at most 3.
+@overflow(wrap)
+priv fn Asm.head(mut j: Asm, pre: u8, w: bool, op: u32, reg: u8, idx: u8, base: u8, rest: u64, n: u64) {
     let rex = (if w { 8u8 } else { 0 }) | (reg >> 3) << 2 | (idx >> 3) << 1 | base >> 3
-    if rex != 0 { j.b(0x40 | rex) }
-    if op > 0xffff { j.b((op >> 16).to_u8()) }
-    if op > 0xff { j.b((op >> 8).to_u8()) }
-    j.b(op.to_u8())
+    let v = rest
+    let k = n
+    v = v << 8 | (op & 0xff).to_u64(); k += 1
+    if op > 0xff { v = v << 8 | (op >> 8 & 0xff).to_u64(); k += 1 }
+    if op > 0xffff { v = v << 8 | (op >> 16).to_u64(); k += 1 }
+    if rex != 0 { v = v << 8 | (0x40 | rex).to_u64(); k += 1 }
+    if pre != 0 { v = v << 8 | pre.to_u64(); k += 1 }
+    j.some(v, k)
 }
 
 /// An instruction on `reg` and `[base + d]`. `op` holds its 1 to 3 opcode bytes.
 pub fn Asm.m(mut j: Asm, pre: u8, w: bool, op: u32, reg: u8, base: u8, d: i64) {
-    j.head(pre, w, op, reg, 0, base)
     let lo = base & 7
     let mode: u8 = if d == 0 && lo != 5 { 0 } else if d >= -128 && d < 128 { 0x40 } else { 0x80 }
-    j.b(mode | (reg & 7) << 3 | lo)
-    if lo == 4 { j.b(0x24) }
-    if mode == 0x40 { j.b((d & 0xff).to_u8()) } else if mode == 0x80 { j.i32(d) }
+    let rest = (mode | (reg & 7) << 3 | lo).to_u64()
+    let n: u64 = 1
+    if lo == 4 { rest = rest | 0x2400; n = 2 }
+    if mode == 0x40 { rest = rest | (d & 0xff).to_u64() << (n * 8); n += 1 }
+    j.head(pre, w, op, reg, 0, base, rest, n)
+    if mode == 0x80 { j.i32(d) }
 }
 
 /// The same on `[base + idx << shift]`.
 pub fn Asm.mx(mut j: Asm, pre: u8, w: bool, op: u32, reg: u8, base: u8, idx: u8, shift: u8) {
-    j.head(pre, w, op, reg, idx, base)
     let lo = base & 7
-    j.b((if lo == 5 { 0x44u8 } else { 4 }) | (reg & 7) << 3)
-    j.b(shift << 6 | (idx & 7) << 3 | lo)
-    if lo == 5 { j.b(0) }
+    let one = (if lo == 5 { 0x44u8 } else { 4 }) | (reg & 7) << 3
+    let two = shift << 6 | (idx & 7) << 3 | lo
+    j.head(pre, w, op, reg, idx, base, one.to_u64() | two.to_u64() << 8, if lo == 5 { 3 } else { 2 })
 }
 
 /// The same on `[base + idx + d]`, for a small `d`.
 pub fn Asm.md(mut j: Asm, pre: u8, w: bool, op: u32, reg: u8, base: u8, idx: u8, d: u8) {
-    j.head(pre, w, op, reg, idx, base)
-    j.b(0x44 | (reg & 7) << 3)
-    j.b((idx & 7) << 3 | base & 7)
-    j.b(d)
+    j.head(pre, w, op, reg, idx, base, (0x44 | (reg & 7) << 3).to_u64() | ((idx & 7) << 3 | base & 7).to_u64() << 8 | d.to_u64() << 16, 3)
 }
 
 /// The same on what label `l` stands for.
 pub fn Asm.rip(mut j: Asm, pre: u8, op: u32, reg: u8, l: u32) {
-    j.head(pre, false, op, reg, 0, 0)
-    j.b((reg & 7) << 3 | 5)
+    j.head(pre, false, op, reg, 0, 0, ((reg & 7) << 3 | 5).to_u64(), 1)
     j.fix(l)
 }
 
 pub fn Asm.r(mut j: Asm, pre: u8, w: bool, op: u32, reg: u8, rm: u8) {
-    j.head(pre, w, op, reg, 0, rm)
-    j.b(0xc0 | (reg & 7) << 3 | rm & 7)
+    j.head(pre, w, op, reg, 0, rm, (0xc0 | (reg & 7) << 3 | rm & 7).to_u64(), 1)
 }
 
 // 64-bit loads and stores, then 32-bit ones.
@@ -148,9 +150,9 @@ pub fn Asm.lea(mut j: Asm, a: u8, base: u8, d: i64) { j.m(0, true, 0x8d, a, base
 @overflow(wrap)
 pub fn Asm.movi(mut j: Asm, a: u8, v: u64) {
     if v == 0 { j.r(0, false, 0x31, a, a) }
-    else if v >> 32 == 0 { j.head(0, false, (0xb8 | a & 7).to_u32(), 0, 0, a); j.i32(v.to_i64()) }
+    else if v >> 32 == 0 { j.head(0, false, (0xb8 | a & 7).to_u32(), 0, 0, a, 0, 0); j.i32(v.to_i64()) }
     else if fits32(v.to_i64()) { j.r(0, true, 0xc7, 0, a); j.i32(v.to_i64()) }
-    else { j.head(0, true, (0xb8 | a & 7).to_u32(), 0, 0, a); j.i64(v) }
+    else { j.head(0, true, (0xb8 | a & 7).to_u32(), 0, 0, a, 0, 0); j.i64(v) }
 }
 pub fn fits32(v: i64) -> bool { v >= -0x80000000 && v < 0x80000000 }
 
@@ -168,7 +170,7 @@ pub fn Asm.test(mut j: Asm, w: bool, a: u8) { j.r(0, w, 0x85, a, a) }
 pub fn Asm.shift(mut j: Asm, w: bool, kind: u8, a: u8, n: u8) { j.r(0, w, 0xc1, kind, a); j.b(n) }
 
 pub fn Asm.jmp(mut j: Asm, l: u32) { j.b(0xe9); j.fix(l); j.tail = j.buf.len() }
-pub fn Asm.jcc(mut j: Asm, cc: u8, l: u32) { j.b(0x0f); j.b(0x80 | cc); j.fix(l) }
+pub fn Asm.jcc(mut j: Asm, cc: u8, l: u32) { j.some(0x0f | (0x80 | cc).to_u64() << 8, 2); j.fix(l) }
 pub fn Asm.fix(mut j: Asm, l: u32) { j.fixes.push((j.buf.len().to_u32(), l)); j.i32(0) }
 /// A jump (0xe9) or call (0xe8) to place `to` in the code area.
 @overflow(wrap)
@@ -182,6 +184,6 @@ pub fn Asm.finish(mut j: Asm) {
     for n in 0..j.fixes.len() {
         let (at, l) = j.fixes[n]
         let d = j.labels[l].to_i64() - at.to_i64() - 4
-        for k in 0..4 { j.buf[at.to_u64() + k] = (d.to_u64() >> (k * 8)).to_u8() }
+        j.buf.put_u32_le(at.to_u64(), d.to_u32())
     }
 }

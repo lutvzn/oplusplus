@@ -44,13 +44,16 @@ pub const VM_AREA: i64 = 592
 /// In `Vm.area`: not 0 if the current thread's `Thread.x` is an old copy of `Vm.x`, and the empty one that belongs there.
 priv const VM_COPY: i64 = VM_AREA + 110 * 8
 priv const VM_EMPTY: i64 = VM_AREA + 96 * 8
+/// In `Vm.area`: where the current thread and the one that resumed it probably are.
+priv const VM_CUR_AT: i64 = VM_AREA + 112 * 8
+priv const VM_FROM_AT: i64 = VM_AREA + 113 * 8
 /// In `Vm.area`: `FLOATS`.
 pub const VM_FLOATS: i64 = VM_AREA + 111 * 8
-pub const VM_CONT: i64 = 1488
-pub const VM_HITS: i64 = 1512
-pub const VM_SIDE: i64 = 1536
-pub const VM_ENTS: i64 = 1584
-pub const VM_BLOB: i64 = 1608
+pub const VM_CONT: i64 = 1504
+pub const VM_HITS: i64 = 1528
+pub const VM_SIDE: i64 = 1552
+pub const VM_ENTS: i64 = 1600
+pub const VM_BLOB: i64 = 1624
 pub const VM_DONE: i64 = 32
 /// The highest `rbp` and `r14` that leave room.
 pub const VM_STACK_LIMIT: i64 = 16
@@ -113,7 +116,9 @@ pub const T_LIVE: i64 = 62
 priv const TH_STATUS: i64 = 152
 priv const TH_FROM: i64 = 156
 priv const TH_IDLE: i64 = 178
-priv const TH_SIZE: i64 = 184
+priv const TH_AT: i64 = 184
+priv const TH_BASE: i64 = 192
+priv const TH_SIZE: i64 = 200
 pub const VM_X: i64 = 64
 priv const X_FRAMES: i64 = 24
 /// Two lists of 24 bytes.
@@ -132,7 +137,7 @@ pub const N_SIZE: i64 = 24
 
 /// How much code one state can have, and how often a function or loop runs before it gets any.
 pub const JIT_AREA: u64 = 1 << 25
-pub const JIT_HEAT: u32 = 40
+pub const JIT_HEAT: u32 = 20
 /// The same once the code area has been full: the program keeps making new functions, few of which are worth it.
 priv const JIT_HEAT_LATER: u32 = 400
 /// How often guesses may be wrong before a function is compiled again without them.
@@ -262,7 +267,7 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64) -> Vec<u8> {
     g.exit = j.buf.len()
     j.stw(R14, F_PC, RAX)
     g.done = j.buf.len()
-    j.frame_count()
+    j.frame_count(0)
     j.st(RBX, VM_FRAMES + 8, RAX)
     let clean = j.label()
     j.mi(true, X_CMP, RBX, VM_COPY, 0)
@@ -400,17 +405,11 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64) -> Vec<u8> {
 
     // Goes on in the Lua frame at r14.
     g.resume = j.buf.len()
-    j.load_frame()
-    j.ldw(RAX, R14, F_PC)
-    j.ld(RCX, RBX, VM_JAT)
-    j.mx(0, false, 0x8b, RCX, RCX, RAX, 2)
-    let none = j.label()
-    j.test(false, RCX)
-    j.jcc(CC_E, none)
-    j.rm(true, X_ADD, RCX, RBX, 0)
-    j.r(0, false, 0xff, 4, RCX)
-    j.bind(none)
-    j.far(0xe9, g.exit)
+    j.ldw(RAX, R14, F_BASE)
+    j.shift(true, 4, RAX, 4)
+    j.rm(true, X_ADD, RAX, RBX, VM_STK)
+    j.lea(RBP, RAX, 128)
+    j.go_on(g)
 
     // `Vm.next_random` in rax. Changes rcx, rdi, r8 and r9.
     g.random = j.buf.len()
@@ -436,8 +435,10 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64) -> Vec<u8> {
     j.st(RBX, VM_RNG + 24, R9)
     j.b(0xc3)
 
+    j.align(64)
     g.resume_co = j.buf.len()
     j.switch_code(g, true)
+    j.align(64)
     g.yield_co = j.buf.len()
     j.switch_code(g, false)
 
@@ -918,12 +919,19 @@ pub fn Asm.oper_code(mut j: Asm, g: Jit, object: bool, eq: u64) {
 /// called function's slot in r9d and the wanted results in r10d; for a resume, the new frame's kind in r11d.
 /// Leaves to the interpreter, with nothing changed, unless a plain switch between two Lua functions is all there is.
 /// What it does is `Vm.resume`, or `Vm.yield_vals` and `Vm.back`.
+/// Each address on the way to the other side needs the one before, which adds up. So they are remembered from last
+/// time, and what they should be is only compared: the processor goes on before it knows the answer.
 pub fn Asm.switch_code(mut j: Asm, g: Jit, resume: bool) {
     let no = j.label()
+    // Remembered addresses that turned out to be wrong: where from, where to, the register and the one with the right address.
+    let wrong: Vec<(u32, u32, u8, u8)> = []
     // rdi = the current thread, rsi = the other one, r12d and r15d their numbers.
     j.ldw(R12, RBX, VM_CUR)
-    j.r(0, true, 0x69, RDI, R12); j.i32(TH_SIZE)
-    j.rm(true, X_ADD, RDI, RBX, VM_THRS)
+    j.r(0, true, 0x69, RDX, R12); j.i32(TH_SIZE)
+    j.rm(true, X_ADD, RDX, RBX, VM_THRS)
+    j.ld(RDI, RBX, VM_CUR_AT)
+    j.expect(RDI, RDX, mut wrong)
+    j.st(RDI, TH_BASE, RBP)
     if resume { j.movw(R15, RSI) } else {
         j.test(false, R12)
         j.jcc(CC_E, no)
@@ -931,8 +939,8 @@ pub fn Asm.switch_code(mut j: Asm, g: Jit, resume: bool) {
         j.jcc(CC_NE, no)
         j.ldw(R15, RDI, TH_FROM)
     }
-    j.r(0, true, 0x69, RSI, R15); j.i32(TH_SIZE)
-    j.rm(true, X_ADD, RSI, RBX, VM_THRS)
+    j.r(0, true, 0x69, if resume { RSI } else { RBP }, R15); j.i32(TH_SIZE)
+    j.rm(true, X_ADD, if resume { RSI } else { RBP }, RBX, VM_THRS)
     if resume {
         j.m(0, false, 0x80, X_CMP, RSI, TH_STATUS); j.b(T_YIELDED)
         j.jcc(CC_NE, no)
@@ -944,6 +952,9 @@ pub fn Asm.switch_code(mut j: Asm, g: Jit, resume: bool) {
         j.ri(true, X_ADD, RDX, (SLACK + 256).to_i64())
         j.rm(true, X_CMP, RDX, RSI, 8)
         j.jcc(CC_A, no)
+    } else {
+        j.ld(RSI, RBX, VM_FROM_AT)
+        j.expect(RSI, RBP, mut wrong)
     }
     j.ld(RBP, RSI, X_FRAMES + 8)
     j.lea(RDX, RBP, PASTE_DEPTH)
@@ -957,9 +968,11 @@ pub fn Asm.switch_code(mut j: Asm, g: Jit, resume: bool) {
     j.rm(true, X_CMP, RDX, RBX, VM_FRAME_LIMIT)
     j.jcc(CC_A, no)
     // rdx = the frame that the other thread waits in, r13d its kind.
-    j.r(0, true, 0x6b, RDX, RBP); j.b(FRAME_SIZE.to_u8())
-    j.rm(true, X_ADD, RDX, RSI, X_FRAMES)
-    j.ri(true, X_SUB, RDX, FRAME_SIZE)
+    j.r(0, true, 0x6b, RBP, RBP); j.b(FRAME_SIZE.to_u8())
+    j.rm(true, X_ADD, RBP, RSI, X_FRAMES)
+    j.ri(true, X_SUB, RBP, FRAME_SIZE)
+    j.ld(RDX, RSI, TH_AT)
+    j.expect(RDX, RBP, mut wrong)
     j.m(0, false, 0x80, X_CMP, RDX, F_KIND - FRAME_SIZE); j.b(K_LUA)
     j.jcc(CC_NE, no)
     // With `cont`, the byte after it, which has to be C_CALL: 0.
@@ -977,6 +990,10 @@ pub fn Asm.switch_code(mut j: Asm, g: Jit, resume: bool) {
 
     // This thread waits in a frame of its own.
     let f = FRAME_SIZE
+    j.lea(RBP, R14, f)
+    j.st(RDI, TH_AT, RBP)
+    j.st(RBX, VM_CUR_AT, RSI)
+    if resume { j.st(RBX, VM_FROM_AT, RDI) }
     j.ri(false, X_ADD, RAX, 1)
     j.stw(R14, F_PC, RAX)
     // From its pc on, up to its last byte.
@@ -989,8 +1006,7 @@ pub fn Asm.switch_code(mut j: Asm, g: Jit, resume: bool) {
     j.stw(R14, f + F_BASE, R9)
     j.stw(R14, f + F_WANT, R10)
     if resume { j.stw(R14, f + F_KIND, R11) } else { j.stwi(R14, f + F_KIND, K_YIELD.to_i64()) }
-    j.frame_count()
-    j.ri(true, X_ADD, RAX, 1)
+    j.frame_count(1)
     j.st(RDI, X_FRAMES + 8, RAX)
     j.movw(RAX, R8)
     if resume { j.rr(false, X_ADD, RAX, RCX) }
@@ -1072,7 +1088,14 @@ pub fn Asm.switch_code(mut j: Asm, g: Jit, resume: bool) {
     }
     j.limits()
     j.ld(R12, RBX, VM_TABS)
-    j.far(0xe9, g.resume)
+    // As `resume`, but with `rbp` as it was.
+    j.ldw(RAX, R14, F_BASE)
+    j.shift(true, 4, RAX, 4)
+    j.rm(true, X_ADD, RAX, RSI, 0)
+    j.ri(true, X_ADD, RAX, 128)
+    j.ld(RBP, RSI, TH_BASE)
+    j.expect(RBP, RAX, mut wrong)
+    j.go_on(g)
     j.bind(lists)
     j.block(RDI, X_OPEN, RBX, VM_X + X_OPEN, 48)
     j.block(RBX, VM_X + X_OPEN, RSI, X_OPEN, 48)
@@ -1086,8 +1109,17 @@ pub fn Asm.switch_code(mut j: Asm, g: Jit, resume: bool) {
     j.block(RDI, 0, RBX, VM_X, 112)
     j.mi(true, X_OR, RBX, VM_COPY, 1)
     j.jmp(saved)
+    for k in 0..wrong.len() { let (l, back, reg, right) = wrong[k]; j.bind(l); j.mov(reg, right); j.jmp(back) }
     j.bind(no)
     j.far(0xe9, g.exit)
+}
+/// `reg` has an address from last time; it should be `right`.
+priv fn Asm.expect(mut j: Asm, reg: u8, right: u8, mut wrong: Vec<(u32, u32, u8, u8)>) {
+    let l = j.label()
+    j.rr(true, X_CMP, reg, right)
+    j.jcc(CC_NE, l)
+    let back = j.here()
+    wrong.push((l, back, reg, right))
 }
 
 /// Copies `n` bytes, a multiple of 16.
@@ -1100,22 +1132,38 @@ priv fn Asm.block(mut j: Asm, to: u8, at: i64, from: u8, was: i64, n: i64) {
     }
 }
 
-/// `rax` = how many frames there are up to r14.
-pub fn Asm.frame_count(mut j: Asm) {
+/// `rax` = how many frames there are up to r14, and `more`.
+pub fn Asm.frame_count(mut j: Asm, more: i64) {
     j.mov(RAX, R14)
     j.rm(true, X_SUB, RAX, RBX, VM_FRAMES)
     j.shift(true, 7, RAX, 2)
     // Divides by 11.
-    j.movi(RBP, 0x2E8BA2E8BA2E8BA3)
-    j.r(0, true, 0x0faf, RAX, RBP)
-    j.ri(true, X_ADD, RAX, 1)
+    j.r(0, false, 0x69, RAX, RAX); j.i32(0xBA2E8BA3 - (1 << 32))
+    j.ri(false, X_ADD, RAX, 1 + more)
 }
 
+/// Goes on in the Lua frame at r14, whose registers rbp already points to.
+priv fn Asm.go_on(mut j: Asm, g: Jit) {
+    j.load_function()
+    j.ldw(RAX, R14, F_PC)
+    j.ld(RCX, RBX, VM_JAT)
+    j.mx(0, false, 0x8b, RCX, RCX, RAX, 2)
+    let none = j.label()
+    j.test(false, RCX)
+    j.jcc(CC_E, none)
+    j.rm(true, X_ADD, RCX, RBX, 0)
+    j.r(0, false, 0xff, 4, RCX)
+    j.bind(none)
+    j.far(0xe9, g.exit)
+}
 pub fn Asm.load_frame(mut j: Asm) {
     j.ldw(RAX, R14, F_BASE)
     j.shift(true, 4, RAX, 4)
     j.rm(true, X_ADD, RAX, RBX, VM_STK)
     j.lea(RBP, RAX, 128)
+    j.load_function()
+}
+priv fn Asm.load_function(mut j: Asm) {
     j.ldw(RAX, R14, F_CL)
     j.shift(true, 4, RAX, 5)
     j.rm(true, X_ADD, RAX, RBX, VM_CLOS)
@@ -1199,6 +1247,8 @@ priv struct Gen {
     early: bool
     /// Divisions by a constant that need `slow_div`: where from, where to, the instruction, which one and by what.
     cold: Vec<(u32, u32, u64, u8, u64)>
+    /// Look-ups of string keys that are not where they were: where from, where to, the key and the instruction.
+    misses: Vec<(u32, u32, i64, u64)>
     /// For each instruction, the one of the function that it stands for, which the interpreter goes on with.
     orig: Vec<u64>
     /// Whether the interpreter may come in here: not in pasted code, nor in a loop's first round.
@@ -1734,7 +1784,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         body: [], out: [], nups: vm.protos[p].ups.len(), kids: [], bad: false
         guessing: guess, guessed: false, loops: [], homes: [], lead: [], libm: [1; 12]
         found: [], known: [], checks: [], sure: [], steady: [], env: [], globals: vm.globals.to_i64(), spans: [], ix: vm.t.ix.to_u64()
-        lazy: [], made: [], lost: [], final: false, edges: [], raw: [], stops: [], early: false, cold: []
+        lazy: [], made: [], lost: [], final: false, edges: [], raw: [], stops: [], early: false, cold: [], misses: []
     }
     for f in 0..12 { gen.libm[f] = vm.libm_at(f) }
     for i in 0..n { gen.code.push(vm.code[gen.first + i]); gen.redone.push(vm.code[gen.first + i]); gen.orig.push(i); gen.way_in.push(true); gen.call.push(0); gen.was.push(NO_VALUES) }
@@ -1865,6 +1915,13 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         gen.pc = at
         gen.j.movi(RCX, by)
         gen.slow_div(op, i_a(gen.code[at]).to_u64(), i_rb(gen.code[at]).to_u64())
+        gen.j.jmp(back)
+    }
+    for k in 0..gen.misses.len() {
+        let (l, back, key, at) = gen.misses[k]
+        gen.j.bind(l)
+        gen.pc = at
+        gen.missed(key)
         gen.j.jmp(back)
     }
     for k in 0..gen.edges.len() {
@@ -2539,7 +2596,7 @@ priv fn Gen.find_homes(mut s: Gen) {
             for i in from..to + 1 { if calls_c(s.sure[i]) { uses[a] = 0 } }
         }
         let id = s.homes.len() / 512
-        for _i in 0..512 { s.homes.push(0) }
+        s.homes.append_copy(Vec.filled<u8>(512, 0))
         for half in 0..2 {
             let most = if half == 0 { ints.len() } else { 12 }
             for x in 0..most {
@@ -3283,15 +3340,23 @@ priv fn Gen.field(mut s: Gen, key: i64) {
     s.j.test(false, RDX)
     s.j.jcc(CC_E, slow)
     s.j.ld(RCX, RCX, N_VB)
+    if !s.early && s.loops[s.pc] == NONE && (i_op(s.code[s.pc]) == OP_GETFIELD || i_op(s.code[s.pc]) == OP_GETTABUP) {
+        s.j.bind(done)
+        s.misses.push((slow, done, key, s.pc))
+        return
+    }
     s.j.jmp(done)
     s.j.bind(slow)
+    s.missed(key)
+    s.j.bind(done)
+}
+priv fn Gen.missed(mut s: Gen, key: i64) {
     s.j.movi(RSI, key.to_u64())
-    s.j.movi(RDI, h.to_u64())
+    s.j.movi(RDI, hash32(key.to_u64()).to_u64())
     s.j.movi(R9, STR.to_u64())
     s.shared_call(s.g.chain)
     s.j.ri(false, X_CMP, RDX, -1)
     s.leave(CC_E)
-    s.j.bind(done)
 }
 
 /// `rcx` = the node that most likely has `key`, or a jump to `slow` if it holds another one.

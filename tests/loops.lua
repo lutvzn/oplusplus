@@ -471,3 +471,37 @@ do
   points[90] = {}
   print("one is empty", (pcall(sum)))
 end
+
+do
+  -- Floors of quotients, signs and limits, as integers beyond what floats hold exactly.
+  local out = {}
+  local function run(from, to, step, n)
+    local s, t = 0, 0
+    for i = from, to, step do
+      s = (s * 31 + math.floor(i / 3) + i // 3 + math.floor(i / 7) + math.floor(i / 8) + math.floor(i / 1) + math.floor(i / 2147483647)) % 1000003
+      t = t + math.abs(-i) % 11 + math.max(i, 5) % 13 + math.min(i, -5) % 17 + math.max(5, i) % 3
+    end
+    out[#out + 1] = s .. " " .. t
+  end
+  run(-300, 300, 1) run(2^31 - 200 | 0, (2^31 | 0) + 200, 1) run((2^53 | 0) - 300, (2^53 | 0) + 300, 1) run(-(2^53 | 0) - 300, -(2^53 | 0) + 300, 1)
+  run((2^62 | 0) - 300, (2^62 | 0) + 300, 1) run(math.maxinteger - 300, math.maxinteger - 1, 1) run(math.mininteger, math.mininteger + 300, 1)
+  local x, y = 0.0, 0.0
+  for i = 1, 500 do x = math.abs(-x) - i / 7; y = -y + x; if i % 90 == 0 then out[#out + 1] = string.format("%.17g %.17g", x, y) end end
+  local z = -0.0 for i = 1, 200 do z = -z if i % 50 == 1 then out[#out + 1] = tostring(1 / z) .. tostring(1 / math.abs(z)) end end
+  local h = 0 for i = 1, 400 do local j = i while j > 1 do local p = math.floor(j / 2) h = h + p j = p end end out[#out + 1] = h
+  local m, a = math.mininteger, 0 for i = 1, 300 do a = a ~ math.abs(m + i // 299) ~ -(m + i // 150) end out[#out + 1] = a
+  print(table.concat(out, "\n"))
+end
+
+-- Coroutines that take turns, are nested, and are resumed after collections.
+do
+  local function gen(n) return coroutine.wrap(function() for i = 1, n do coroutine.yield(i) end return -1 end) end
+  local s = 0
+  for r = 1, 300 do local a, b, c = gen(50), gen(70), gen(20)
+    for i = 1, 60 do if i <= 51 then s = s + a() end if i <= 60 then s = s + b() end if i % 4 == 0 then s = s + (i <= 80 and c() or 0) end end end
+  print(s)
+  local function walk(d) return coroutine.wrap(function() if d > 0 then for x in walk(d - 1) do coroutine.yield(x) end coroutine.yield(d) for x in walk(d - 1) do coroutine.yield(x) end end end) end
+  local t = 0 for k = 1, 40 do for x in walk(6) do t = t * 7 % 1000003 + x end end print(t)
+  local co = coroutine.create(function(a, b) while true do local function deep(n) if n == 0 then a, b = coroutine.yield(a + b, a - b) else deep(n - 1) end end deep(a % 9) end end)
+  local u = 0 for i = 1, 3000 do local ok, x, y = coroutine.resume(co, i, i // 3) u = (u * 3 + x - y) % 1000003 if i % 500 == 0 then collectgarbage() end end print(u)
+end
