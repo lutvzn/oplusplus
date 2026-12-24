@@ -47,7 +47,9 @@ strong { color:#f2f2f2; font-weight:400 }
 .row b { font-weight:400; text-align:right }
 .track { height:17px; background:#1d1d1d; position:relative }
 .track div { height:100%; background:var(--red) }
-.track::after { content:''; position:absolute; left:5.848%; top:-6px; bottom:-6px; border-left:1px dashed white }
+.track .slower { background:#8a8380 }
+#chart .tabs { padding:0; margin:-13px 0 22px }
+.track::after { content:''; position:absolute; left:var(--one); top:-6px; bottom:-6px; border-left:1px dashed white }
 small,footer { font-size:13px; color:#999 }
 small { display:block; margin-top:18px }
 .terminal { min-width:0; background:#111; border:1px solid var(--line); border-radius:6px }

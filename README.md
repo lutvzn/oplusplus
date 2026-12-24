@@ -79,7 +79,7 @@ Provide `opp.Native.Off` to only interpret. For machine code, also depend on `na
 
 ## How it gets fast
 
-A function or loop that has run 40 times becomes x86-64 machine code (`lua/jit.blood`), on Linux only; elsewhere everything is interpreted. The busiest numbers of each innermost loop stay in CPU registers. The code of short functions and methods goes straight into the code that calls them, and a loop looks up the methods it uses only once. What the machine code does not cover, it hands to the interpreter one instruction at a time. Code memory is never writable and executable at once.
+A function or loop that has run 40 times becomes x86-64 machine code (`lua/jit.blood`), on Linux only; elsewhere everything is interpreted. The busiest numbers of each innermost loop stay in CPU registers. The code of short functions and methods goes straight into the code that calls them, and a loop looks up the methods it uses only once. Hot loops are then recorded, through the calls they make, and compiled as a whole (`lua/trace.blood`): what stays the same is done once, before the loop. What the machine code does not cover, it hands to the interpreter one instruction at a time. Code memory is never writable and executable at once.
 
 ## Use from C, Python and others
 
@@ -113,29 +113,45 @@ Each part runs on the normal build and on one that compiles everything the first
 
 ## Speed
 
-O++ is faster than PUC Lua in all 24 benchmarks, from **1.6×** to **17.1×**.
+O++ is faster than PUC Lua in all 24 benchmarks, from **1.99×** to **270×**, with a median of about **12×**. Compared with LuaJIT it is ahead in 15, level in 6 (within 3%) and behind in 3.
 
-Speedup is the CPU cycles used by PUC Lua 5.5.1 (`-O2`) divided by those used by profile-guided O++, the median of 3 runs on an Intel Core i7-13620H. The dashed **1×** line marks parity. [`bench/run.sh`](bench/run.sh) measures wall time.
+The largest numbers come from loops whose work mostly disappears: O++ and LuaJIT do once what stays the same in every round, and don't create objects that nothing needs. Larger programs gain less.
 
-![Bar chart of O++ speedup over PUC Lua on 24 benchmarks: from 17.1× for inherit down to 1.6× for sieve.](assets/speed-dark.svg)
+![Bar chart of O++ speed compared with PUC Lua on 24 benchmarks: from 270× for meta down to 1.99× for trees.](assets/speed-dark.svg)
+
+![Bar chart of O++ speed compared with LuaJIT on the same benchmarks: from 56.2× for meta down to 0.80× for sieve.](assets/speed-luajit-dark.svg)
+
+The values are the CPU cycles used by PUC Lua 5.5.1 (`-O2`) or LuaJIT 2.1 divided by those used by O++ 0.3, the median of 3 runs on an Intel Core i7-13620H. The build was tuned on the same benchmarks. For LuaJIT, a few lines are adapted where it lacks an operator or handles large numbers differently. [`bench/run.sh`](bench/run.sh) measures wall time, and `bench/chart.py` draws the charts from this table.
 
 <details>
 <summary>Benchmark values</summary>
 
-| Benchmark | Speedup | Benchmark | Speedup |
-|:--|--:|:--|--:|
-| inherit | 17.1× | meta | 3.6× |
-| loop | 12.5× | matmul | 3.5× |
-| spectral | 11.1× | coro | 3.2× |
-| mathy | 10.5× | sort | 3.1× |
-| mandel | 9.0× | queens | 2.7× |
-| pairs | 6.8× | strops | 2.7× |
-| insert | 5.8× | fib | 2.4× |
-| vararg | 5.0× | strbuild | 2.2× |
-| nbody | 4.5× | gc | 2.2× |
-| oop | 4.5× | strings | 2.2× |
-| pcall | 4.2× | trees | 1.7× |
-| closures | 3.8× | sieve | 1.6× |
+| Benchmark | vs PUC Lua | vs LuaJIT |
+|:--|--:|--:|
+| meta | 270× | 56.2× |
+| inherit | 239× | 1.63× |
+| oop | 74.8× | 1.19× |
+| strops | 74.2× | 1.02× |
+| pcall | 31.3× | 2.51× |
+| nbody | 27.1× | 1.76× |
+| pairs | 25.7× | 2.06× |
+| spectral | 24.7× | 0.98× |
+| gc | 23.7× | 1.03× |
+| loop | 17.3× | 1.99× |
+| mathy | 13.2× | 0.98× |
+| mandel | 12.5× | 0.91× |
+| matmul | 10.6× | 0.98× |
+| fib | 10.0× | 1.09× |
+| vararg | 5.32× | 1.69× |
+| insert | 5.12× | 3.68× |
+| coro | 5.03× | 1.08× |
+| queens | 4.24× | 0.92× |
+| closures | 3.80× | 2.23× |
+| sort | 3.02× | 3.32× |
+| strbuild | 2.63× | 1.42× |
+| strings | 2.34× | 1.58× |
+| sieve | 2.11× | 0.80× |
+| trees | 1.99× | 0.98× |
 
 </details>
 

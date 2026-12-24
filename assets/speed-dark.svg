@@ -1,100 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="720" height="664" viewBox="0 0 720 664" role="img" aria-labelledby="title">
-  <title id="title">O++ speedup over PUC Lua 5.5.1 on 24 benchmarks, from 17.1× for inherit to 1.6× for sieve</title>
+  <title id="title">O++ speed compared with PUC Lua on 24 benchmarks, from 270× for meta to 1.99× for trees</title>
   <rect x="1" y="1" width="718" height="662" rx="18" fill="#0e0e0e" stroke="#3a3a3a" stroke-width="2"/>
   <g font-family="system-ui, -apple-system, 'Segoe UI', 'Noto Sans', sans-serif" fill="#fff4ed">
-    <text x="24" y="38" font-size="20" font-weight="700">O++ speedup over PUC Lua</text>
-    <text x="24" y="60" font-size="14" fill="#b8b0ac">CPU cycles, 24 benchmarks. Longer is faster.</text>
-    <!-- Scale: x = 112 + 32 × speedup. -->
-    <path d="M112 86V620M208 86V620M304 86V620M400 86V620M496 86V620M592 86V620M688 86V620" stroke="#2b2b2b"/>
-    <g fill="#dc1f3a">
-      <path d="M112 95h544.1a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 117h394.5a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 139h352.3a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 161h333.6a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 183h283.9a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 205h212.3a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 227h181.1a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 249h155.2a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 271h141.0a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 293h139.7a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 315h130.7a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 337h117.7a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 359h112.3a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 381h106.6a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 403h98.4a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 425h95.4a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 447h83.8a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 469h83.7a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 491h72.3a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 513h67.4a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 535h66.1a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 557h65.7a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 579h49.9a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-      <path d="M112 601h48.5a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H112Z"/>
-    </g>
-    <path d="M144 86V620" stroke="#b8b0ac" stroke-width="1.5" stroke-dasharray="6 4"/>
-    <g font-size="14" text-anchor="end">
-      <text x="102" y="106">inherit</text>
-      <text x="102" y="128">loop</text>
-      <text x="102" y="150">spectral</text>
-      <text x="102" y="172">mathy</text>
-      <text x="102" y="194">mandel</text>
-      <text x="102" y="216">pairs</text>
-      <text x="102" y="238">insert</text>
-      <text x="102" y="260">vararg</text>
-      <text x="102" y="282">nbody</text>
-      <text x="102" y="304">oop</text>
-      <text x="102" y="326">pcall</text>
-      <text x="102" y="348">closures</text>
-      <text x="102" y="370">meta</text>
-      <text x="102" y="392">matmul</text>
-      <text x="102" y="414">coro</text>
-      <text x="102" y="436">sort</text>
-      <text x="102" y="458">queens</text>
-      <text x="102" y="480">strops</text>
-      <text x="102" y="502">fib</text>
-      <text x="102" y="524">strbuild</text>
-      <text x="102" y="546">gc</text>
-      <text x="102" y="568">strings</text>
-      <text x="102" y="590">trees</text>
-      <text x="102" y="612">sieve</text>
-    </g>
-    <g font-size="13" font-weight="600">
-      <text x="670.1" y="106">17.1×</text>
-      <text x="520.5" y="128">12.5×</text>
-      <text x="478.3" y="150">11.1×</text>
-      <text x="459.6" y="172">10.5×</text>
-      <text x="409.9" y="194">9.0×</text>
-      <text x="338.3" y="216">6.8×</text>
-      <text x="307.1" y="238">5.8×</text>
-      <text x="281.2" y="260">5.0×</text>
-      <text x="267.0" y="282">4.5×</text>
-      <text x="265.7" y="304">4.5×</text>
-      <text x="256.7" y="326">4.2×</text>
-      <text x="243.7" y="348">3.8×</text>
-      <text x="238.3" y="370">3.6×</text>
-      <text x="232.6" y="392">3.5×</text>
-      <text x="224.4" y="414">3.2×</text>
-      <text x="221.4" y="436">3.1×</text>
-      <text x="209.8" y="458">2.7×</text>
-      <text x="209.7" y="480">2.7×</text>
-      <text x="198.3" y="502">2.4×</text>
-      <text x="193.4" y="524">2.2×</text>
-      <text x="192.1" y="546">2.2×</text>
-      <text x="191.7" y="568">2.2×</text>
-      <text x="175.9" y="590">1.7×</text>
-      <text x="174.5" y="612">1.6×</text>
-    </g>
-    <g font-size="13" text-anchor="middle" fill="#b8b0ac">
-      <text x="112" y="640">0×</text>
-      <text x="208" y="640">3×</text>
-      <text x="304" y="640">6×</text>
-      <text x="400" y="640">9×</text>
-      <text x="496" y="640">12×</text>
-      <text x="592" y="640">15×</text>
-      <text x="688" y="640">18×</text>
-      <text x="144" y="640" fill="#fff4ed" font-weight="600">1×</text>
-      <text x="144" y="80" fill="#fff4ed">PUC Lua = 1×</text>
-    </g>
+    <text x="24" y="38" font-size="20" font-weight="700">O++ speed compared with PUC Lua</text>
+    <text x="24" y="60" font-size="14" fill="#b8b0ac">CPU cycles, 24 benchmarks. Logarithmic scale.</text>
+    <path d="M112.0 86V620M212.7 86V620M323.1 86V620M423.9 86V620M534.3 86V620M635.0 86V620" stroke="#2b2b2b"/>
+    <path d="M112.0 95h509.3a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4H112.0Z" fill="#dc1f3a"/><path d="M112.0 117h498.2a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4H112.0Z" fill="#dc1f3a"/><path d="M112.0 139h391.6a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4H112.0Z" fill="#dc1f3a"/><path d="M112.0 161h390.9a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4H112.0Z" fill="#dc1f3a"/><path d="M112.0 183h311.8a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4H112.0Z" fill="#dc1f3a"/><path d="M112.0 205h298.5a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4H112.0Z" fill="#dc1f3a"/><path d="M112.0 227h293.7a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4H112.0Z" fill="#dc1f3a"/><path d="M112.0 249h290.0a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4H112.0Z" fill="#dc1f3a"/><path d="M112.0 271h286.3a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4H112.0Z" fill="#dc1f3a"/><path d="M112.0 293h257.4a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4H112.0Z" fill="#dc1f3a"/><path d="M112.0 315h232.6a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4H112.0Z" fill="#dc1f3a"/><path d="M112.0 337h227.6a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4H112.0Z" fill="#dc1f3a"/><path d="M112.0 359h212.5a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4H112.0Z" fill="#dc1f3a"/><path d="M112.0 381h207.1a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4H112.0Z" fill="#dc1f3a"/><path d="M112.0 403h149.3a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4H112.0Z" fill="#dc1f3a"/><path d="M112.0 425h145.7a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4H112.0Z" fill="#dc1f3a"/><path d="M112.0 447h144.1a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4H112.0Z" fill="#dc1f3a"/><path d="M112.0 469h128.5a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4H112.0Z" fill="#dc1f3a"/><path d="M112.0 491h118.4a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4H112.0Z" fill="#dc1f3a"/><path d="M112.0 513h97.3a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4H112.0Z" fill="#dc1f3a"/><path d="M112.0 535h84.7a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4H112.0Z" fill="#dc1f3a"/><path d="M112.0 557h74.0a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4H112.0Z" fill="#dc1f3a"/><path d="M112.0 579h64.5a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4H112.0Z" fill="#dc1f3a"/><path d="M112.0 601h59.1a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4H112.0Z" fill="#dc1f3a"/>
+    <path d="M112.0 86V620" stroke="#b8b0ac" stroke-width="1.5" stroke-dasharray="6 4"/>
+    <g font-size="14"><text x="102" y="107" text-anchor="end">meta</text><text x="635.3" y="107">270×</text><text x="102" y="129" text-anchor="end">inherit</text><text x="624.2" y="129">239×</text><text x="102" y="151" text-anchor="end">oop</text><text x="517.6" y="151">74.8×</text><text x="102" y="173" text-anchor="end">strops</text><text x="516.9" y="173">74.2×</text><text x="102" y="195" text-anchor="end">pcall</text><text x="437.8" y="195">31.3×</text><text x="102" y="217" text-anchor="end">nbody</text><text x="424.5" y="217">27.1×</text><text x="102" y="239" text-anchor="end">pairs</text><text x="419.7" y="239">25.7×</text><text x="102" y="261" text-anchor="end">spectral</text><text x="416.0" y="261">24.7×</text><text x="102" y="283" text-anchor="end">gc</text><text x="412.3" y="283">23.7×</text><text x="102" y="305" text-anchor="end">loop</text><text x="383.4" y="305">17.3×</text><text x="102" y="327" text-anchor="end">mathy</text><text x="358.6" y="327">13.2×</text><text x="102" y="349" text-anchor="end">mandel</text><text x="353.6" y="349">12.5×</text><text x="102" y="371" text-anchor="end">matmul</text><text x="338.5" y="371">10.6×</text><text x="102" y="393" text-anchor="end">fib</text><text x="333.1" y="393">10.0×</text><text x="102" y="415" text-anchor="end">vararg</text><text x="275.3" y="415">5.32×</text><text x="102" y="437" text-anchor="end">insert</text><text x="271.7" y="437">5.12×</text><text x="102" y="459" text-anchor="end">coro</text><text x="270.1" y="459">5.03×</text><text x="102" y="481" text-anchor="end">queens</text><text x="254.5" y="481">4.24×</text><text x="102" y="503" text-anchor="end">closures</text><text x="244.4" y="503">3.80×</text><text x="102" y="525" text-anchor="end">sort</text><text x="223.3" y="525">3.02×</text><text x="102" y="547" text-anchor="end">strbuild</text><text x="210.7" y="547">2.63×</text><text x="102" y="569" text-anchor="end">strings</text><text x="200.0" y="569">2.34×</text><text x="102" y="591" text-anchor="end">sieve</text><text x="190.5" y="591">2.11×</text><text x="102" y="613" text-anchor="end">trees</text><text x="185.1" y="613">1.99×</text></g>
+    <g font-size="13" text-anchor="middle" fill="#b8b0ac"><text x="112.0" y="640">1×</text><text x="212.7" y="640">3×</text><text x="323.1" y="640">10×</text><text x="423.9" y="640">30×</text><text x="534.3" y="640">100×</text><text x="635.0" y="640">300×</text></g>
   </g>
 </svg>
