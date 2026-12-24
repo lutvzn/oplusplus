@@ -22,7 +22,9 @@ for f in range(r.randint(2, 4)):
     print("  for i = %s, n%s do" % (r.choice(["1", "0", "-20"]), r.choice(["", "", ", 3"])))
     for _ in range(r.randint(2, 5)):
         k = r.random(); n = r.choice(names)
-        if k < .6: print("    %s = %s %s" % (n, expr(), limit(n)))
+        # Sums that go round, of small numbers, of what a list has and of each other.
+        if r.random() < .3: print("    %s = %s %s %s %s" % (n, n, r.choice("++-"), r.choice(names + ["i", "i % 7", "1", "3", "t[1]", "t[i % 3 + 1]", "65537", "(i + 1)"]), r.choice(["", "", limit(n)])))
+        elif k < .6: print("    %s = %s %s" % (n, expr(), limit(n)))
         elif k < .75: print("    if %s %s %s then %s = %s %s end" % (atom(), r.choice(["<", "<=", "==", "~="]), atom(), n, expr(), limit(n)))
         elif k < .9: print("    t[%d] = %s %s = t[%d] %s" % (r.randint(1, 3), expr(), n, r.randint(1, 3), limit(n)))
         else: print("    if i %% 37 == 0 then show(%s, 1 / (%s)) end" % (atom(), atom()))

@@ -92,3 +92,19 @@ for _, b in ipairs { 2^53, 2^53 - 1, 2^53 + 2, 2^60, 2^62, -2^53, -2^53 - 2, 9e1
     print(b, src, f(300, b, 0))
   end
 end
+-- Sums in compiled loops whose numbers stay small for a while and then don't.
+do
+  local function run(name, n, s, f) local a, b, c = f(n, s) print(name, string.format("%.17g %.17g %.17g", a, b or 0, c or 0)) end
+  for _, from in ipairs { 0, 2^45, 2^46 - 100, 2^52 - 100, 2^53 - 100, -2^52 + 50, -2^53 + 90 } do
+    run("count " .. from, 400, from, function(n, s) for i = 1, n do s = s + 1 end return s end)
+    run("down " .. from, 400, from, function(n, s) for i = 1, n do s = s - 3 end return s end)
+    run("two " .. from, 400, from, function(n, s) local v = from for i = 1, n do v = v + 1 s = s + v end return s, v end)
+    run("jump " .. from, 400, from, function(n, s) local t = {} for i = 1, n do t[i] = i < 300 and i or 2^50 + i end for i = 1, n do s = s + t[i] end return s end)
+    run("fixed " .. from, 400, from, function(n, s) local x, r = from, 0 for i = 1, n do r = r + x s = s - x end return s, r end)
+    run("chain " .. from, 400, from, function(n, s) local r = 1 for i = 1, n do s = s + bit.band(i, 7) + r r = r + r % 5 + 1 end return s, r end)
+    run("self " .. from, 60, from, function(n, s) local r = 1 for k = 1, 5 do r = 1 for i = 1, n do r = r + r s = s + i end end return s, r end)
+    run("call " .. from, 400, from, function(n, s) local o = { v = s } local function add(o, x) o.v = o.v + x return o.v end local r = 0 for i = 1, n do r = r + add(o, i % 9) end return r, o.v end)
+    run("undo " .. from, 400, from, function(n, s) local b, d, t, c = -1, 65537, { 1, 2 }, 5 for i = -20, n do c = c + i + (-i - c) b = i * (b + i + math.abs(9007199254740992)) if b > 1e100 then b = 0 end b = t[2] c = math.floor(c) + 0 end return s, c, b end)
+    run("product " .. from, 400, from, function(n, s) local r = 0 for i = 1, n do r = r + (s + i) * (i - 200) * .5 end return r, 1 / ((from == 0 and 0 or 1) * -n) end)
+  end
+end

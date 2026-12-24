@@ -111,6 +111,79 @@ fn Trace.thin(mut t: Trace) {
     }
 }
 
+/// What `old_arith` needs looked at, but less often: see `Trace.sums`. `rounds` has values that are looked at once for a few
+/// rounds and the bits they may have, `once` those that are looked at before the loop.
+priv struct Sums { rounds: Vec<(u32, u64)>, once: Vec<u32> }
+
+/// Results that no one needs aren't looked at. And a sum that goes round needs no look at each addition: it is below 2^52
+/// once every 8 rounds or less, and as long as what gets added is below 2^46, four times a round at most, it stays below 2^53.
+/// An addition with `k` = 2 looks at its `b` first, and with 3 at its `a`. A loop where any of that fails is made anew, without this: `go_wide`.
+fn Trace.sums(mut t: Trace, wide: bool) -> Sums {
+    let sums = Sums { rounds: [], once: [] }
+    let n = t.ir.len()
+    let seen = Vec.filled<bool>(n, false)
+    for back in 1..n {
+        let i = n - back
+        let x = t.ir[i]
+        if !seen[i] && x.k == 1 && x.t.to_u32() == INT && (x.op == IR_ADD || x.op == IR_SUB || x.op == IR_MUL) {
+            t.ir[i] = Ins { op: IR_NONE, t: 0, a: 0, b: 0, k: 0, snap: NONE }
+            continue
+        }
+        for r in t.reads(x) { seen[r] = true }
+        if x.snap != NONE { for r in t.held(x.snap) { seen[r] = true } }
+    }
+    if t.loop_at == 0 || wide { return sums }
+    let goes = Vec.filled<bool>(n, false)
+    for i in t.loop_at.to_u64()..n { if t.ir[i].op == IR_PHI { goes[t.ir[i].a] = true } }
+    // The sums that only get numbers below 2^40: which of `rounds` each value on the way is, plus 1.
+    let part = Vec.filled<u64>(n, 0)
+    for pass in 0..2 {
+        for i in t.loop_at.to_u64()..n {
+            let phi = t.ir[i]
+            if phi.op != IR_PHI || phi.t.to_u32() != INT || part[phi.b] != 0 { continue }
+            let chain: Vec<(u32, u32)> = []
+            let at = phi.b
+            let checks = false
+            let most: u64 = 0
+            while at != phi.a && at > t.loop_at && chain.len() < 4 {
+                let x = t.ir[at]
+                if x.t.to_u32() != INT || (x.op != IR_ADD && x.op != IR_SUB) { break }
+                if x.k == 1 { checks = true }
+                let left = x.a == phi.a || (x.b != phi.a && !(x.op == IR_ADD && t.ir[x.b].op == IR_ADD))
+                if !left && x.op == IR_SUB { break }
+                let y = if left { x.b } else { x.a }
+                most = std.num.max(most, t.size(y, 0))
+                chain.push((at, y))
+                at = if left { x.a } else { x.b }
+            }
+            if at != phi.a || !checks || (pass == 0 && most > 40) { continue }
+            if pass == 0 { for (c, _y) in chain { part[c] = sums.rounds.len() + 1 }; part[phi.a] = sums.rounds.len() + 1 }
+            for (c, y) in chain {
+                let big = t.size(y, 0) > 46
+                if big && part[y] != 0 { sums.rounds[part[y] - 1].1 = 45; big = false }
+                if big && y < t.loop_at && !goes[y] { sums.once.push(y); big = false }
+                t.ir[c].k = if !big { 0 } else if y == t.ir[c].b { 2 } else { 3 }
+                if !big { t.ir[c].snap = NONE }
+            }
+            sums.rounds.push((phi.a, 52))
+        }
+    }
+    sums
+}
+/// Whether snapshot `s` is for what `Trace.sums` takes for granted.
+fn Done.hoped(d: Done, s: u64) -> bool {
+    let at = d.snaps[s].at.to_u64()
+    let x = d.ir[at]
+    (x.op == IR_LOOP && x.snap.to_u64() != s) || ((x.op == IR_ADD || x.op == IR_SUB) && x.t.to_u32() == INT && x.k >= 2)
+}
+fn Vm.go_wide(mut vm: Vm, id: u64, fi: u64) needs { Native } {
+    let head = vm.traces[id].head
+    if head == NONE || vm.traces[id].old || vm.x.frames[fi].kind != K_LUA { return }
+    vm.wide.push(head)
+    vm.traces[id].old = true
+    vm.redo_loop(fi, head)
+}
+
 /// Takes out of the snapshots what the stack has anyway and what no one reads before it is set again.
 fn Vm.trim_snaps(mut vm: Vm) {
     let n = vm.tr.ir.len()
@@ -287,7 +360,7 @@ priv fn Trace.places(t: Trace, last: Vec<u32>, given: Vec<u8>) -> Option<Vec<u8>
         let x = t.ir[i]
         if x.op == IR_PHI { continue }
         // The operand's place will do for the result, unless a guard would still need it.
-        let own = has_place(x) && last[i] > 0 && x.snap == NONE && x.op <= IR_FLOAT
+        let own = has_place(x) && last[i] > 0 && (x.snap == NONE || (x.k >= 2 && x.t.to_u32() == INT && (x.op == IR_ADD || x.op == IR_SUB))) && x.op <= IR_FLOAT
         let early = own && x.a != 0 && x.a != x.b && at[x.a] != 0 && last[x.a] == i.to_u32()
         if early { taken[at[x.a]] = false }
         if has_place(x) && last[i] > 0 {
@@ -341,7 +414,7 @@ priv fn Trace.places(t: Trace, last: Vec<u32>, given: Vec<u8>) -> Option<Vec<u8>
         // Operands are free only after the result has its place, so the two are never the same.
         let rs = t.reads(x)
         for r in [if early { 0u32 } else { rs[0] }, rs[1], rs[2], rs[3]] { if r != 0 && at[r] != 0 && last[r] == i.to_u32() { taken[at[r]] = false } }
-        if x.snap != NONE { for r in t.held(x.snap) { if at[r] != 0 && last[r] == i.to_u32() { taken[at[r]] = false } } }
+        if x.snap != NONE { for r in t.held(x.snap) { if !(early && r == x.a) && at[r] != 0 && last[r] == i.to_u32() { taken[at[r]] = false } } }
     }
     .Some(at)
 }
@@ -583,6 +656,11 @@ priv fn Out.one(mut o: Out, i: u64) {
         }
         IR_ADD | IR_SUB | IR_MUL if int => {
             if o.at[i] == 0 { return }
+            if x.k >= 2 {
+                let b = o.gpr(if x.k == 2 { x.b } else { x.a }, RAX)
+                o.j.wider(RAX, b, 46)
+                o.leave(CC_O, x.snap)
+            }
             let d = o.dest(i, RAX)
             if x.op == IR_SUB && o.ir[x.a].op == IR_K && o.ir[x.a].k == 0 {
                 let b = o.gpr(x.b, RAX)
@@ -1346,6 +1424,7 @@ pub fn Vm.trace_side(mut vm: Vm, i: u32, fi: u64) needs { Native } {
     let rhs = vm.traces[t].ir[vm.traces[t].snaps[s].at].b
     let past = (guard == IR_BOUND || guard == IR_WITHIN) && vm.traces[t].ir[vm.traces[t].snaps[s].at].k == 1
     let other = past || guard == IR_CAP || (guard == IR_EQ && vm.traces[t].ir[rhs].op == IR_K && vm.traces[t].ir[rhs].t.to_u32() == FN)
+    if vm.traces[t].hoped(s.to_u64()) { vm.go_wide(t, fi); return }
     if vm.traces[t].root && !vm.traces[t].old && (other || (guard == IR_SLOT || guard == IR_LOAD) && ty == INT) {
         // Integers have probably become floats, or a function was made anew: that is likely to stay, so start over,
         // unless that was tried.
@@ -1438,6 +1517,7 @@ pub fn Vm.forget_loops(mut vm: Vm, p: u32) {
     while k < vm.tried.len() {
         if vm.tried[k].0 >= h.code && vm.tried[k].0 < h.code + h.ncode { vm.tried[k] = vm.tried[vm.tried.len() - 1]; vm.tried.truncate(vm.tried.len() - 1) } else { k += 1 }
     }
+    vm.wide.retain(|w| w < h.code || w >= h.code + h.ncode)
     for i in 0..vm.traces.len() { if vm.traces[i].head >= h.code && vm.traces[i].head < h.code + h.ncode { vm.jat[vm.traces[i].head] = 0; vm.traces[i].head = NONE } }
 }
 
@@ -1472,6 +1552,19 @@ pub fn Vm.trace_compile(mut vm: Vm) needs { Native } {
     }
     vm.trim_snaps()
     vm.tr.thin()
+    let sums = Sums { rounds: [], once: [] }
+    if vm.mode.old {
+        let wide = vm.tr.from != 0
+        for h in vm.wide { if h == vm.tr.head { wide = true } }
+        sums = vm.tr.sums(wide)
+    }
+    let hoped: u32 = NONE
+    if sums.rounds.len() > 0 {
+        let s = vm.tr.ir[vm.tr.loop_at].snap.to_u64()
+        let copy = Snap { pc: vm.tr.snaps[s].pc, at: vm.tr.snaps[s].at, slots: vm.tr.snaps[s].slots.clone(), levels: vm.tr.snaps[s].levels.clone(), open: vm.tr.snaps[s].open }
+        hoped = vm.tr.snaps.len().to_u32()
+        vm.tr.snaps.push(move copy)
+    }
     let given = vm.given(parent)
     let last: Vec<u32> = []
     let why = vm.tr.lives(mut last)
@@ -1505,8 +1598,18 @@ pub fn Vm.trace_compile(mut vm: Vm) needs { Native } {
             o.j.bind(top)
             o.j.rm(true, X_CMP, RBX, RBX, VM_STOP)
             o.leave(CC_E, snap | UNCOUNTED)
+            for r in sums.once {
+                let at = o.gpr(r, RAX)
+                o.j.wider(RAX, at, 46)
+                o.leave(CC_O, hoped)
+            }
             o.j.align(64)
             o.j.bind(body)
+            for (r, bits) in sums.rounds {
+                let at = o.gpr(r, RAX)
+                o.j.wider(RAX, at, bits)
+                o.leave(CC_O, hoped)
+            }
         }
         else if o.ir[i].op == IR_LINK {
             o.j.rm(true, X_CMP, RBX, RBX, VM_STOP)
@@ -1758,6 +1861,7 @@ pub fn Vm.trace_exit(mut vm: Vm, n: u64) needs { Native } {
     if vm.traces[id].snaps[snap].open != 0 { vm.x.top = base + vm.traces[id].snaps[snap].open.to_u64() }
     let top = vm.x.frames.len() - 1
     vm.x.frames[top].pc = vm.traces[id].snaps[snap].pc
+    if vm.traces[id].hoped(snap) { vm.go_wide(id, fi) }
     if vm.traces[id].root && vm.traces[id].snaps[snap].pc == vm.traces[id].head && snap < 4 {
         // It did not even start: not worth another try after some of these.
         vm.traces[id].fails += 1

@@ -217,6 +217,9 @@ fn Trace.k(mut t: Trace, v: Value) -> u32 {
     t.raw(IR_K, v.tag, 0, 0, v.bits)
 }
 
+/// A constant that no 32-bit number with a sign changes when it is masked with it.
+priv fn Trace.byte_like(t: Trace, r: u32) -> bool { t.ir[r].op == IR_K && t.ir[r].k < 1 << 31 }
+
 /// The comparisons from `at` on say which way an inner loop goes.
 fn Trace.same_way(mut t: Trace, at: u64) {
     if t.from != 0 || t.inner.len() == 0 { return }
@@ -255,7 +258,13 @@ fn Trace.emit(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
         // x + x is as exact, and faster.
         IR_MUL if ty == FLT && y.op == IR_K && y.k == 0x4000000000000000 => return t.emit(IR_ADD, FLT, a, a, 0),
         IR_MUL if ty == FLT && x.op == IR_K && x.k == 0x4000000000000000 => return t.emit(IR_ADD, FLT, b, b, 0),
-        IR_BIT if k == 0 && x.op == IR_BIT => return a,
+        IR_BIT if k == 0 && (x.op == IR_BIT || (x.op == IR_AND && (t.byte_like(x.a) || t.byte_like(x.b)))) => return a,
+        // The float that `old_arith` gives for a product, so nothing has to be looked at.
+        IR_FLOAT if x.op == IR_MUL && x.k == 1 => {
+            let p = t.emit(IR_FLOAT, FLT, x.a, 0, 0)
+            let q = t.emit(IR_FLOAT, FLT, x.b, 0, 0)
+            return t.emit(IR_MUL, FLT, p, q, 0)
+        }
         IR_FLOAT if x.op == IR_K => return t.k(Value.float(x.k.to_i64().to_f64())),
         IR_LT | IR_LE | IR_GE | IR_GT if ty == INT && x.op == IR_K && y.op == IR_K => {
             let (p, q) = (x.k.to_i64(), y.k.to_i64())
@@ -466,6 +475,8 @@ fn Trace.size(t: Trace, r: u32, depth: u64) -> u64 {
         IR_SLEN | IR_LEN | IR_ALEN => 40,
         IR_SLOT => { for s in t.index { if s == x.k { return 50 } }; 53 }
         IR_BIT => 32,
+        IR_BYTE => 8,
+        IR_AND if t.byte_like(x.a) || t.byte_like(x.b) => 31,
         IR_MOD if t.ir[x.b].op == IR_K => t.size(x.b, depth),
         IR_IDIV => t.size(x.a, depth + 1),
         IR_ADD | IR_SUB | IR_MUL if x.t.to_u32() == INT => std.num.min(53, t.sized(x.op, x.a, x.b, depth + 1)),
