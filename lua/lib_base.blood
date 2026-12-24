@@ -665,7 +665,8 @@ pub fn Vm.open_package(mut vm: Vm, p: u64) {
     let pre = Value.obj(TAB, vm.t.alloc())
     vm.set_field(p, "preload", pre)
     vm.set_field(vm.registry.to_u64(), "_PRELOAD", pre)
-    let config = vm.str(b"/\n;\n?\n!\n-\n")
+    let win = std.os.target() is .Windows
+    let config = vm.str(if win { "\\\n;\n?\n!\n-\n" } else { "/\n;\n?\n!\n-\n" })
     vm.set_field(p, "config", config)
     let s = vm.t.alloc()
     vm.t.fresh += vm.t.v[s].set_int(1, Value.obj(NAT, N_PRELOAD))
@@ -673,9 +674,10 @@ pub fn Vm.open_package(mut vm: Vm, p: u64) {
     vm.t.fresh += vm.t.v[s].set_int(3, Value.obj(NAT, N_C_FILE))
     vm.t.fresh += vm.t.v[s].set_int(4, Value.obj(NAT, N_C_ROOT))
     vm.set_field(p, "searchers", Value.obj(TAB, s))
-    let path = vm.str("/usr/local/share/lua/5.5/?.lua;/usr/local/share/lua/5.5/?/init.lua;/usr/local/lib/lua/5.5/?.lua;/usr/local/lib/lua/5.5/?/init.lua;./?.lua;./?/init.lua")
+    // shortcut: not the program's own folder on Windows, until there is an installer that puts modules there.
+    let path = vm.str(if win { ".\\?.lua;.\\?\\init.lua" } else { "/usr/local/share/lua/5.5/?.lua;/usr/local/share/lua/5.5/?/init.lua;/usr/local/lib/lua/5.5/?.lua;/usr/local/lib/lua/5.5/?/init.lua;./?.lua;./?/init.lua" })
     vm.set_field(p, "path", path)
-    let cpath = vm.str("/usr/local/lib/lua/5.5/?.so;/usr/local/lib/lua/5.5/loadall.so;./?.so")
+    let cpath = vm.str(if win { ".\\?.dll" } else { "/usr/local/lib/lua/5.5/?.so;/usr/local/lib/lua/5.5/loadall.so;./?.so" })
     vm.set_field(p, "cpath", cpath)
 }
 

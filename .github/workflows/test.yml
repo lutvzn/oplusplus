@@ -29,3 +29,40 @@ jobs:
           name: differing-programs
           path: out/fuzz
           if-no-files-found: ignore
+  # Windows and Intel Macs only link and test: Blood has no compiler for Intel Macs.
+  cross:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/a2333671b53670202f42d7a5d3d2ff7fe78319be/tools/install/install.sh
+          sh install.sh --version 0.0.22
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: tests/cross.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cross
+          path: out/cross
+  port:
+    needs: cross
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: cross
+          path: out/cross
+      - name: Get Lua
+        run: git clone -q https://github.com/lua/lua ../lua && git -C ../lua checkout -q febad3d2
+      - run: tests/port.sh ../lua

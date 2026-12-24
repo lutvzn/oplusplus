@@ -359,7 +359,10 @@ priv const ROOM: u64 = 40 << 20
 /// How much address space a state reserves unless told otherwise.
 pub const RESERVE: u64 = ROOM * 6
 
-pub fn Vm.new() -> Vm { Vm.with_reserve(RESERVE) }
+/// `RESERVE`, but nothing on Windows, where it would count as memory in use.
+pub fn usual_reserve() -> u64 { if std.os.target() is .Windows { 0 } else { RESERVE } }
+
+pub fn Vm.new() -> Vm { Vm.with_reserve(usual_reserve()) }
 
 /// A state that reserves about `total` bytes of address space: first for the six lists of objects, then for the six of
 /// loaded code, and what is over for all of them. More than the system can give ends the process.

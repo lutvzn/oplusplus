@@ -1,23 +1,17 @@
 namespace opp.native
 
-/// The code area of a state: pages are writable or executable, never both.
+/// What `sys.c` and `capi.c` do.
 pub extern service Sys {
-    priv fn map(at: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> u64 = "mmap";
-    priv fn protect(at: u64, len: u64, prot: i32) -> i32 = "mprotect";
-    priv fn unmap(at: u64, len: u64) -> i32 = "munmap";
-    priv fn copy(dst: u64, src: [u8]) -> u64 = "memcpy";
-    priv fn open(name: std.ffi.CStr, flags: i32) -> u64 = "dlopen";
-    priv fn find(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym";
+    priv fn install(base: u64, size: u64, at: u64, code: [u8]) -> u64 = "opp_s_install";
+    priv fn free(base: u64, size: u64) = "opp_s_free";
+    priv fn watch(@ptr mut state: [u64], stop: u32, limit: u32, on: i32) = "opp_s_watch";
+    priv fn math(f: u64) -> u64 = "opp_s_math";
+    priv fn clock() -> i64 = "opp_s_clock";
+    priv fn popen(@ptr cmd: [u8], write: i32, @ptr mut fd: [i32]) -> u64 = "opp_s_popen";
+    priv fn pclose(p: u64) -> i32 = "opp_s_pclose";
+    priv fn trim() = "opp_s_trim";
     /// Unlike `std.sys.Process.exit`, runs what C modules registered with `atexit`.
-    fn exit(code: i32) = "exit";
-    priv fn trim(pad: u64) -> i32 = "malloc_trim";
-    priv fn clock() -> i64 = "clock";
-    priv fn popen(@ptr cmd: [u8], mode: std.ffi.CStr) -> u64 = "popen";
-    priv fn pclose(p: u64) -> i32 = "pclose";
-    priv fn fileno(p: u64) -> i32 = "fileno";
-    priv fn action(sig: i32, @ptr act: [u64], old: u64) -> i32 = "sigaction";
-    /// Copies nothing; the address of `at`.
-    priv fn address(@ptr mut at: [u64], src: u64, n: u64) -> u64 = "memmove";
+    fn exit(code: i32) = "opp_s_exit";
     priv fn c_state(id: u64) -> u64 = "opp_c_state";
     priv fn c_view(state: u64, @ptr mut stk: [opp.Value], base: u64, n: u64) = "opp_c_view";
     priv fn c_unstate(state: u64) = "opp_c_unstate";
@@ -34,15 +28,6 @@ pub extern service Sys {
     @indirect priv fn call(fp: u64, x: f64, y: f64) -> f64;
 }
 
-priv const NOW: i32 = 2
-
-priv const READ_WRITE: i32 = 3
-priv const READ_EXEC: i32 = 5
-priv const PRIVATE_ANON: i32 = 0x22
-priv const PAGE: u64 = 4096
-priv const SIGINT: i32 = 2
-priv const RESET_HAND: u64 = 0x80000000
-
 priv fn zero_ended(s: str) -> std.bytes.Bytes {
     let c = std.bytes.Bytes.new()
     c.push_str(s)
@@ -50,75 +35,22 @@ priv fn zero_ended(s: str) -> std.bytes.Bytes {
     c
 }
 
-priv fn install(base: u64, at: u64, code: [u8]) -> u64 needs { Sys } {
-    if !(std.os.target() == std.os.Os.Linux && std.os.host_arch_raw() is .Some(.X86_64)) { return 0 }
-    let area = base
-    if area == 0 {
-        // Only address space until it is used.
-        area = Sys.map(0, opp.JIT_AREA, READ_EXEC, PRIVATE_ANON, -1, 0)
-        if area == 0 || area >= 0xffff_ffff_ffff_f000 { return 0 }
-    }
-    let from = (area + at) & ~(PAGE - 1)
-    let len = (area + at + code.len() - from + PAGE - 1) & ~(PAGE - 1)
-    // After a failure the caller runs no machine code any more.
-    if Sys.protect(from, len, READ_WRITE) != 0 { return 0 }
-    let _ = Sys.copy(area + at, code)
-    if Sys.protect(from, len, READ_EXEC) != 0 { return 0 }
-    area
-}
-
-/// The real `opp.Native`. On anything but x86-64 Linux it makes no code, and Lua is interpreted.
+/// The real `opp.Native`. On anything but x86-64 it makes no code, and Lua is interpreted.
 pub layer X64: opp.Native needs { Sys } {
-    fn install(base: u64, at: u64, code: [u8]) -> u64 { install(base, at, code) }
+    fn install(base: u64, at: u64, code: [u8]) -> u64 { Sys.install(base, opp.JIT_AREA, at, code) }
     /// `at` is an entry that `opp.Vm.jit_compile` made.
     @inline(never)
     fn enter(mut vm: opp.Vm, at: u64) { Sys.run(vm.jc[0] + vm.jit.enter, mut vm.jc, at) }
-    fn math(f: u64) -> u64 {
-        let lib = Sys.open(c"libm.so.6", NOW)
-        if lib == 0 { return 0 }
-        // In the order of the `LM_` constants.
-        Sys.find(lib, match f {
-            0 => c"sin",
-            1 => c"cos",
-            2 => c"tan",
-            3 => c"asin",
-            4 => c"acos",
-            5 => c"atan2",
-            6 => c"exp",
-            7 => c"log",
-            8 => c"log2",
-            9 => c"log10",
-            10 => c"pow",
-            _ => c"fmod",
-        })
-    }
+    fn math(f: u64) -> u64 { Sys.math(f) }
     fn call(at: u64, x: f64, y: f64) -> f64 { Sys.call(at, x, y) }
     fn clock() -> i64 { Sys.clock() }
     fn popen(cmd: str, write: bool) -> (u64, i32) {
-        let c = std.bytes.Bytes.new()
-        c.push_str(cmd)
-        c.push_byte(0)
-        let p = Sys.popen(c, if write { c"w" } else { c"r" })
-        (p, if p == 0 { -1 } else { Sys.fileno(p) })
+        let fd: [i32; 1] = [-1]
+        let p = Sys.popen(zero_ended(cmd), if write { 1 } else { 0 }, mut fd)
+        (p, fd[0])
     }
     fn pclose(p: u64) -> i32 { Sys.pclose(p) }
-    fn watch(mut vm: opp.Vm, on: bool) {
-        if !(std.os.target() == std.os.Os.Linux && std.os.host_arch_raw() is .Some(.X86_64)) { return }
-        // `struct sigaction`: the handler, 128 bytes of mask, the flags, and a field of the C library's own.
-        let act: [u64; 19] = [0; 19]
-        if on {
-            if vm.jc[opp.JC_HANDLER] == 0 {
-                let page = Sys.map(0, PAGE, READ_WRITE, PRIVATE_ANON, -1, 0)
-                if page == 0 || page >= 0xffff_ffff_ffff_f000 { return }
-                let _ = Sys.copy(page, opp.stop_code(Sys.address(mut vm.jc, page, 0)))
-                if Sys.protect(page, PAGE, READ_EXEC) != 0 { let _ = Sys.unmap(page, PAGE); return }
-                vm.jc[opp.JC_HANDLER] = page
-            }
-            act[0] = vm.jc[opp.JC_HANDLER]
-            act[17] = RESET_HAND
-        }
-        let _ = Sys.action(SIGINT, act, 0)
-    }
+    fn watch(mut vm: opp.Vm, on: bool) { Sys.watch(mut vm.jc, opp.JC_STOP.to_u32(), opp.JC_LIMITS.to_u32(), if on { 1 } else { 0 }) }
     fn c_state(id: u64) -> u64 { Sys.c_state(id) }
     fn c_view(state: u64, mut vm: opp.Vm, co: u32, base: u64, n: u64) { Sys.c_view(state, mut vm.thrs[co].x.stk, base, n) }
     fn c_unstate(state: u64) { Sys.c_unstate(state) }
@@ -145,6 +77,6 @@ pub layer X64: opp.Native needs { Sys } {
         let n = Sys.c_why(mut out)
         std.text.from_utf8_lossy(out[0..n])
     }
-    fn free(base: u64) { if base != 0 { let _ = Sys.unmap(base, opp.JIT_AREA) } }
-    fn trim() { let _ = Sys.trim(0) }
+    fn free(base: u64) { if base != 0 { Sys.free(base, opp.JIT_AREA) } }
+    fn trim() { Sys.trim() }
 }

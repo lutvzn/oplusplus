@@ -279,6 +279,7 @@ pub fn Vm.close(mut vm: Vm) needs { Sys } {
     for i in 0..list.len() { vm.gc.ready.push(list[i]) }
     vm.finalize()
     vm.flush_all()
+    for i in 3..vm.lib.files.len() { if vm.lib.files[i].open && vm.lib.files[i].kind == 0 && vm.lib.files[i].cmd.len() > 0 { let _ = vm.close_file(i) } }
     vm.c_close()
     Native.free(vm.jc[0])
     vm.jc[0] = 0

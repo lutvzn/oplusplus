@@ -1,0 +1,149 @@
+/* What O++ needs from the system besides Blood's `std`: memory for machine code, Ctrl-C, and the C library. */
+#ifndef _WIN32
+#define _GNU_SOURCE
+#endif
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <signal.h>
+#include <sys/mman.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+#endif
+
+/* The code area of a state: pages are writable or executable, never both. Only address space until it is used. */
+#define PAGE 4096u
+
+static char *reserve(uint64_t size) {
+#if !defined(__x86_64__)
+  (void)size;
+  return NULL;
+#elif defined(_WIN32)
+  return VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_NOACCESS);
+#else
+  void *p = mmap(NULL, size, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  return p == MAP_FAILED ? NULL : p;
+#endif
+}
+static int writable(char *at, size_t n) {
+#ifdef _WIN32
+  return VirtualAlloc(at, n, MEM_COMMIT, PAGE_READWRITE) != NULL;
+#else
+  return mprotect(at, n, PROT_READ | PROT_WRITE) == 0;
+#endif
+}
+static int executable(char *at, size_t n) {
+#ifdef _WIN32
+  DWORD old;
+  return VirtualProtect(at, n, PAGE_EXECUTE_READ, &old) && FlushInstructionCache(GetCurrentProcess(), at, n);
+#else
+  return mprotect(at, n, PROT_READ | PROT_EXEC) == 0;
+#endif
+}
+/* Copies code to offset `at` of the area, which it makes if `base` is 0. The area, or 0: then none of its code may run any more. */
+uint64_t opp_s_install(uint64_t base, uint64_t size, uint64_t at, const uint8_t *code, size_t n) {
+  char *area = base ? (char *)(uintptr_t)base : reserve(size);
+  if (!area) return 0;
+  char *from = (char *)((uintptr_t)(area + at) & ~(uintptr_t)(PAGE - 1));
+  size_t len = (size_t)(area + at + n - from + PAGE - 1) & ~(size_t)(PAGE - 1);
+  if (!writable(from, len)) return 0;
+  memcpy(area + at, code, n);
+  return executable(from, len) ? (uint64_t)(uintptr_t)area : 0;
+}
+void opp_s_free(uint64_t base, uint64_t size) {
+#ifdef _WIN32
+  (void)size;
+  VirtualFree((void *)(uintptr_t)base, 0, MEM_RELEASE);
+#else
+  munmap((void *)(uintptr_t)base, size);
+#endif
+}
+
+/* The state that Ctrl-C interrupts. Its flag gets its own address, and there is no room for calls any more. */
+static uint64_t *volatile watched;
+static volatile unsigned flag, limits;
+static int interrupt(void) {
+  uint64_t *w = watched;
+  if (!w) return 0;
+  watched = NULL;
+  ((volatile uint64_t *)w)[flag] = (uint64_t)(uintptr_t)w;
+  ((volatile uint64_t *)w)[limits] = 0;
+  ((volatile uint64_t *)w)[limits + 1] = 0;
+  return 1;
+}
+#ifdef _WIN32
+static BOOL WINAPI on_event(DWORD e) { return e == CTRL_C_EVENT && interrupt(); }
+#else
+static void on_signal(int s) { (void)s; interrupt(); }
+#endif
+void opp_s_watch(uint64_t *state, uint32_t stop, uint32_t limit, int32_t on) {
+  flag = stop;
+  limits = limit;
+  watched = on ? state : NULL;
+#ifdef _WIN32
+  static int set;
+  if (!set) set = SetConsoleCtrlHandler(on_event, TRUE);
+#else
+  struct sigaction a;
+  memset(&a, 0, sizeof a);
+  a.sa_handler = on ? on_signal : SIG_DFL;
+  a.sa_flags = SA_RESETHAND;
+  sigaction(SIGINT, &a, NULL);
+#endif
+}
+
+/* In the order of the `LM_` constants. */
+uint64_t opp_s_math(uint64_t f) {
+  static double (*const one[])(double) = { sin, cos, tan, asin, acos, NULL, exp, log, log2, log10 };
+  static double (*const two[])(double, double) = { pow, fmod };
+  return (uint64_t)(uintptr_t)(f == 5 ? (void *)atan2 : f < 10 ? (void *)one[f] : (void *)two[f - 10]);
+}
+
+/* Microseconds of processor time, or -1. */
+int64_t opp_s_clock(void) {
+#ifdef _WIN32
+  /* `clock` counts real time there. */
+  FILETIME made, ended, kernel, user;
+  if (!GetProcessTimes(GetCurrentProcess(), &made, &ended, &kernel, &user)) return -1;
+  return (int64_t)((((uint64_t)kernel.dwHighDateTime + user.dwHighDateTime) << 32) + kernel.dwLowDateTime + user.dwLowDateTime) / 10;
+#else
+  clock_t c = clock();
+  return c == (clock_t)-1 ? -1 : (int64_t)c * (1000000 / CLOCKS_PER_SEC);
+#endif
+}
+
+/* On Windows Blood's descriptors are not the C library's, so `io.popen` runs the command to its end there. */
+uint64_t opp_s_popen(const char *cmd, int32_t write, int32_t *fd) {
+#ifdef _WIN32
+  (void)cmd; (void)write; (void)fd;
+  return 0;
+#else
+  FILE *p = popen(cmd, write ? "w" : "r");
+  if (p) *fd = fileno(p);
+  return (uint64_t)(uintptr_t)p;
+#endif
+}
+int32_t opp_s_pclose(uint64_t p) {
+#ifdef _WIN32
+  (void)p;
+  return 0;
+#else
+  return pclose((FILE *)(uintptr_t)p);
+#endif
+}
+
+void opp_s_trim(void) {
+#ifdef __GLIBC__
+  malloc_trim(0);
+#endif
+}
+/* Unlike Blood's own exit, runs what C modules registered with `atexit`. */
+void opp_s_exit(int32_t code) { exit(code); }

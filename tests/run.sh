@@ -5,15 +5,9 @@
 # whose small area for that is often full. It collects garbage all the time, in tiny steps, and checks each collection.
 cd "$(dirname "$0")/.."; root=$PWD; src=$(realpath "${1:?usage: tests/run.sh LUA_SOURCE_DIR}"); bad=0
 export root W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
-mkdir -p out "$W/eager"
+mkdir -p out
 [ -x out/opp ] || blood build cli --export-rt -o out/opp || exit 1
-cp -r lua native cli cabi web workspace.blood "$W/eager"
-sed -i -E 's/^(p[a-z]+ const JIT_HEAT[A-Z_]*: u32) = [0-9]+$/\1 = 1/' "$W/eager/lua/jit.blood"
-sed -i -E 's/^(p[a-z]+ const (MORE_ROUNDS: u64|HOT_EXIT: u32)) = [0-9]+$/\1 = 3/' "$W/eager/lua/tcode.blood"
-sed -i 's/^pub const JIT_AREA: u64 = 1 << 25$/pub const JIT_AREA: u64 = 1 << 18/' "$W/eager/lua/jit.blood"
-[ "$(grep -cE '^p[a-z]+ const (JIT_HEAT(_LATER)?: u32 = 1|JIT_AREA: u64 = 1 << 18)$' "$W/eager/lua/jit.blood")" = 3 ] || { echo "FAIL: no JIT_HEAT or JIT_AREA to change"; exit 1; }
-sed -i -E 's/^(priv const GC_SMALL: u64) = .*/\1 = 0/; s/^(priv const GC_MIN: u64) = .*/\1 = 1 << 14/; s/^(priv const GC_STEP: u64) = .*/\1 = 1 << 9/; s/^(pub const GC_PIECE: u64) = .*/\1 = 8/; s/^(priv const GC_CHECK: bool) = .*/\1 = true/' "$W/eager/lua/gc.blood"
-[ "$(grep -cE '^p[a-z]+ const GC_(SMALL: u64 = 0|MIN: u64 = 1 << 14|STEP: u64 = 1 << 9|PIECE: u64 = 8|CHECK: bool = true)$' "$W/eager/lua/gc.blood")" = 5 ] || { echo "FAIL: a GC constant has changed its form"; exit 1; }
+tests/eager.sh "$W/eager" || exit 1
 (cd "$W/eager" && blood build cli --export-rt -o "$root/out/opp-eager") || exit 1
 blood build cabi --emit cdylib --emit-header out/opp.h -o out/libopp.so || exit 1
 git -C "$src" archive HEAD | (mkdir "$W/ref" && tar x -C "$W/ref") && make -s -C "$W/ref" CC=clang CWARNS= MYCFLAGS='-std=c99 -DLUA_USE_LINUX' MYLIBS=-ldl MYLDFLAGS=-Wl,-E lua >/dev/null || exit 1
@@ -38,6 +32,8 @@ for b in out/opp out/opp-eager; do timeout 60 $b --lua51 tests/lists51.lua || { 
 for b in out/opp out/opp-eager; do timeout 60 $b tests/loops.lua 2>&1 | cmp - "$W/want" && echo "hot loops are as in C Lua" || { echo "FAIL loops.lua with $b"; bad=1; }; done
 "$W/ref/lua" tests/numbers.lua > "$W/want" 2>&1 || bad=1
 for b in out/opp out/opp-eager; do timeout 60 $b tests/numbers.lua 2>&1 | cmp - "$W/want" && echo "numbers are as in C Lua" || { echo "FAIL numbers.lua with $b"; bad=1; }; done
+"$W/ref/lua" tests/text.lua > "$W/want" 2>&1 || bad=1
+for b in out/opp out/opp-eager; do timeout 60 $b tests/text.lua 2>&1 | cmp - "$W/want" && echo "text files are as in C Lua" || { echo "FAIL text.lua with $b"; bad=1; }; done
 for b in "$W/ref/lua" out/opp out/opp-eager; do for t in jit calls; do timeout 60 "$b" tests/$t.lua || { echo "FAIL $t.lua with $b"; bad=1; }; done; done
 # A module written in C, built for standard Lua.
 clang -O1 -Wall -shared -fPIC -Inative/lua tests/cmod.c -o "$W/cmod.so" || bad=1

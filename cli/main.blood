@@ -8,7 +8,7 @@ priv const USAGE: str = "Available options are:\n  -e stat   execute string 'sta
 priv struct Options { script: u64, bad: bool, i: bool, v: bool, e: bool, no_env: bool, exec: bool, memory: u64, reserve: u64, old: bool }
 
 priv fn read_options(argv: Vec<str>) -> Options {
-    let o = Options { script: 0, bad: false, i: false, v: false, e: false, no_env: false, exec: false, memory: 0, reserve: opp.RESERVE, old: false }
+    let o = Options { script: 0, bad: false, i: false, v: false, e: false, no_env: false, exec: false, memory: 0, reserve: opp.usual_reserve(), old: false }
     let i: u64 = 1
     while i < argv.len() {
         let a = std.bytes.of_str(argv[i])

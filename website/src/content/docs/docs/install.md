@@ -39,4 +39,4 @@ blood build cabi --emit cdylib --emit-header out/opp.h -o out/libopp.so
 
 ## Other systems
 
-Machine code is made on x86-64 Linux only. Elsewhere, O++ interprets everything.
+Machine code is made for x86-64 processors: on Linux, and in the newest source also on [Windows and Intel Macs](/docs/dev/platforms/). On other processors, O++ interprets everything.

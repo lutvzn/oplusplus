@@ -1,0 +1,42 @@
+#!/bin/bash
+# port.sh LUA_SOURCE_DIR: the checks for Windows and Intel Macs, run there with what cross.sh made. Needs clang, git and bash.
+# What only depends on Lua itself is left to run.sh; these are about calls, files, memory and signals.
+cd "$(dirname "$0")/.."; root=$PWD; src=$(cd "${1:?usage: tests/port.sh LUA_SOURCE_DIR}" && pwd); bad=0; W=$(mktemp -d)
+flags="-O2 -march=x86-64-v3 -std=gnu11 -Wall"; c="native/sys.c native/capi.c native/lua/lauxlib.c"; exe=; os=macos
+case $(uname) in
+  Darwin) libs="-lm"; lua="-DLUA_USE_MACOSX" ;;
+  *) os=windows; exe=.exe; lua=
+     libs="-fms-runtime-lib=dll -fuse-ld=lld -Wl,/STACK:8388608 -lkernel32 -lsynchronization -lbcrypt -lws2_32 -llegacy_stdio_definitions" ;;
+esac
+for b in opp opp-eager; do clang $flags out/cross/$os-$b.o $c -o out/$b$exe $libs || exit 1; done
+cp -r "$src" "$W/lua"; (cd "$W/lua" && clang -O2 -std=gnu99 $lua $(ls ./*.c | grep -vE '/(onelua|ltests)\.c$') -o "$root/out/lua$exe" $([ $os = macos ] && echo -lm)) || exit 1
+fail() { echo "FAIL $*"; bad=1; }
+
+(cd "$src/testes" && cp -r . "$W/src"); (cd "$W/src" && for f in *.lua; do sed -f "$root/tests/deviations.sed" "$f" > x && mv x "$f"; done)
+for b in opp opp-eager; do n=0; for t in "$W"/src/*.lua; do
+  t=$(basename "$t" .lua); case $t in heavy|all|main) continue ;; esac
+  rm -rf "${W:?}/run"; cp -r "$W/src" "$W/run"
+  (cd "$W/run" && "$root/out/$b$exe" -e "_port=true _soft=true _nomsg=true" $t.lua </dev/null >log 2>&1) && n=$((n + 1)) || { fail "$t with $b"; tail -5 "$W/run/log"; }
+done; echo "$b: $n of Lua's own tests pass"; done
+for f in tests/text.lua tests/jit.lua tests/calls.lua bench/*.lua; do
+  "out/lua$exe" $f > "$W/want" 2>&1
+  for b in opp opp-eager; do "out/$b$exe" $f > "$W/got" 2>&1; cmp -s "$W/want" "$W/got" || { fail "$f with $b"; diff "$W/want" "$W/got" | head -5; }; done
+done
+# These print what the C library's `sin` and `%a` make of numbers, so only the two builds have to agree.
+for f in tests/numbers.lua tests/loops.lua; do "out/opp$exe" $f > "$W/want" 2>&1 || fail $f; "out/opp-eager$exe" $f 2>&1 | cmp - "$W/want" || fail "$f with opp-eager"; done
+for b in opp opp-eager; do "out/$b$exe" -m 64 tests/limit.lua || fail "limit.lua with $b"; done
+
+loops=("while true do end" "local s = 0.5 while true do s = s + math.sin(s) end" "local function f(n) if n > 0 then return f(n - 1) + 1 end return 0 end while true do f(50) end")
+[ $os = macos ] || clang tests/ctrlc.c -o out/ctrlc.exe || exit 1
+for b in opp opp-eager; do for l in "${loops[@]}"; do
+  echo "print(pcall(function() $l end))" > "$W/loop.lua"
+  if [ $os = macos ]; then out/$b "$W/loop.lua" > "$W/got" 2>&1 & sleep 1; kill -INT $!; sleep 1; kill -9 $! 2>/dev/null; wait $! 2>/dev/null
+  else out/ctrlc.exe "$(cygpath -w "$root/out/$b.exe")" "$(cygpath -w "$W/loop.lua")" > "$W/got" 2>&1; fi
+  grep -q '^false.*interrupted!' "$W/got" || { fail "$b does not stop in: $l"; cat "$W/got"; }
+done; done
+if [ $os = macos ]; then
+  clang -O1 -Wall -bundle -undefined dynamic_lookup -Inative/lua tests/cmod.c -o "$W/cmod.so" || bad=1
+  export LUA_CPATH="$W/?.so"; out/lua tests/cmod.lua > "$W/want" 2>&1
+  for b in opp opp-eager; do out/$b tests/cmod.lua 2>&1 | cmp - "$W/want" && echo "C modules are as in C Lua" || fail "cmod.lua with $b"; done
+fi
+[ $bad = 0 ] && echo "all passed"; exit $bad

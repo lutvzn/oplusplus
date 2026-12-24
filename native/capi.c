@@ -4,13 +4,15 @@
    `opp_c_run`'s caller, which does it and runs the function on; see lua/capi.blood. So an error need not jump over
    anybody's frames: the interpreter just never runs that stack again. */
 #define _GNU_SOURCE
-#include <dlfcn.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <dlfcn.h>
 #include <sys/mman.h>
+#endif
 
 #pragma GCC visibility push(default)
 #include "lua/lua.h"
@@ -58,14 +60,22 @@ static __thread lua_State *viewed;
 static __thread Ctx *pool;
 
 /* swap(&save, to): saves the stack and goes on where `to` stopped. With a jump, as the processor would guess a `ret` wrong. */
-#if defined(__x86_64__)
+#if defined(__x86_64__) && !defined(_WIN32)
+#ifdef __APPLE__
+#define SWAP "_opp_c_swap"
+#define SWAP_START ".private_extern " SWAP "\n"
+#define SWAP_END ""
+#else
+#define SWAP "opp_c_swap"
+#define SWAP_START ".hidden " SWAP "\n.type " SWAP ",@function\n"
+#define SWAP_END ".size " SWAP ",.-" SWAP "\n"
+#endif
 void opp_c_swap(void **save, void *to);
 __asm__(
-  ".text\n.p2align 4\n.hidden opp_c_swap\n.globl opp_c_swap\n.type opp_c_swap,@function\nopp_c_swap:\n"
+  ".text\n.p2align 4\n" SWAP_START ".globl " SWAP "\n" SWAP ":\n"
   "pushq %rbp\npushq %rbx\npushq %r12\npushq %r13\npushq %r14\npushq %r15\n"
   "movq %rsp,(%rdi)\nmovq %rsi,%rsp\n"
-  "popq %r15\npopq %r14\npopq %r13\npopq %r12\npopq %rbx\npopq %rbp\npopq %rcx\njmpq *%rcx\n"
-  ".size opp_c_swap,.-opp_c_swap\n");
+  "popq %r15\npopq %r14\npopq %r13\npopq %r12\npopq %rbx\npopq %rbp\npopq %rcx\njmpq *%rcx\n" SWAP_END);
 static void *fresh(Ctx *c, void (*start)(void)) {
   void **top = (void **)(c->stack + STACK);
   memset(top - 8, 0, 8 * sizeof(void *));
@@ -74,11 +84,26 @@ static void *fresh(Ctx *c, void (*start)(void)) {
 }
 #define SUPPORTED 1
 #else
-/* shortcut: only x86-64, the one platform O++ is tested on. Others need their own `opp_c_swap`. */
+/* shortcut: only x86-64, and not Windows, where modules want a lua55.dll. Others need their own `opp_c_swap`. */
 static void opp_c_swap(void **save, void *to) { (void)save; (void)to; }
 static void *fresh(Ctx *c, void (*start)(void)) { (void)c; (void)start; return NULL; }
 #define SUPPORTED 0
 #endif
+
+/* Its lowest page stops a stack that grows too long. */
+static char *new_stack(void) {
+#ifdef _WIN32
+  return NULL;
+#else
+#ifndef MAP_STACK
+#define MAP_STACK 0
+#endif
+  char *p = mmap(NULL, STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
+  if (p == MAP_FAILED) return NULL;
+  mprotect(p, PAGE, PROT_NONE);
+  return p;
+#endif
+}
 
 static uint64_t ask(Ctx *c, int op) {
   Ctx *me = cur;
@@ -166,9 +191,7 @@ uint64_t opp_c_start(uint64_t state, uint64_t f) {
   else {
     c = calloc(1, sizeof(Ctx));
     if (!c) return 0;
-    c->stack = mmap(NULL, STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
-    if (c->stack == MAP_FAILED) { free(c); return 0; }
-    mprotect(c->stack, PAGE, PROT_NONE);
+    if (!(c->stack = new_stack())) { free(c); return 0; }
     c->sp = fresh(c, start);
   }
   c->L = (lua_State *)(uintptr_t)state;
@@ -202,13 +225,28 @@ uint64_t opp_c_copy(const uint8_t *s, size_t n) {
 }
 void opp_c_free(uint64_t p) { free((void *)(uintptr_t)p); }
 uint64_t opp_c_open(const char *path, int32_t global) {
+#ifdef _WIN32
+  (void)path; (void)global;
+  return 0;
+#else
   return SUPPORTED ? (uint64_t)(uintptr_t)dlopen(path, RTLD_NOW | (global ? RTLD_GLOBAL : RTLD_LOCAL)) : 0;
+#endif
 }
-uint64_t opp_c_find(uint64_t lib, const char *name) { return (uint64_t)(uintptr_t)dlsym((void *)(uintptr_t)lib, name); }
+uint64_t opp_c_find(uint64_t lib, const char *name) {
+#ifdef _WIN32
+  (void)lib; (void)name;
+  return 0;
+#else
+  return (uint64_t)(uintptr_t)dlsym((void *)(uintptr_t)lib, name);
+#endif
+}
 void opp_c_read(uint8_t *out, uint64_t at, uint64_t n) { if (n) memcpy(out, (const void *)(uintptr_t)at, n); }
 /* Copies the reason for the last failure and returns its length. */
 uint64_t opp_c_why(uint8_t *out, size_t n) {
-  const char *e = dlerror();
+  const char *e = NULL;
+#ifndef _WIN32
+  e = dlerror();
+#endif
   if (!e) e = SUPPORTED ? "unknown error" : "C modules are not supported on this platform";
   size_t len = strlen(e) < n ? strlen(e) : n;
   memcpy(out, e, len);

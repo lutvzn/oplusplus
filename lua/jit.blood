@@ -63,26 +63,14 @@ pub const VM_STACK_LIMIT: i64 = 16
 pub const VM_FRAME_LIMIT: i64 = 24
 /// After a Ctrl-C the address of the state itself, else 0.
 pub const VM_STOP: i64 = 40
+/// In `Vm.jc`; a Ctrl-C sets the first and clears `JC_LIMITS` and the one after it, so that calls find no room.
 pub const JC_STOP: u64 = 5
+pub const JC_LIMITS: u64 = 2
 /// 1 more than the function that is to be compiled again without pasted ones, or 0. `Hot.misses` counts by `ODD_ONE`
 /// how often a call or an object was not as expected, above the wrong guesses.
 pub const JC_SPLIT: u64 = 7
 pub const VM_SPLIT: i64 = 56
 pub const ODD_ONE: u32 = 0x10000
-/// Where the signal handler is.
-pub const JC_HANDLER: u64 = 6
-
-/// The signal handler for the state at `jc`, which is its first field. Compiled loops look at the flag, and calls find no room.
-pub fn stop_code(jc: u64) -> Vec<u8> {
-    let j = Asm.new(0)
-    j.movi(RAX, jc)
-    j.st(RAX, VM_STOP, RAX)
-    j.b(0x48); j.b(0xc7); j.b(0x40); j.b(VM_STACK_LIMIT.to_u8()); j.i32(0)
-    j.b(0x48); j.b(0xc7); j.b(0x40); j.b(VM_FRAME_LIMIT.to_u8()); j.i32(0)
-    j.b(0xc3)
-    j.buf
-}
-
 priv const F_BASE: i64 = 4
 priv const F_PC: i64 = 8
 priv const F_CL: i64 = 12
@@ -196,6 +184,9 @@ pub struct Jit {
 
 pub fn Jit.new() -> Jit { Jit { off: false, used: 0, base: 0, heat: JIT_HEAT, enter: 0, exit: 0, chain: 0, place: 0, done: 0, chain_from: 0, resume: 0, special: 0, close: 0, capture: 0, next: 0, random: 0, resume_co: 0, packed: false, unpack: 0, pack: 0, modulo: 0, yield_co: 0, tested: 0, oper: 0, object: 0, t_int: 0, t_flt: 0 } }
 
+/// Whether machine code has to follow Windows' rules for calls.
+priv fn win64() -> bool { std.os.target() is .Windows }
+
 @overflow(wrap)
 pub fn hash32(bits: u64) -> i64 { ((bits * 0x9E3779B97F4A7C15) >> 32).to_i64() }
 
@@ -260,7 +251,14 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64, fmod: u64) -> Vec<u8> {
     g.enter = j.buf.len()
     for r in [RBX, RBP, R12, R13, R14, R15] { j.head_push(r) }
     // Calls of C functions need the stack pointer at a multiple of 16.
-    j.ri(true, X_SUB, RSP, 8)
+    if win64() {
+        // Those also own 32 bytes above it there, and these registers have to stay as they are.
+        j.head_push(RDI); j.head_push(RSI)
+        j.ri(true, X_SUB, RSP, 200)
+        for x in 6..16 { j.m(0, false, 0x0f11, x.to_u8(), RSP, x.to_i64() * 16 - 64) }
+        j.mov(RDI, RCX)
+        j.mov(RSI, RDX)
+    } else { j.ri(true, X_SUB, RSP, 8) }
     j.mov(RBX, RDI)
     j.ld(RAX, RBX, VM_FRAMES + 8)
     j.r(0, true, 0x6b, RAX, RAX); j.b(FRAME_SIZE.to_u8())
@@ -286,7 +284,11 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64, fmod: u64) -> Vec<u8> {
     j.rm(true, X_ADD, RDI, RBX, VM_THRS)
     j.block(RDI, 0, RBX, VM_EMPTY, 112)
     j.bind(clean)
-    j.ri(true, X_ADD, RSP, 8)
+    if win64() {
+        for x in 6..16 { j.m(0, false, 0x0f10, x.to_u8(), RSP, x.to_i64() * 16 - 64) }
+        j.ri(true, X_ADD, RSP, 200)
+        j.head_pop(RSI); j.head_pop(RDI)
+    } else { j.ri(true, X_ADD, RSP, 8) }
     for r in [R15, R14, R13, R12, RBP, RBX] { j.head_pop(r) }
     j.b(0xc3)
 
@@ -3063,7 +3065,9 @@ priv fn Gen.divide(mut s: Gen, a: u64, b: u64, c: Src) {
 priv fn Asm.modulo(mut j: Asm, fmod: u64) {
     let slow = j.label(); let fix = j.label(); let zero = j.label(); let done = j.label()
     let saved: [u8; 7] = [RDX, RSI, RDI, R8, R9, R10, R11]
-    j.m(0xf2, false, 0x0f11, 0, RSP, -8)
+    // Below the stack pointer; on Windows that is not ours, but the 32 bytes above the return address are.
+    let keep: i64 = if win64() { 8 } else { -8 }
+    j.m(0xf2, false, 0x0f11, 0, RSP, keep)
     // The divisor's exponent has to be neither very big nor very small.
     j.r(0x66, true, 0x0f7e, 1, RAX)
     j.shift(true, 4, RAX, 1)
@@ -3078,8 +3082,8 @@ priv fn Asm.modulo(mut j: Asm, fmod: u64) {
     j.shift(true, 5, RAX, 53)
     j.ri(false, X_CMP, RAX, 1023 + 52)
     j.jcc(CC_AE, slow)
-    // vfnmadd213sd xmm0, xmm1, [rsp - 8]
-    j.b(0xc4); j.b(0xe2); j.b(0xf1); j.b(0xad); j.b(0x44); j.b(0x24); j.b(0xf8)
+    // vfnmadd213sd xmm0, xmm1, [rsp + keep]
+    j.b(0xc4); j.b(0xe2); j.b(0xf1); j.b(0xad); j.b(0x44); j.b(0x24); j.b((keep & 0xff).to_u8())
     j.bind(fix)
     j.r(0x66, true, 0x0f7e, 0, RAX)
     j.rr(true, X_ADD, RAX, RAX)
@@ -3093,23 +3097,23 @@ priv fn Asm.modulo(mut j: Asm, fmod: u64) {
     j.b(0xc3)
     // A zero has the sign of what was divided.
     j.bind(zero)
-    j.ld(RAX, RSP, -8)
+    j.ld(RAX, RSP, keep)
     j.shift(true, 5, RAX, 63)
     j.shift(true, 4, RAX, 63)
     j.r(0x66, true, 0x0f6e, 0, RAX)
     j.b(0xc3)
 
     j.bind(slow)
-    j.m(0xf2, false, 0x0f10, 0, RSP, -8)
-    j.ri(true, X_SUB, RSP, 312)
-    for i in 0..7 { j.st(RSP, (i * 8).to_i64(), saved[i]) }
-    for x in 1..16 { j.m(0, false, 0x0f11, x.to_u8(), RSP, (48 + x * 16).to_i64()) }
+    j.m(0xf2, false, 0x0f10, 0, RSP, keep)
+    j.ri(true, X_SUB, RSP, 344)
+    for i in 0..7 { j.st(RSP, (32 + i * 8).to_i64(), saved[i]) }
+    for x in 1..16 { j.m(0, false, 0x0f11, x.to_u8(), RSP, (80 + x * 16).to_i64()) }
     j.movi(RAX, fmod)
     j.r(0, false, 0xff, 2, RAX)
-    for i in 0..7 { j.ld(saved[i], RSP, (i * 8).to_i64()) }
-    for x in 1..16 { j.m(0, false, 0x0f10, x.to_u8(), RSP, (48 + x * 16).to_i64()) }
-    j.ri(true, X_ADD, RSP, 312)
-    j.m(0xf2, false, 0x0f11, 0, RSP, -8)
+    for i in 0..7 { j.ld(saved[i], RSP, (32 + i * 8).to_i64()) }
+    for x in 1..16 { j.m(0, false, 0x0f10, x.to_u8(), RSP, (80 + x * 16).to_i64()) }
+    j.ri(true, X_ADD, RSP, 344)
+    j.m(0xf2, false, 0x0f11, 0, RSP, keep)
     j.jmp(fix)
 }
 
