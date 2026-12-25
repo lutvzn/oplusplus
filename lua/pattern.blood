@@ -251,7 +251,8 @@ pub const ANYWHERE: u64 = 0xffffffffffffffff
 fn Start.skip(mut t: Start, s: [u8], p: [u8], si: u64, pi0: u64) -> u64 {
     let pi = pi0
     while pi < p.len() && p[pi] == '(' { pi += if pi + 1 < p.len() && p[pi + 1] == ')' { 2 } else { 1 } }
-    if pi >= p.len() || p[pi] == ')' || (p[pi] == '$' && pi + 1 == p.len()) { return ANYWHERE }
+    // From 32 captures on the matcher has an error to give.
+    if pi - pi0 >= 32 || pi >= p.len() || p[pi] == ')' || (p[pi] == '$' && pi + 1 == p.len()) { return ANYWHERE }
     let i = si
     let c = p[pi]
     if c == '%' && pi + 1 < p.len() {
@@ -263,10 +264,13 @@ fn Start.skip(mut t: Start, s: [u8], p: [u8], si: u64, pi0: u64) -> u64 {
             return if i < s.len() { i } else { s.len() + 1 }
         }
     }
-    let ep = class_end(p, pi) catch { BadPattern { .. } => return ANYWHERE }
+    // The same set again ends where it did.
+    let n = t.text.len()
+    let known = c == '[' && n > 0 && pi + n <= p.len() && t.text.view_of() == p[pi..pi + n]
+    let ep = if known { pi + n } else { class_end(p, pi) catch { BadPattern { .. } => return ANYWHERE } }
     if ep < p.len() && (p[ep] == '*' || p[ep] == '?' || p[ep] == '-') { return ANYWHERE }
     if c == '[' {
-        if t.text.view_of() == p[pi..ep] {
+        if known {
             if !t.ready {
                 t.ready = true
                 t.has = [0; 4]

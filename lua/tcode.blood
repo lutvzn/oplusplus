@@ -1229,6 +1229,8 @@ priv fn Out.one(mut o: Out, i: u64) {
             let b = o.gpr(x.b, RDX)
             let d = o.dest(i, RAX)
             o.j.md(0, false, 0x0fb6, d, a, b, 0xff)
+            // Not the byte but its string.
+            if x.t.to_u32() == STR { o.j.ri(false, X_ADD, d, 1) }
             o.keep(i, d, false)
         }
         IR_CDATA => {

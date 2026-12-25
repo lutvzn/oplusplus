@@ -283,10 +283,17 @@ when a list has to grow, `tostring` of tables, `next`, `concat`, `sort`.
 Patterns (`gsub` was 27% of JSON's time and 30% of the CSV reader's): every search tried the whole matcher at each
 character, as LuaJIT and Lua do too. After the first miss `Vm.skip` now goes to the next byte that the pattern can start
 with (`Start` in `lua/pattern.blood`; sets get a table of 256 bits once they come up again). `find`, `match`, `gmatch` and
-`gsub` use it. The first try is always the whole matcher, so bad patterns give the same errors. `gsub` copies what is between
+`gsub` use it. The first try is the whole matcher, so bad patterns give the same errors; only `gsub` with a pattern that begins with a set
+looks for that first, as a miss there gives no error either. `gsub` copies what is between
 matches in one go, makes nothing if nothing changes, and keeps its buffer and the captures (`vm.spare`, `vm.found`) for the next
 call. 100 characters without a match: 1,039 to 78 ns (LuaJIT 406), with a set 2,330 to 201 (1,522). JSON, penlight and inspect
 1.1x, CSV, serpent and fennel 1.03 to 1.07x. Left: short calls, 70 ns for an empty string against LuaJIT's 45.
+
+One-byte strings: 27% of decoding JSON was `text_id` for `str:sub(i, i)`. Now the string of byte `c` always has id `c` + 1 and is
+never freed (`Strs.new`), so nothing is looked up: `IR_BYTE` with type STR in loops, a short way in `Gen.short_sub`, and checks in
+`intern`, `substring` and `text_id`. JSON 1.13x, decoding 0.83 to 0.63 ms; none of the other 19 programs clearly gained. Left in
+JSON, against LuaJIT: ways out of short loops (12% of decoding), `string.format` (up to 1.10x for encoding), `table.insert`
+(1.07x), joining and storing strings.
 
 A wrong result from `79a8c82` on, found by a random program: `c + 1` then `+ 65537` is made one sum, which counts on the look at
 `c` that comes with `c + 1` (`k` = 5). If nothing else read `c + 1`, `Out.one` left out the look too, and sums past 2^53 were not

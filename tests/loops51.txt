@@ -479,3 +479,7 @@ L|L\"|L|error|abcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabc
 -9007199264636928 -1000000000000151
 9007199264566940 1000000000000151
 70368754073902 1000000000000151
+0	902900	AB	true	c	true	a	d	x;y	1
+0	902900	AB	true	c	true	a	d	x;y	1
+0	902900	AB	true	c	true	a	d	x;y	1
+2	1	1	a	a	7	z

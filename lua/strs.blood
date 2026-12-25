@@ -43,8 +43,13 @@ pub fn Strs.new() -> Strs {
     let s = Strs { ents: [], blob: std.bytes.Bytes.new(), buckets: Vec.filled<u32>(1024, 0), free: 0, count: 0, fresh: 0, limit: 1 << 20, dead: 0, holes: [], born: 0, copies: [], dropped: [] }
     // Id 0 ends a bucket chain, so it never names a string.
     s.ents.push(StrEnt { off: 0, len: 0, hash: 0, next: 0, mark: 0, live: false, word: 0 })
+    for c in 0u32..256 { let d = [c.to_u8()]; let _ = s.add(d, hash_bytes(d)) }
+    s.fresh = 0
     s
 }
+
+/// The string of byte `c` has id `c` + 1 and stays, so it does not count as memory in use: also in native/ffi.c's text_id, Gen.short_sub and `IR_BYTE`.
+pub const BYTES: u64 = 256
 
 /// A pool that holds nothing, for the moment the compiler borrows the real one.
 pub fn Strs.empty() -> Strs { Strs { ents: [], blob: std.bytes.Bytes.new(), buckets: [], free: 0, count: 0, fresh: 0, limit: 0, dead: 0, holes: [], born: 0, copies: [], dropped: [] } }
@@ -108,6 +113,7 @@ priv fn Strs.lookup(s: Strs, d: [u8], h: u32) -> u32 {
 
 /// The id of the string with these bytes.
 pub fn Strs.intern(mut s: Strs, d: [u8]) -> u32 {
+    if d.len() == 1 { return d[0].to_u32() + 1 }
     let h = hash_bytes(d)
     let id = s.lookup(d, h)
     if id == 0 { return s.add(d, h) }
@@ -119,6 +125,7 @@ pub fn Strs.intern(mut s: Strs, d: [u8]) -> u32 {
 pub fn Strs.substring(mut s: Strs, mut buf: std.bytes.Bytes, src: u64, from: u64, to: u64) -> Value {
     if from == 0 && to == s.len(src) { return Value.string(src.to_u32()) }
     let d = s.view(src)[from..to]
+    if d.len() == 1 { return Value.string(d[0].to_u32() + 1) }
     let h = hash_bytes(d)
     let id = s.lookup(d, h)
     if id != 0 {
@@ -186,7 +193,7 @@ pub fn Strs.sweep(mut s: Strs, m: u8) -> u64 {
     let died = false
     for id in 1..s.ents.len() {
         let e = s.ents[id]
-        if e.live && (e.mark == m || e.word != 0) {
+        if e.live && (e.mark == m || e.word != 0 || id <= BYTES) {
             live += 1
             bytes += e.len.to_u64()
         } else {
@@ -205,7 +212,7 @@ pub fn Strs.sweep(mut s: Strs, m: u8) -> u64 {
     }
     s.pack(bytes)
     s.fresh = 0
-    bytes + live * STR_COST
+    bytes - BYTES + (live - BYTES) * STR_COST
 }
 
 /// The part of `sweep` for strings `from`..`to`, without a pause for the rest. Returns the bytes that stay.
@@ -215,6 +222,7 @@ pub fn Strs.sweep_some(mut s: Strs, m: u8, from: u64, to: u64) -> u64 {
     for id in from..to {
         let e = s.ents[id]
         if !e.live { continue }
+        if id <= BYTES { continue }
         if e.mark == m || e.word != 0 { live += e.len.to_u64() + STR_COST; continue }
         let slot = e.hash.to_u64() & (s.buckets.len() - 1)
         if s.buckets[slot] == id.to_u32() { s.buckets[slot] = e.next } else {

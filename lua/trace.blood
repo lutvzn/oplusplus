@@ -665,6 +665,12 @@ fn Vm.rec_made(mut vm: Vm, r: u32) -> u32 needs { Native } {
     let x = vm.tr.ir[r]
     if x.op != IR_SNEW { return r }
     let span = vm.tr.ir[x.b]
+    if vm.tr.ir[span.b].op == IR_K && vm.tr.ir[span.b].k == 1 {
+        let all = vm.tr.emit(IR_STEXT, 0, x.a, 0, 0)
+        let y = vm.tr.emit(IR_BYTE, STR, all, span.a, 0)
+        for i in 0..vm.tr.now.len() { if vm.tr.now[i] == r { vm.tr.now[i] = y } }
+        return y
+    }
     let text = vm.tr.emit(IR_STEXT, INT, x.a, 0, 0)
     let less = vm.tr.k(Value.int(-1))
     let from = vm.tr.emit(IR_ADD, INT, span.a, less, 0)
@@ -2071,8 +2077,8 @@ fn Vm.rec_string(mut vm: Vm, id: u32, at: u64, args: Vec<u32>, want: i32) -> u32
         if j < 0 { return 0 }
         vm.rec_cmp(IR_GE, to, zero, true)
     } else { j = len }
-    let x = vm.tr.emit(IR_SUB, INT, to, from, 0)
-    let count = vm.tr.emit(IR_ADD, INT, x, one, 0)
+    let count = one
+    if to != from { let x = vm.tr.emit(IR_SUB, INT, to, from, 0); count = vm.tr.emit(IR_ADD, INT, x, one, 0) }
     vm.rec_cmp(IR_GT, count, zero, j >= i)
     if j < i { let none = vm.str(b""); return vm.tr.k(none) }
     let span = vm.tr.emit(IR_SPAN, 0, from, count, 0)

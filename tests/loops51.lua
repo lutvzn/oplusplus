@@ -990,3 +990,11 @@ do -- a loop made for small numbers and then entered with ones near 2^53: `c + 1
   f(300, 7, 3) g(300, 7, 3) local function p(...) print(("%.17g %.17g"):format(...)) end
   p(f(150, 0x1fffffffffffff, 1e15)) p(g(150, -0x1fffffffffffff, -1e15)) p(f(150, 9007199254671000, 1e15)) p(f(150, 70368744177664, 1e15))
 end
+do -- strings of one byte: made in every way, through collections, and as keys.
+  local all = {} for i = 0, 255 do all[i + 1] = string.char(i) end local s, set = table.concat(all), {} for i = 1, 256 do set[all[i]] = i end
+  local function walk(s) local n, h = 0, 0 for i = 1, #s do local c = s:sub(i, i) if set[c] ~= i then n = n + 1 end h = (h * 7 + set[c]) % 1000003 end return n, h end
+  local function one(s, i) return (s:sub(i, i)) end local function part(s, i, j) return s:sub(i, j) end local kept = {}
+  for r = 1, 30 do local n, h = walk(s) for i = 1, 256 do kept[i] = one(s, i) if set[kept[i]] ~= i or part(s, i, i) ~= all[i] or #part(s, i, i + 1) ~= math.min(2, 257 - i) then n = n + 1 end end
+    if r % 10 == 0 then collectgarbage() print(n, h, kept[66] .. s:sub(67, 67), one("", 1) == "", one("abc", -1), part("abc", 2, 1) == "", s:sub(98):match("."), ("%c"):format(100), ("x,y"):gsub("[,]", ";")) end end
+  local t = {} for w in ("a b c a"):gmatch("%a") do t[w] = (t[w] or 0) + 1 end print(t.a, t.b, t.c, ("a"):rep(1), ("A"):lower(), (tostring(7)), table.concat({ "", "z" }))
+end

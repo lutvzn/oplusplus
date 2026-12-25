@@ -101,6 +101,7 @@ typedef struct { Ent *ents; uint64_t nents, most; uint8_t *blob; uint64_t room, 
 /* The string with the `n` bytes at `d`. As `Strs.intern`, but 0 if a new one needs more memory or a collection, which are for
    the interpreter: compiled loops have addresses in there. `d` may be the free end of the pool already. */
 static uint64_t text_id(Strs *s, const uint8_t *d, uint64_t n) {
+  if (n == 1) return d[0] + 1u;
   const uint64_t mul = 0x9E3779B97F4A7C15u;
   uint64_t h = n * mul, w;
   if (n >= 8) {

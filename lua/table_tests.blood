@@ -9,7 +9,8 @@ test "interning" {
     assert s.intern(b"hello") == a
     s.ents[a].mark = 1
     let _ = s.sweep(1)
-    assert s.count == 1 && s.intern(b"hello") == a
+    assert s.count == 1 + BYTES && s.intern(b"hello") == a
+    for c in 0u32..256 { assert s.intern([c.to_u8()]) == c + 1 && s.view(c.to_u64() + 1)[0] == c.to_u8() }
 }
 
 test "similar strings do not share a bucket" {

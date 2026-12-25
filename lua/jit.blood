@@ -5142,6 +5142,14 @@ priv fn Gen.short_sub(mut s: Gen, a: u64) {
     s.leave(CC_E)
     s.j.rm(true, X_ADD, RDX, RCX, 0)
     s.j.rm(true, X_ADD, RDX, RBX, VM_BLOB)
+    // The string of one byte needs no look.
+    let longer = s.j.label(); let ready = s.j.label()
+    s.j.ri(false, X_CMP, RSI, 1)
+    s.j.jcc(CC_NE, longer)
+    s.j.m(0, false, 0x0fb6, RCX, RDX, 0)
+    s.j.ri(false, X_ADD, RCX, 1)
+    s.j.jmp(ready)
+    s.j.bind(longer)
     // hash_bytes: length in rsi, packed bytes in eax.
     let small = s.j.label(); let hash = s.j.label()
     s.j.ri(false, X_CMP, RSI, 4)
@@ -5185,6 +5193,7 @@ priv fn Gen.short_sub(mut s: Gen, a: u64) {
     s.j.ldw(RCX, RDI, 16)
     s.j.jmp(probe)
     s.j.bind(found)
+    s.j.bind(ready)
     s.j.st(RBP, rb(a), RCX)
     s.tag(a, STR)
 }

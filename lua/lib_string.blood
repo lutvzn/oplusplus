@@ -261,6 +261,11 @@ fn Vm.s_gsub(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let changed = false
     // A replacement without `%` is copied as it is.
     let literal = r.tag == STR && std.bytes.find_byte_opt(vm.s.view(r.bits), '%') is .None
+    // Most often a set of what has to be escaped, and nothing has: the matcher would find no more, nor give an error.
+    if !anchor && vm.s.len(p.bits) > 0 && vm.s.view(p.bits)[0] == '[' {
+        let next = vm.skip(s.bits, p.bits, 0, 0)
+        if next == ANYWHERE { any = true } else if next > ls { max = 0 } else { si = next }
+    }
     while n < max {
         if vm.try_match(s, p, si, pi)? is .Some(e) && e.to_i64() != last {
             vm.fits(out.len(), vm.x.top)?
