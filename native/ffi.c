@@ -250,11 +250,14 @@ static void loop_num(uint64_t *c) {
 static void loop_case(uint64_t *c) {
   Strs *s = (Strs *)((char *)c + (int64_t)c[1]);
   const Ent *e = s->ents + c[2];
-  uint8_t *to = s->blob + s->end, first = c[3] ? 'a' : 'A';
+  /* `restrict` and a fixed length, so that the compiler does many bytes at once. */
+  uint8_t *restrict to = s->blob + s->end, first = c[3] ? 'a' : 'A';
+  const uint8_t *restrict from = s->blob + e->off;
+  uint32_t n = e->len;
   c[0] = 0;
-  if (s->room - s->end < e->len) return;
-  for (uint32_t i = 0; i < e->len; i++) { uint8_t x = s->blob[e->off + i]; to[i] = x ^ (uint8_t)(((uint8_t)(x - first) < 26) << 5); }
-  c[0] = text_id(s, to, e->len);
+  if (s->room - s->end < n) return;
+  for (uint32_t i = 0; i < n; i++) { uint8_t x = from[i]; to[i] = x ^ (uint8_t)(((uint8_t)(x - first) < 26) << 5); }
+  c[0] = text_id(s, to, n);
 }
 /* `tonumber` of the text at `c[1]` with `c[2]` bytes: `c[4]` is the type of a whole number and `c[5]` that of a float. Then
    `c[4]` is the result's, or 0 if the interpreter has to do it, as for whole floats if `c[6]`. */

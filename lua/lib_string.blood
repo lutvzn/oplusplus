@@ -44,15 +44,19 @@ fn Vm.s_char(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     vm.ret_buf(a)
 }
 
+/// One slice and no branch, so that the compiler does many bytes at once.
+@overflow(wrap)
+priv fn flip_case(mut d: [u8], from: u8) {
+    for i in 0..d.len() { d[i] = d[i] ^ (if d[i] - from < 26 { 32 } else { 0 }) }
+}
+
 fn Vm.s_case(mut vm: Vm, a: Args, up: bool) -> u64 needs { Sys } fails { Throw } {
     let s = vm.need_str(a, 1)?
     let from: u8 = if up { 'a' } else { 'A' }
     vm.buf.clear()
     vm.buf.push_bytes(vm.s.view(s.bits))
-    for i in 0..vm.buf.len() {
-        let c = vm.buf.byte(i)
-        if c >= from && c <= from + 25 { vm.buf.set(i, c ^ 32) }
-    }
+    let n = vm.buf.len()
+    flip_case(mut vm.buf.slice_mut(0, n), from)
     vm.ret_buf(a)
 }
 

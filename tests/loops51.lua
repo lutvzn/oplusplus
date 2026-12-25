@@ -945,6 +945,11 @@ do -- each byte against each class of a pattern, alone, repeated and in a set; `
     for _, p in ipairs { "^%" .. L .. "+", "^[%" .. L .. "]*", "^%" .. L .. "-1" } do local a, b = s:find(p) h = (h * 31 + (a or 7) * 5 + (b or 3)) % 1000003 end end end end print(("%d"):format(h))
   local all = {} for i = 0, 255 do all[#all + 1] = string.char(i) end all = table.concat(all) local u, l, x = all:upper(), all:lower(), 0 for i = 1, 256 do x = (x * 31 + u:byte(i) * 3 + l:byte(i)) % 1000003 end print(("%d"):format(x), #u, #l)
 end
+do -- `upper` and `lower` of every length up to 100 and some long ones, against one byte at a time.
+  local char, bad, all = string.char, 0, {} for i = 0, 255 do all[i + 1] = char(i * 37 % 256) end all = table.concat(all):rep(5)
+  local function slow(s, first) local t = {} for i = 1, #s do local b = s:byte(i) t[i] = char(b >= first and b < first + 26 and (first == 97 and b - 32 or b + 32) or b) end return table.concat(t) end
+  for n = 0, 1100 do if n <= 100 or n % 97 == 0 then local s = all:sub(n % 91 + 1, n % 91 + n) if s:upper() ~= slow(s, 97) or s:lower() ~= slow(s, 65) then bad = bad + 1 end end end print(bad)
+end
 do -- empty matches: the old versions take one right after another match.
 for _, c in ipairs { { "a,b,,c", "([^,]*)" }, { "abc", "%w*" }, { "abc def", "%a*" }, { "abc", "" }, { "", "x*" }, { " a ", "%s*" }, { "abc", "b*" }, { "abc", "()" }, { "aXb", "%f[%u]" } } do
   local r = {} for a in c[1]:gmatch(c[2]) do r[#r + 1] = tostring(a) end print(c[1], c[2], #r, table.concat(r, ";"), c[1]:gsub(c[2], "<%0>")) print(c[1]:gsub(c[2], "-", 2)) end

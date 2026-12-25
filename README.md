@@ -121,16 +121,16 @@ There are 45 benchmarks: 16 of this project, and 29 that LuaJIT's author collect
 
 | Typical speed (median) | vs PUC Lua | vs LuaJIT |
 |:--|--:|--:|
-| O++'s own 16 | **4.6×** | **1.21×**: ahead in 8, level in 3, behind in 5 |
+| O++'s own 16 | **4.6×** | **1.34×**: ahead in 9, level in 3, behind in 4 |
 | LuaJIT's 29 | **4.8×** | **0.96×**: ahead in 9, level in 5, behind in 15 |
 
 O++ is faster than PUC Lua in all 45. Large numbers often come from loops where work disappears: O++ and LuaJIT do once what stays the same in every round, and don't create objects that nothing needs. Six of our own used to be mostly that (`meta`, `inherit`, `oop`, `strops`, `gc` and `pcall`); now they keep what they make, as most programs do. Larger programs gain less.
 
 [`bench/programs`](bench/programs) has 20 larger programs: 12 that work with well-known Lua libraries, and 8 ordinary ones. There O++ is typically 1.6× as fast as PUC Lua, and level with LuaJIT: ahead in 9, level in 3, behind in 8. Before we looked for what slowed them down, it was 0.74× as fast as LuaJIT, which is closer to what to expect from a program that nobody has looked at. [`bench/programs.sh`](bench/programs.sh) measures their elapsed time.
 
-![Bar chart of O++ speed compared with PUC Lua on 45 benchmarks: from 44.7× for array3d down to 1.18× for strops.](assets/speed-dark.svg)
+![Bar chart of O++ speed compared with PUC Lua on 45 benchmarks: from 44.7× for array3d down to 1.35× for meteor.](assets/speed-dark.svg)
 
-![Bar chart of O++ speed compared with LuaJIT on the same benchmarks: from 3.53× for insert down to 0.60× for strops.](assets/speed-luajit-dark.svg)
+![Bar chart of O++ speed compared with LuaJIT on the same benchmarks: from 3.53× for insert down to 0.70× for meta.](assets/speed-luajit-dark.svg)
 
 The values are the CPU cycles used by PUC Lua 5.5.1 (`-O2`) or LuaJIT 2.1 divided by those used by O++, the median of 5 runs (3 for PUC Lua) on an Intel Core i7-13620H. This is the current source code, which is newer than release 0.3. Next to LuaJIT, O++ runs in LuaJIT mode. A few lines of three of our benchmarks are adapted there, and for Lua 5.5 a small file adds what LuaJIT's benchmarks need, such as the `bit` library.
 
@@ -155,8 +155,8 @@ The values are the CPU cycles used by PUC Lua 5.5.1 (`-O2`) or LuaJIT 2.1 divide
 | closures | O++ | 3.85× | 2.22× |
 | gc | O++ | 3.52× | 1.41× |
 | sort | O++ | 2.84× | 3.14× |
+| strops | O++ | 2.50× | 1.28× |
 | strings | O++ | 2.13× | 1.40× |
-| strops | O++ | 1.18× | 0.60× |
 | array3d | LuaJIT | 44.7× | 1.38× |
 | spectral-norm | LuaJIT | 30.3× | 0.95× |
 | nbody | LuaJIT | 25.7× | 1.69× |
