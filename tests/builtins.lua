@@ -1,0 +1,36 @@
+-- Built-in functions that the interpreter does in place, and the cases it leaves to the call.
+local function p(...) print(...) end
+local function try(f, ...) print(pcall(f, ...)) end
+local vals = {0, 1, -1, 2.5, -2.5, -0.0, 1/0, -1/0, 1e100, math.maxinteger, math.mininteger, "3", "x"}
+for _, v in ipairs(vals) do
+  try(function() local a = math.abs(v) return a, math.type(a) end)
+  try(function() local a = math.floor(v) return a, math.type(a) end)
+  try(function() local a = math.ceil(v) return a, math.type(a) end)
+  try(function() local a = math.sqrt(v) return a == a and a or "nan" end)
+  try(function() local a = math.sin(v) local b = math.cos(v) return a == a and a or "nan", b == b and b or "nan" end)
+  for _, w in ipairs(vals) do
+    try(function() local a, b = math.max(v, w), math.min(v, w) return a, b end)
+  end
+end
+p(math.max(0/0, 1) ~= math.max(0/0, 1), math.max(1, 0/0), math.min(1, 0/0))
+try(function() local a = math.max() return a end)
+try(function() local a = math.floor() return a end)
+local function sel(i, ...) local v = select(i, ...) return v end
+local function count(...) local v = select('#', ...) return v end
+for _, i in ipairs({1, 2, 3, 4, 9, -1, -3, "#", "2", 2.0}) do try(sel, i, "a", "b", "c") end
+try(sel, 0, "a") try(sel, -4, "a") try(sel, "x", "a") try(sel, 1.5, "a")
+p(count(), count(nil), count(1, nil, nil))
+local t = {}
+for i = 1, 100 do table.insert(t, i) end
+table.insert(t, nil) table.insert(t, "z")
+p(#t >= 100, t[100], t[102])
+local u = {1, 2, 3}
+for i = 1, 4 do local v = table.remove(u) p(v, #u) end
+local log = {}
+local m = setmetatable({}, {__newindex = function(s, k, v) log[#log+1] = k rawset(s, k, v) end})
+table.insert(m, "a") table.insert(m, "b") p(#log, m[2])
+local v = table.remove(m) p(v, #m)
+local h = {[1] = "a", [2] = "b"} table.insert(h, "c") local w = table.remove(h) p(w, #h)
+try(function() table.insert(5, 1) end)
+try(function() table.insert({}, 1, 2, 3) end)
+try(function() local v = table.remove(5) return v end)

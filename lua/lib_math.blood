@@ -89,6 +89,69 @@ priv fn whole(x: f64) -> Value { if float_to_int(x) is .Some(i) { Value.int(i) }
 
 fn Vm.one(mut vm: Vm, a: Args, x: f64) -> u64 { vm.ret(a, Value.float(x)) }
 
+/// The built-in function `id` done where the interpreter calls it, with the `n` arguments above slot `func` and one
+/// result wanted, or none. False, with nothing done, for whatever is not the plain case: the usual call then does it.
+@overflow(wrap)
+pub fn Vm.in_place(mut vm: Vm, id: u32, func: u64, n: u64, want: i32) -> bool needs { Sys } {
+    if n == 0 { return false }
+    let tag = vm.x.stk[func + 1].tag
+    let bits = vm.x.stk[func + 1].bits
+    let num = tag == INT || tag == FLT
+    let out = Value { tag: NIL, bits: 0 }
+    if id == N_INSERT {
+        if n != 2 || want != 0 || tag != TAB || vm.t.v[bits].meta != 0 { return false }
+        let e = vm.t.v[bits].len().to_i64() + 1
+        let v = vm.x.stk[func + 2]
+        vm.t.wrote(mut vm.gc, bits, Value.int(e), v)
+        vm.t.fresh += vm.t.v[bits].set_int(e, v)
+        return true
+    }
+    if want != 1 { return false }
+    if id == N_REMOVE {
+        if n != 1 || tag != TAB || vm.t.v[bits].meta != 0 { return false }
+        let size = vm.t.v[bits].len()
+        if size == 0 || size > vm.t.v[bits].slots() { return false }
+        out = vm.t.v[bits].at(size - 1)
+        vm.t.v[bits].set_slot(size - 1, VNIL)
+    } else if id == N_SELECT {
+        if tag == STR {
+            if vm.s.len(bits) == 0 || vm.bytes(Value { tag, bits })[0] != '#' { return false }
+            out = Value.int(n.to_i64() - 1)
+        } else {
+            let i = bits.to_i64()
+            if tag != INT || i < 1 { return false }
+            if i.to_u64() < n { out = vm.x.stk[func + 1 + i.to_u64()] }
+        }
+    } else if id == N_MAX || id == N_MIN {
+        out = Value { tag, bits }
+        for i in 1..n + 1 {
+            let w = vm.x.stk[func + i]
+            if w.tag != INT && w.tag != FLT { return false }
+            let (x, y) = if (id == N_MAX) == vm.mode.binary { (w, out) } else { (out, w) }
+            let .Some(less) = vm.raw_order(M_LT, x, y) else { return false }
+            if less != vm.mode.binary { out = w }
+        }
+    } else if !num {
+        return false
+    } else if id == N_ABS {
+        out = if tag == INT { Value.int(if bits.to_i64() < 0 { 0 - bits.to_i64() } else { bits.to_i64() }) } else { Value.float(std.f64.from_bits(bits).abs()) }
+    } else if id == N_FLOOR || id == N_CEIL {
+        if tag == INT { out = Value { tag, bits } } else {
+            let x = std.f64.from_bits(bits)
+            let y = whole(if id == N_CEIL { std.f64.ceil(x) } else { std.f64.floor(x) })
+            out = if vm.mode.old { y.rounded() } else { y }
+        }
+    } else {
+        let x = if tag == INT { bits.to_i64().to_f64() } else { std.f64.from_bits(bits) }
+        if id == N_SQRT { out = Value.float(std.f64.sqrt(x)) }
+        else if id == N_SIN { out = Value.float(vm.c_math(LM_SIN, x, 0.0)) }
+        else if id == N_COS { out = Value.float(vm.c_math(LM_COS, x, 0.0)) }
+        else { return false }
+    }
+    vm.x.stk[func] = out
+    true
+}
+
 @overflow(wrap)
 pub fn Vm.math(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails { Throw } {
     let v = vm.arg(a, 1)

@@ -37,60 +37,54 @@ diverging from Lua 5.5 semantics or introducing bugs should be implemented
 there too. Verify every affected mode (default Lua 5.5, `--lua51`, and
 `--luajit`) with focused tests and matching deterministic outputs.
 
-## Hypothesis: why LuaJIT is faster
+## Why LuaJIT is faster: what is known
 
-Verified from `references/luajit` and small bounded trace dumps (`ray 2 16`,
-`md5 2`, `scimark-sor 5`, `scimark-fft 2`, `recursive-ack 9`,
-`coroutine-ring 200000`; no O++ build or edits). LuaJIT's lead is not FFI or
-skipped work; it comes from a more complete trace compiler.
+LuaJIT's side was read from `references/luajit` and small trace dumps of
+LuaJIT (`ray 2 16`, `md5 2`, `scimark-sor 5`, `scimark-fft 2`,
+`recursive-ack 9`, `coroutine-ring 200000`). O++'s side was checked on
+2026-12-25 with `out/opt-dump --luajit` (`ray 2`, `md5 20`,
+`recursive-ack 7`, `coroutine-ring 20000`, `scimark-fft 2`). The inputs are
+tiny, so startup is overrepresented, and `opt-dump` is about an hour older
+than commit `c66ef67`. Nothing has been profiled: where the cycles go is
+still unknown.
 
-LuaJIT runs recording through DCE, loop copy-substitution, split, sink and
-assembly (`lj_trace.c:725`). `lj_opt_fold.c` supplies constant folding,
-algebraic rules, reassociation, conversion folding, CSE and array-bounds
-check elimination; `lj_opt_mem.c` does table/array alias analysis, load/store
-forwarding and dead-store elimination; `lj_opt_loop.c` hoists loop invariants
-and forwards across iterations; `lj_opt_narrow.c` narrows and back-propagates
-32-bit demand; `lj_asm.c` does trace-wide register allocation and operand
-fusion. O++ has a smaller ad-hoc subset in `Trace.emit`, `Trace.lives`,
-`Out.one` and `places`.
+LuaJIT has a more complete trace compiler: DCE, loop copy-substitution,
+split, sink and assembly (`lj_trace.c:725`), folding, CSE and bounds-check
+elimination (`lj_opt_fold.c`), alias analysis, forwarding and dead stores
+(`lj_opt_mem.c`), invariant hoisting (`lj_opt_loop.c`), narrowing
+(`lj_opt_narrow.c`) and trace-wide register allocation (`lj_asm.c`). O++ has
+a smaller subset in `Trace.emit`, `Trace.lives`, `Out.one` and `places`.
+That this explains the gaps is not shown.
 
-Working hypotheses for the weakest results:
+By benchmark:
 
-- **Ray (0.56x):** recursive BVH method/table traversal. LuaJIT produces many
-  specialized traces and side traces with inlined field/method/array
-  operations, allows deeper recursive call unrolling, and records/stitches the
-  outer pixel loop through `string.char` and `io.write`. O++ caps recursion
-  (`RECURSE=1`, `trace.blood:139,2084`), lacks LuaJIT's down/up recursion
-  trace-loop links, has weaker table alias/disambiguation, caps side-trace
-  depth at 8, and does not record `string.char`/`io.write` (`rec_string` only
-  covers len/lower/upper/reverse/rep/byte/sub).
-- **recursive-ack (0.64x):** LuaJIT trace 2 is an `up-recursion` loop
-  (`check_call_unroll`, `recunroll=2`, `IR_RETF`, `TAILREC`/`UPREC`/`DOWNREC`
-  links). O++ records nested call levels instead of forming recursion-loop
-  traces, so per-call return work remains.
-- **md5 (0.59x):** LuaJIT side trace 8 records all 64 transform rounds as one
-  961-IR trace with 32-bit bit operations, narrowing and folding (limit 4000
-  IR instructions). O++ has only partial low-32 demand/folding rules and a
-  2000-instruction cap, leaving extra conversions, guards or spills, or
-  aborting the long trace.
-- **coroutine-ring (0.56x):** LuaJIT stitches `coroutine.create`/`resume`/
-  `yield` calls and implements resume/yield in VM assembly (`recff_stitch`,
-  `vm_x64.dasc`). `Trace.rec_call` in O++ does not record resume/yield, so
-  those loops run in baseline `jit.blood` code while `Asm.switch_code` builds
-  frames and synchronizes VM/thread state per switch.
-- **scimark-fft (0.71x):** LuaJIT's 17 compact traces use bounds-check
-  elimination, invariant hoisting, load/store forwarding and fused array
-  addressing. O++ has less complete alias/fold/ABC elimination and simpler
-  codegen, causing extra guards, address work or spills.
-- **scimark-sor (0.94x):** nearly closed by O++'s cross-iteration forwarding;
-  remaining gap is likely guards, folding and register/codegen quality rather
-  than a missing algorithm.
+- **recursive-ack (0.64x):** O++ starts traces only at loops
+  (`record_first`, `jit.blood` loop counters). Ackermann has none and no
+  trace was printed, so it runs entirely in baseline `jit.blood` code.
+  LuaJIT starts from hot calls and forms an up-recursion loop. Either make
+  baseline calls and returns cheaper, or let hot functions start traces
+  (much more work). Changes to side traces cannot help here.
+- **ray (0.56x):** no recording stopped for "recursion", so `RECURSE=1` is
+  not shown to matter. Stops seen: "a long loop inside", "never equal",
+  "return". LuaJIT also stitches through `string.char`/`io.write`, which
+  `rec_string` does not record.
+- **md5 (0.59x):** nothing stopped as "too long", so the 2000-instruction cap
+  is not shown to matter. One recording stopped with "no room", one at a
+  built-in function. Weaker low-32 folding is a guess.
+- **coroutine-ring (0.56x):** no trace was printed. LuaJIT stitches around
+  `coroutine.resume`/`yield`; O++ does not record them. O++ already switches
+  in generated code (`Asm.switch_code`), so the lack of tracing across the
+  switch is the thing to examine.
+- **scimark-fft (0.71x):** stops seen: "a variable's type changes", "no such
+  element", "a long loop inside". Weaker bounds-check and alias passes are a
+  guess.
+- **scimark-sor (0.94x):** not rechecked. Cross-iteration forwarding closed
+  most of the gap.
 
-Priorities if continuing: strengthen mode-neutral trace optimizer passes
-(folding, alias analysis, ABC/overflow elimination, memory forwarding,
-register/codegen fusion), then recursion trace-loop links, then trace
-coverage/stitching for built-ins and coroutine calls. Keep LuaJIT-specific
-number/bit rules guarded by mode.
+Next, if continuing: measure before adding passes. Split each benchmark's
+cycles between traces, baseline code, and runtime/GC with `perf`, then count
+which stops recur at full input size. Start with recursive-ack, where the
+cause is clearest. Keep LuaJIT-specific number/bit rules guarded by mode.
 
 ## Goal and working tree
 

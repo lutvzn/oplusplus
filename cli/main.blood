@@ -5,7 +5,7 @@ priv const VERSION: str = "Lua 5.5.1  O++ 0.4, compatible with Lua.org, PUC-Rio"
 /// What `-v` prints in the other modes.
 priv const VERSION_51: str = "Lua 5.1  O++ 0.4, compatible with Lua.org, PUC-Rio"
 priv const VERSION_JIT: str = "LuaJIT 2.1  O++ 0.4, compatible with luajit.org"
-priv const USAGE: str = "Available options are:\n  -e stat   execute string 'stat'\n  -i        enter interactive mode after executing 'script'\n  -l mod    require library 'mod' into global 'mod'\n  -l g=mod  require library 'mod' into global 'g'\n  -m size   let scripts use about 'size' megabytes of memory\n  --res size  reserve about 'size' megabytes of addresses, instead of 240\n  --no-res  reserve none\n  -v        show version information\n  -E        ignore environment variables\n  --lua51   run programs written for Lua 5.1\n  --luajit  run programs written for LuaJIT; then there are also:\n  -b ...    save bytecode, see -b alone\n  -j cmd    on, off, flush, or p=options for a profile\n  -O[opt]   accepted, without effect\n  -W        turn warnings on\n  --        stop handling options\n  -         stop handling options and execute stdin"
+priv const USAGE: str = "Available options are:\n  -e stat   execute string 'stat'\n  -i        enter interactive mode after executing 'script'\n  -l mod    require library 'mod' into global 'mod'\n  -l g=mod  require library 'mod' into global 'g'\n  -m size   let scripts use about 'size' megabytes of memory\n  --res size  reserve about 'size' megabytes of addresses, instead of 240\n  --no-res  reserve none\n  -v        show version information\n  -E        ignore environment variables\n  -joff     only interpret\n  --lua51   run programs written for Lua 5.1\n  --luajit  run programs written for LuaJIT; then there are also:\n  -b ...    save bytecode, see -b alone\n  -j cmd    on, off, flush, or p=options for a profile\n  -O[opt]   accepted, without effect\n  -W        turn warnings on\n  --        stop handling options\n  -         stop handling options and execute stdin"
 
 /// What the arguments ask for; `script` is the script's index, or 0.
 priv struct Options { script: u64, bad: bool, i: bool, v: bool, e: bool, no_env: bool, exec: bool, memory: u64, reserve: u64, mode: opp.Mode }
@@ -44,6 +44,8 @@ priv fn read_options(argv: Vec<str>) -> Options {
                     if i >= argv.len() || std.text.starts_with(argv[i], "-") { o.bad = true }
                 }
             }
+            // Only the interpreter; also without --luajit, unlike the rest of -j.
+            'j' if argv[i] == "-joff" => {}
             'j' if o.mode.binary => { if !more { i += 1; o.bad = i >= argv.len() } }
             'O' if o.mode.binary => {}
             // Everything after it is for that command.
@@ -244,13 +246,14 @@ priv fn session(mut vm: opp.Vm, argv: Vec<str>, o: Options) -> bool needs { opp.
     while i < end {
         let a = std.bytes.of_str(argv[i])
         if a.len() > 1 && a[1] == 'W' { vm.lib.warn_on = true }
+        if a == b"-joff" { vm.jit.off = true }
         if a == b"-m" || a == b"--res" { i += 1 }
         if o.mode.binary && a.len() > 1 && a[1] == 'b' {
             let args: Vec<str> = if a.len() > 2 { ["-${std.text.from_utf8_lossy(a[2..a.len()])}"] } else { [] }
             for k in i + 1..argv.len() { args.push(argv[k].clone()) }
             return command(mut vm, prog, "jit.bcsave", "start", args)
         }
-        if o.mode.binary && a.len() > 1 && (a[1] == 'j' || a[1] == 'O') {
+        if o.mode.binary && a.len() > 1 && (a[1] == 'j' || a[1] == 'O') && a != b"-joff" {
             let rest = std.text.from_utf8_lossy(a[2..a.len()])
             if a[1] == 'j' && a.len() == 2 { i += 1; rest = argv[i].clone() }
             if !jit_option(mut vm, prog, a[1], rest) { return false }

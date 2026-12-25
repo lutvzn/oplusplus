@@ -199,7 +199,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 OP_MOVE => cp(mut r, a, i_rb(i).to_u64()),
                 OP_LOADI => put(mut r, a, INT, i_sbx(i).to_u64()),
                 OP_LOADF => put(mut r, a, FLT, i_sbx(i).to_f64().to_bits()),
-                OP_LOADK => { let v = ks[kb + i_bx(i)]; put(mut r, a, v.tag, v.bits) }
+                OP_LOADK => { let v = Value { tag: ks[kb + i_bx(i)].tag, bits: ks[kb + i_bx(i)].bits }; put(mut r, a, v.tag, v.bits) }
                 OP_LOADFALSE => { r[a].tag = FALSE; r[a].bits = 0 }
                 OP_LFALSESKIP => { r[a].tag = FALSE; r[a].bits = 0; pc += 1 }
                 OP_LOADTRUE => { r[a].tag = TRUE; r[a].bits = 0 }
@@ -224,7 +224,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     break
                 }
                 OP_SETUPVAL => {
-                    let v = r[a]
+                    let v = Value { tag: r[a].tag, bits: r[a].bits }
                     let u = vm.clos[cl].up[i_b(i)]
                     if vm.ups[u].thr == NONE && vm.t.phase != GC_MARK { vm.ups[u].v.tag = v.tag; vm.ups[u].v.bits = v.bits; continue }
                     if vm.ups[u].thr == vm.cur {
@@ -279,7 +279,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     }
                     if !done {
                         vm.x.frames[fi].pc = pc.to_u32()
-                        let rb = r[b]; let rc = r[c]
+                        let rb = Value { tag: r[b].tag, bits: r[b].bits }; let rc = Value { tag: r[c].tag, bits: r[c].bits }
                         vm.index(rb, rc, base + a, b.to_i64())?
                         break
                     }
@@ -292,7 +292,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                         if v.tag != NIL || vm.t.v[r[b].bits].meta == 0 { put(mut r, a, v.tag, v.bits); continue }
                     }
                     vm.x.frames[fi].pc = pc.to_u32()
-                    let rb = r[b]
+                    let rb = Value { tag: r[b].tag, bits: r[b].bits }
                     vm.index(rb, Value.int(k.to_i64()), base + a, b.to_i64())?
                     break
                 }
@@ -306,14 +306,14 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                         if v.tag != NONE { put(mut r, a, v.tag, v.bits); continue }
                     }
                     vm.x.frames[fi].pc = pc.to_u32()
-                    let rb = r[b]
+                    let rb = Value { tag: r[b].tag, bits: r[b].bits }
                     vm.index(rb, Value.string(key.to_u32()), base + a, b.to_i64())?
                     break
                 }
                 OP_SETTABUP => {
                     let u = vm.clos[cl].up[a]
-                    let key = ks[kb + i_b(i)]
-                    let v = if i_k(i) { ks[kb + i_c(i)] } else { r[i_rc(i).to_u64()] }
+                    let key = Value { tag: ks[kb + i_b(i)].tag, bits: ks[kb + i_b(i)].bits }
+                    let v = Value { tag: if i_k(i) { ks[kb + i_c(i)].tag } else { r[i_rc(i).to_u64()].tag }, bits: if i_k(i) { ks[kb + i_c(i)].bits } else { r[i_rc(i).to_u64()].bits } }
                     if vm.ups[u].thr == NONE && vm.ups[u].v.tag == TAB {
                         vm.t.wrote(mut vm.gc, vm.ups[u].v.bits, key, v)
                         if vm.t.v[vm.ups[u].v.bits].update(STR, key.bits, v) { continue }
@@ -330,7 +330,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 }
                 OP_SETTABLE => {
                     let b = i_rb(i).to_u64()
-                    let v = if i_k(i) { ks[kb + i_c(i)] } else { r[i_rc(i).to_u64()] }
+                    let v = Value { tag: if i_k(i) { ks[kb + i_c(i)].tag } else { r[i_rc(i).to_u64()].tag }, bits: if i_k(i) { ks[kb + i_c(i)].bits } else { r[i_rc(i).to_u64()].bits } }
                     if r[a].tag == TAB {
                         vm.t.wrote(mut vm.gc, r[a].bits, r[b], v)
                         if r[b].tag == INT {
@@ -348,27 +348,27 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                         }
                     }
                     vm.x.frames[fi].pc = pc.to_u32()
-                    let ra = r[a]; let rb = r[b]
+                    let ra = Value { tag: r[a].tag, bits: r[a].bits }; let rb = Value { tag: r[b].tag, bits: r[b].bits }
                     let _ = vm.set_index(ra, rb, v, a.to_i64())?
                     vm.grown(fi)?
                     break
                 }
                 OP_SETI => {
                     let k = i_b(i)
-                    let v = if i_k(i) { ks[kb + i_c(i)] } else { r[i_rc(i).to_u64()] }
+                    let v = Value { tag: if i_k(i) { ks[kb + i_c(i)].tag } else { r[i_rc(i).to_u64()].tag }, bits: if i_k(i) { ks[kb + i_c(i)].bits } else { r[i_rc(i).to_u64()].bits } }
                     if r[a].tag == TAB {
                         vm.t.wrote(mut vm.gc, r[a].bits, Value.int(k.to_i64()), v)
                         if vm.t.v[r[a].bits].update_int(k - 1, v) { continue }
                     }
                     vm.x.frames[fi].pc = pc.to_u32()
-                    let ra = r[a]
+                    let ra = Value { tag: r[a].tag, bits: r[a].bits }
                     let _ = vm.set_index(ra, Value.int(k.to_i64()), v, a.to_i64())?
                     vm.grown(fi)?
                     break
                 }
                 OP_SETFIELD => {
-                    let key = ks[kb + i_b(i)]
-                    let v = if i_k(i) { ks[kb + i_c(i)] } else { r[i_rc(i).to_u64()] }
+                    let key = Value { tag: ks[kb + i_b(i)].tag, bits: ks[kb + i_b(i)].bits }
+                    let v = Value { tag: if i_k(i) { ks[kb + i_c(i)].tag } else { r[i_rc(i).to_u64()].tag }, bits: if i_k(i) { ks[kb + i_c(i)].bits } else { r[i_rc(i).to_u64()].bits } }
                     if r[a].tag == TAB {
                         vm.t.wrote(mut vm.gc, r[a].bits, key, v)
                         if vm.t.v[r[a].bits].update(STR, key.bits, v) { continue }
@@ -381,7 +381,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                             }
                     }
                     vm.x.frames[fi].pc = pc.to_u32()
-                    let ra = r[a]
+                    let ra = Value { tag: r[a].tag, bits: r[a].bits }
                     let _ = vm.set_index(ra, key, v, a.to_i64())?
                     vm.grown(fi)?
                     break
@@ -403,7 +403,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 OP_SELF => {
                     let b = i_rb(i).to_u64()
                     let key = ks[kb + i_c(i)].bits
-                    let o = r[b]
+                    let o = Value { tag: r[b].tag, bits: r[b].bits }
                     put(mut r, (a + 1) & 255, o.tag, o.bits)
                     if o.tag == TAB || o.tag == STR {
                         let v = if o.tag == TAB { vm.t.chain(o.bits, key) } else { vm.t.chain_from(vm.basemeta[STR], key) }
@@ -421,7 +421,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                         vm.x.frames[fi].pc = pc.to_u32()
                         // `x - n` was compiled as `x + -n`.
                         let n = if i_x(i) == SUB { 0 - i_sc(i) } else { i_sc(i) }
-                        let rb = r[b]
+                        let rb = Value { tag: r[b].tag, bits: r[b].bits }
                         vm.arith_k(i, rb, Value.int(n), base + a, b.to_i64())?
                         break
                     }
@@ -430,9 +430,9 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     let b = i_rb(i).to_u64()
                     let at = kb + i_c(i)
                     if num_op(mut r, a, b, ks[at].tag, ks[at].bits, ADD, old) { continue }
-                    let y = ks[at]
+                    let y = Value { tag: ks[at].tag, bits: ks[at].bits }
                     vm.x.frames[fi].pc = pc.to_u32()
-                    let rb = r[b]
+                    let rb = Value { tag: r[b].tag, bits: r[b].bits }
                     vm.arith_k(i, rb, y, base + a, b.to_i64())?
                     break
                 }
@@ -440,9 +440,9 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     let b = i_rb(i).to_u64()
                     let at = kb + i_c(i)
                     if num_op(mut r, a, b, ks[at].tag, ks[at].bits, SUB, old) { continue }
-                    let y = ks[at]
+                    let y = Value { tag: ks[at].tag, bits: ks[at].bits }
                     vm.x.frames[fi].pc = pc.to_u32()
-                    let rb = r[b]
+                    let rb = Value { tag: r[b].tag, bits: r[b].bits }
                     vm.arith_k(i, rb, y, base + a, b.to_i64())?
                     break
                 }
@@ -450,15 +450,15 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     let b = i_rb(i).to_u64()
                     let at = kb + i_c(i)
                     if num_op(mut r, a, b, ks[at].tag, ks[at].bits, MUL, old) { continue }
-                    let y = ks[at]
+                    let y = Value { tag: ks[at].tag, bits: ks[at].bits }
                     vm.x.frames[fi].pc = pc.to_u32()
-                    let rb = r[b]
+                    let rb = Value { tag: r[b].tag, bits: r[b].bits }
                     vm.arith_k(i, rb, y, base + a, b.to_i64())?
                     break
                 }
                 OP_MODK => {
                     let b = i_rb(i).to_u64()
-                    let y = ks[kb + i_c(i)]
+                    let y = Value { tag: ks[kb + i_c(i)].tag, bits: ks[kb + i_c(i)].bits }
                     if r[b].tag == INT && y.tag == INT && y.bits.to_i64() > 0 {
                         let x = r[b].bits.to_i64()
                         let n = y.bits.to_i64()
@@ -470,41 +470,41 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                         put(mut r, a, INT, m.to_u64())
                     } else {
                         vm.x.frames[fi].pc = pc.to_u32()
-                        let rb = r[b]
+                        let rb = Value { tag: r[b].tag, bits: r[b].bits }
                         vm.arith_k(i, rb, y, base + a, b.to_i64())?
                         break
                     }
                 }
                 OP_DIVK => {
                     let b = i_rb(i).to_u64()
-                    let y = ks[kb + i_c(i)]
+                    let y = Value { tag: ks[kb + i_c(i)].tag, bits: ks[kb + i_c(i)].bits }
                     if r[b].tag - INT <= 1 { put(mut r, a, FLT, (num_f(r[b].tag, r[b].bits) / num_f(y.tag, y.bits)).to_bits()) }
                     else {
                         vm.x.frames[fi].pc = pc.to_u32()
-                        let rb = r[b]
+                        let rb = Value { tag: r[b].tag, bits: r[b].bits }
                         vm.arith_k(i, rb, y, base + a, b.to_i64())?
                         break
                     }
                 }
                 OP_IDIVK => {
                     let b = i_rb(i).to_u64()
-                    let y = ks[kb + i_c(i)]
+                    let y = Value { tag: ks[kb + i_c(i)].tag, bits: ks[kb + i_c(i)].bits }
                     if r[b].tag == INT && y.tag == INT && y.bits.to_i64() > 0 { put(mut r, a, INT, int_floor_div(r[b].bits.to_i64(), y.bits.to_i64()).to_u64()) }
                     else {
                         vm.x.frames[fi].pc = pc.to_u32()
-                        let rb = r[b]
+                        let rb = Value { tag: r[b].tag, bits: r[b].bits }
                         vm.arith_k(i, rb, y, base + a, b.to_i64())?
                         break
                     }
                 }
                 OP_POWK => {
                     let b = i_rb(i).to_u64()
-                    let y = ks[kb + i_c(i)]
+                    let y = Value { tag: ks[kb + i_c(i)].tag, bits: ks[kb + i_c(i)].bits }
                     let y0 = num_f(y.tag, y.bits)
                     if r[b].tag - INT <= 1 && y0 == 2.0 { let x0 = num_f(r[b].tag, r[b].bits); put(mut r, a, FLT, (x0 * x0).to_bits()) }
                     else {
                         vm.x.frames[fi].pc = pc.to_u32()
-                        let rb = r[b]
+                        let rb = Value { tag: r[b].tag, bits: r[b].bits }
                         vm.arith_k(i, rb, y, base + a, b.to_i64())?
                         break
                     }
@@ -513,9 +513,9 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     let b = i_rb(i).to_u64()
                     let at = kb + i_c(i)
                     if bit_op(mut r, a, b, ks[at].tag, ks[at].bits, BAND) { continue }
-                    let y = ks[at]
+                    let y = Value { tag: ks[at].tag, bits: ks[at].bits }
                     vm.x.frames[fi].pc = pc.to_u32()
-                    let rb = r[b]
+                    let rb = Value { tag: r[b].tag, bits: r[b].bits }
                     vm.arith_k(i, rb, y, base + a, b.to_i64())?
                     break
                 }
@@ -523,9 +523,9 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     let b = i_rb(i).to_u64()
                     let at = kb + i_c(i)
                     if bit_op(mut r, a, b, ks[at].tag, ks[at].bits, BOR) { continue }
-                    let y = ks[at]
+                    let y = Value { tag: ks[at].tag, bits: ks[at].bits }
                     vm.x.frames[fi].pc = pc.to_u32()
-                    let rb = r[b]
+                    let rb = Value { tag: r[b].tag, bits: r[b].bits }
                     vm.arith_k(i, rb, y, base + a, b.to_i64())?
                     break
                 }
@@ -533,9 +533,9 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     let b = i_rb(i).to_u64()
                     let at = kb + i_c(i)
                     if bit_op(mut r, a, b, ks[at].tag, ks[at].bits, BXOR) { continue }
-                    let y = ks[at]
+                    let y = Value { tag: ks[at].tag, bits: ks[at].bits }
                     vm.x.frames[fi].pc = pc.to_u32()
-                    let rb = r[b]
+                    let rb = Value { tag: r[b].tag, bits: r[b].bits }
                     vm.arith_k(i, rb, y, base + a, b.to_i64())?
                     break
                 }
@@ -544,7 +544,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     if r[b].tag == INT { put(mut r, a, INT, shift_left(i_sc(i), r[b].bits.to_i64()).to_u64()) }
                     else {
                         vm.x.frames[fi].pc = pc.to_u32()
-                        let rb = r[b]
+                        let rb = Value { tag: r[b].tag, bits: r[b].bits }
                         vm.arith_k(i, rb, Value.int(i_sc(i)), base + a, b.to_i64())?
                         break
                     }
@@ -556,7 +556,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                         vm.x.frames[fi].pc = pc.to_u32()
                         // `x << n` was compiled as `x >> -n`.
                         let n = if i_x(i) == SHL { 0 - i_sc(i) } else { i_sc(i) }
-                        let rb = r[b]
+                        let rb = Value { tag: r[b].tag, bits: r[b].bits }
                         vm.arith_k(i, rb, Value.int(n), base + a, b.to_i64())?
                         break
                     }
@@ -577,7 +577,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                         }
                     }
                     vm.x.frames[fi].pc = pc.to_u32()
-                    let rb = r[b]; let rc = r[c]
+                    let rb = Value { tag: r[b].tag, bits: r[b].bits }; let rc = Value { tag: r[c].tag, bits: r[c].bits }
                     vm.arith(ADD, rb, rc, base + a, b.to_i64(), c.to_i64())?
                     break
                 }
@@ -586,7 +586,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     let c = i_rc(i).to_u64()
                     if num_op(mut r, a, b, r[c].tag, r[c].bits, SUB, old) { continue }
                     vm.x.frames[fi].pc = pc.to_u32()
-                    let rb = r[b]; let rc = r[c]
+                    let rb = Value { tag: r[b].tag, bits: r[b].bits }; let rc = Value { tag: r[c].tag, bits: r[c].bits }
                     vm.arith(SUB, rb, rc, base + a, b.to_i64(), c.to_i64())?
                     break
                 }
@@ -595,7 +595,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     let c = i_rc(i).to_u64()
                     if num_op(mut r, a, b, r[c].tag, r[c].bits, MUL, old) { continue }
                     vm.x.frames[fi].pc = pc.to_u32()
-                    let rb = r[b]; let rc = r[c]
+                    let rb = Value { tag: r[b].tag, bits: r[b].bits }; let rc = Value { tag: r[c].tag, bits: r[c].bits }
                     vm.arith(MUL, rb, rc, base + a, b.to_i64(), c.to_i64())?
                     break
                 }
@@ -605,7 +605,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     if r[b].tag - INT <= 1 && r[c].tag - INT <= 1 { put(mut r, a, FLT, (num_f(r[b].tag, r[b].bits) / num_f(r[c].tag, r[c].bits)).to_bits()) }
                     else {
                         vm.x.frames[fi].pc = pc.to_u32()
-                        let rb = r[b]; let rc = r[c]
+                        let rb = Value { tag: r[b].tag, bits: r[b].bits }; let rc = Value { tag: r[c].tag, bits: r[c].bits }
                         vm.arith(DIV, rb, rc, base + a, b.to_i64(), c.to_i64())?
                         break
                     }
@@ -628,7 +628,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                         }).to_u64())
                     } else {
                         vm.x.frames[fi].pc = pc.to_u32()
-                        let rb = r[b]; let rc = r[c]
+                        let rb = Value { tag: r[b].tag, bits: r[b].bits }; let rc = Value { tag: r[c].tag, bits: r[c].bits }
                         vm.arith(op, rb, rc, base + a, b.to_i64(), c.to_i64())?
                         break
                     }
@@ -639,7 +639,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     else if r[b].tag == FLT { put(mut r, a, FLT, r[b].bits ^ (1 << 63)) }
                     else {
                         vm.x.frames[fi].pc = pc.to_u32()
-                        let rb = r[b]
+                        let rb = Value { tag: r[b].tag, bits: r[b].bits }
                         vm.arith(UNM, rb, rb, base + a, b.to_i64(), b.to_i64())?
                         break
                     }
@@ -649,7 +649,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     if r[b].tag == INT { put(mut r, a, INT, ~r[b].bits) }
                     else {
                         vm.x.frames[fi].pc = pc.to_u32()
-                        let rb = r[b]
+                        let rb = Value { tag: r[b].tag, bits: r[b].bits }
                         vm.arith(BNOT, rb, rb, base + a, b.to_i64(), b.to_i64())?
                         break
                     }
@@ -661,7 +661,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     else if r[b].tag == STR { put(mut r, a, INT, vm.s.len(r[b].bits)) }
                     else {
                         vm.x.frames[fi].pc = pc.to_u32()
-                        let rb = r[b]
+                        let rb = Value { tag: r[b].tag, bits: r[b].bits }
                         vm.length(rb, base + a, b.to_i64())?
                         break
                     }
@@ -691,8 +691,8 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 OP_JMP => { pc += i_sbx(i).to_u64(); if jt && i_sbx(i) < 0 { warm = true; keep = true; break } }
                 OP_EQ => {
                     let b = i_rb(i).to_u64()
-                    let x = r[a]
-                    let y = r[b]
+                    let x = Value { tag: r[a].tag, bits: r[a].bits }
+                    let y = Value { tag: r[b].tag, bits: r[b].bits }
                     if x.tag == y.tag && (x.tag == TAB || x.tag == UDATA) && x.bits != y.bits {
                         vm.x.frames[fi].pc = pc.to_u32()
                         vm.equal(x, y, i_k(i))?
@@ -712,7 +712,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     else if r[a].tag == FLT && r[b].tag == FLT { res = std.f64.from_bits(r[a].bits) < std.f64.from_bits(r[b].bits) }
                     else {
                         vm.x.frames[fi].pc = pc.to_u32()
-                        let ra = r[a]; let rb = r[b]
+                        let ra = Value { tag: r[a].tag, bits: r[a].bits }; let rb = Value { tag: r[b].tag, bits: r[b].bits }
                         vm.order(M_LT, ra, rb, i_k(i))?
                         break
                     }
@@ -725,7 +725,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     else if r[a].tag == FLT && r[b].tag == FLT { res = std.f64.from_bits(r[a].bits) <= std.f64.from_bits(r[b].bits) }
                     else {
                         vm.x.frames[fi].pc = pc.to_u32()
-                        let ra = r[a]; let rb = r[b]
+                        let ra = Value { tag: r[a].tag, bits: r[a].bits }; let rb = Value { tag: r[b].tag, bits: r[b].bits }
                         vm.order(M_LE, ra, rb, i_k(i))?
                         break
                     }
@@ -733,7 +733,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 }
                 OP_EQK => {
                     if r[a].tag == UDATA || ks[kb + i_b(i)].tag == UDATA {
-                        let x = r[a]; let y = ks[kb + i_b(i)]
+                        let x = Value { tag: r[a].tag, bits: r[a].bits }; let y = Value { tag: ks[kb + i_b(i)].tag, bits: ks[kb + i_b(i)].bits }
                         vm.x.frames[fi].pc = pc.to_u32()
                         vm.equal(x, y, i_k(i))?
                         break
@@ -742,7 +742,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 }
                 OP_EQI => {
                     if r[a].tag == UDATA {
-                        let x = r[a]
+                        let x = Value { tag: r[a].tag, bits: r[a].bits }
                         vm.x.frames[fi].pc = pc.to_u32()
                         vm.equal(x, Value.int(i_sb(i)), i_k(i))?
                         break
@@ -751,7 +751,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     pc = after(code, vm.code, pc, res == i_k(i))
                 }
                 OP_LTI => {
-                    let x = r[a]
+                    let x = Value { tag: r[a].tag, bits: r[a].bits }
                     if x.tag - INT <= 1 { pc = after(code, vm.code, pc, num_cmp(x, i_sb(i), OP_LTI) == i_k(i)); continue }
                     vm.x.frames[fi].pc = pc.to_u32()
                     let y = if i_c(i) != 0 { Value.float(i_sb(i).to_f64()) } else { Value.int(i_sb(i)) }
@@ -759,7 +759,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     break
                 }
                 OP_LEI => {
-                    let x = r[a]
+                    let x = Value { tag: r[a].tag, bits: r[a].bits }
                     if x.tag - INT <= 1 { pc = after(code, vm.code, pc, num_cmp(x, i_sb(i), OP_LEI) == i_k(i)); continue }
                     vm.x.frames[fi].pc = pc.to_u32()
                     let y = if i_c(i) != 0 { Value.float(i_sb(i).to_f64()) } else { Value.int(i_sb(i)) }
@@ -767,7 +767,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     break
                 }
                 OP_GTI => {
-                    let x = r[a]
+                    let x = Value { tag: r[a].tag, bits: r[a].bits }
                     if x.tag - INT <= 1 { pc = after(code, vm.code, pc, num_cmp(x, i_sb(i), OP_GTI) == i_k(i)); continue }
                     vm.x.frames[fi].pc = pc.to_u32()
                     let y = if i_c(i) != 0 { Value.float(i_sb(i).to_f64()) } else { Value.int(i_sb(i)) }
@@ -775,7 +775,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     break
                 }
                 OP_GEI => {
-                    let x = r[a]
+                    let x = Value { tag: r[a].tag, bits: r[a].bits }
                     if x.tag - INT <= 1 { pc = after(code, vm.code, pc, num_cmp(x, i_sb(i), OP_GEI) == i_k(i)); continue }
                     vm.x.frames[fi].pc = pc.to_u32()
                     let y = if i_c(i) != 0 { Value.float(i_sb(i).to_f64()) } else { Value.int(i_sb(i)) }
@@ -794,7 +794,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     let b = i_b(i)
                     let n = if b != 0 { b - 1 } else { vm.x.top - func - 1 }
                     let want = i_c(i).to_i32() - 1
-                    let f = r[a]
+                    let f = Value { tag: r[a].tag, bits: r[a].bits }
                     vm.x.frames[fi].pc = pc.to_u32()
                     if !hk && f.tag == NAT && f.bits == N_SUB.to_u64() && n == 3 && want == 1 && a <= 252 && r[a + 1].tag == STR && r[a + 2].tag == INT && r[a + 3].tag == INT {
                         let src = r[a + 1].bits
@@ -811,6 +811,18 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                             if !vm.tr.on { code = vm.code.items.slice(0, vm.code.len()) }
                             continue
                         }
+                    }
+                    // Right after machine code the code view is empty, and has to stay so.
+                    let seen = code.len()
+                    if !hk && f.tag == NAT && !vm.tr.on && vm.in_place(f.bits.to_u32(), func, n, want) {
+                        if vm.t.fresh > vm.t.limit {
+                            vm.collect_at(func + 1)?
+                            break
+                        }
+                        r = vm.x.stk.items.slice_mut(base, base + 256)
+                        code = vm.code.items.slice(0, seen)
+                        ks = vm.k.items.slice(0, vm.k.len())
+                        continue
                     }
                     if !hk {
                         if f.tag == FN && vm.clos[f.bits].proto < NATIVE && func + n + 256 + SLACK <= vm.x.stk.len() {
@@ -855,7 +867,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     let func = base + a
                     let b = i_b(i)
                     let n = if b != 0 { b - 1 } else { vm.x.top - func - 1 }
-                    let f = r[a]
+                    let f = Value { tag: r[a].tag, bits: r[a].bits }
                     vm.x.frames[fi].pc = pc.to_u32()
                     let ext: u64 = 0
                     // `precall` may need no function of Lua for C data.
@@ -986,7 +998,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 }
                 OP_TFORPREP => {
                     // The closing value goes under the control variable.
-                    let v = r[(a + 3) & 255]
+                    let v = Value { tag: r[(a + 3) & 255].tag, bits: r[(a + 3) & 255].bits }
                     cp(mut r, (a + 3) & 255, (a + 2) & 255)
                     put(mut r, (a + 2) & 255, v.tag, v.bits)
                     vm.x.frames[fi].pc = pc.to_u32()
@@ -999,7 +1011,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 }
                 OP_TFORCALL => {
                     let func = base + a + 3
-                    let f = r[a]
+                    let f = Value { tag: r[a].tag, bits: r[a].bits }
                     if f.tag == FN && !hk && a <= 252 && i_c(i) == 1 && vm.clos[f.bits].proto == (NATIVE | N_LINES) && vm.clos[f.bits].up.len() == 2 {
                         let file = vm.ups[vm.clos[f.bits].up[0]].v
                         if file.tag == UDATA && vm.uds[file.bits].data < vm.lib.files.len() {
@@ -1027,7 +1039,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     if f.tag == NAT && f.bits == N_NEXT.to_u64() && r[(a + 1) & 255].tag == TAB && !hk {
                         // `next` in place: the loop's most common iterator.
                         let t = r[(a + 1) & 255].bits
-                        let k = r[(a + 3) & 255]
+                        let k = Value { tag: r[(a + 3) & 255].tag, bits: r[(a + 3) & 255].bits }
                         if vm.t.v[t].pos_after(k) is .Some(at) {
                             if vm.t.v[t].seek(at) is .Some(pos) {
                                 let key = vm.t.v[t].key_at(pos)
@@ -1041,6 +1053,22 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                                 put(mut r, (a + 3) & 255, NIL, 0)
                             }
                             continue
+                        }
+                    }
+                    if f.tag == NAT && f.bits == N_IPAIRS.to_u64() && r[(a + 1) & 255].tag == TAB && r[(a + 3) & 255].tag == INT && !hk {
+                        // `ipairs` in place, while the list itself has the element; its end and `__index` take the call.
+                        let t = r[(a + 1) & 255].bits
+                        let k = r[(a + 3) & 255].bits
+                        if k < vm.t.v[t].slots() {
+                            let v = vm.t.v[t].at(k)
+                            if v.tag != NIL {
+                                put(mut r, (a + 3) & 255, INT, k + 1)
+                                put(mut r, (a + 4) & 255, v.tag, v.bits)
+                                let c = i_c(i) + 3
+                                let at2: u64 = 5
+                                while at2 < c { put(mut r, (a + at2) & 255, NIL, 0); at2 += 1 }
+                                continue
+                            }
                         }
                     }
                     cp(mut r, (a + 5) & 255, (a + 3) & 255)
@@ -1078,7 +1106,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     break
                 }
                 OP_GETVARG => {
-                    let k = r[i_rc(i).to_u64()]
+                    let k = Value { tag: r[i_rc(i).to_u64()].tag, bits: r[i_rc(i).to_u64()].bits }
                     let v = vm.vararg_at(fi, k)
                     vm.put(base + a, v)
                     keep = true
