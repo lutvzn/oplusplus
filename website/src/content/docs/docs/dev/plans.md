@@ -10,7 +10,8 @@ This section is for people who work on O++, or want to know why it is the way it
 
 - **Release 0.4**, with [LuaJIT mode](/docs/guides/lua-51/#what-luajit-mode-adds), fixes for [mistakes in 0.3](/docs/limits/#mistakes-in-release-03), and the first downloads for [Windows and Intel Macs](/docs/dev/platforms/).
 - **Loops that read a file line by line.** The code inside `for line in io.lines()` and `for word in s:gmatch()` isn't compiled as a loop yet, because the built-in function that delivers the next line stops the recording.
-- **LuaJIT's own benchmarks** where O++ needs about twice as long: `md5`, `recursive-ack`, `sum-file`, `coroutine-ring` and `revcomp`.
+- **LuaJIT's own benchmarks** where O++ is furthest behind, at 0.76 to 0.87 times its speed: `ray`, `recursive-ack`, `scimark-fft`, `partialsums`, `recursive-fib` and `md5`.
+- **Programs that O++ was not tuned for**, in `bench/programs`: typically 0.74 times the speed of LuaJIT.
 - **Random tests for speed.** They run the same random program under different compiler settings and report those that are unexpectedly slow. The idea is from the paper on [Jittery](https://arxiv.org/html/2603.06551v1).
 - **Leaving compiled code at random points**, to test the way back to the interpreter more often than normal programs do.
 
