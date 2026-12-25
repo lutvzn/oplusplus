@@ -1926,13 +1926,15 @@ pub fn Vm.trace_exit(mut vm: Vm, n: u64) needs { Native } {
         let l = vm.traces[id].snaps[snap].levels[k]
         let up = vm.x.frames.len() - 1
         vm.x.frames[up].pc = l.pc + 1
-        let h = vm.hot[vm.clos[l.cl].proto]
         let at = base.to_u32() + l.base
+        // Not `l.cl`: any function of that code will do for the loop, and the recorded one may be gone.
+        let cl = vm.at(at.to_u64() - 1).bits.to_u32()
+        let h = vm.hot[vm.clos[cl].proto]
         if l.cont == C_PCALL {
             vm.x.frames.push(Frame { func: at - 2, base: at - 1, pc: 0, cl: 0, kb: vm.x.pcalls, nvar: 0, want: l.want, cdst: 0, saved: 0, nret: 0, kind: K_PCALL, cont: C_CALL, flags: 0, ext: 0 })
             vm.x.pcalls += 1
         }
-        vm.x.frames.push(Frame { func: at - 1, base: at, pc: h.code, cl: l.cl, kb: h.k, nvar: l.n, want: if l.cont == C_PCALL { -1 } else { l.want }, cdst: if l.cont == C_STORE { base.to_u32() + l.cdst } else { l.cdst }, saved: 0, nret: 0, kind: K_LUA, cont: l.cont, flags: if l.tail { FL_TAIL } else { 0 }, ext: l.ext })
+        vm.x.frames.push(Frame { func: at - 1, base: at, pc: h.code, cl, kb: h.k, nvar: l.n, want: if l.cont == C_PCALL { -1 } else { l.want }, cdst: if l.cont == C_STORE { base.to_u32() + l.cdst } else { l.cdst }, saved: 0, nret: 0, kind: K_LUA, cont: l.cont, flags: if l.tail { FL_TAIL } else { 0 }, ext: l.ext })
     }
     if vm.traces[id].snaps[snap].open != 0 { vm.x.top = base + vm.traces[id].snaps[snap].open.to_u64() }
     let top = vm.x.frames.len() - 1

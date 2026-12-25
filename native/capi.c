@@ -249,6 +249,9 @@ uint64_t opp_c_find(uint64_t lib, const char *name) {
 #ifdef _WIN32
   return (uint64_t)(uintptr_t)opp_win_find((void *)(uintptr_t)lib, name);
 #else
+#ifdef __APPLE__
+  if (!lib) return (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, name); /* not 0 there */
+#endif
   return (uint64_t)(uintptr_t)dlsym((void *)(uintptr_t)lib, name);
 #endif
 }

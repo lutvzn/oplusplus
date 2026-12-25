@@ -63,3 +63,18 @@ do
   end
   for _, h in ipairs { h1, h2, h3 } do for i = 1, 3 do print(h(300, 8, true)) print(h(300, 0.5, false)) print(h(300, 2, false)) print(h(200, 7, false)) end end
 end
+-- Functions that are made anew for each loop, left in the middle, with much garbage: the first one is long gone.
+do
+  local function range(n) return function(n, i) if i < n then local t = { i } if i % 37 == 0 then t[1] = t[1] .. "" end return i + 1, t[1] * 2 end end, n, 0 end
+  local function twice(x) return x * 2 end
+  local s, keep = 0, {}
+  for r = 1, 400 do
+    for i, d in range(60) do s = s + d if i % 13 == 0 then keep[i] = { tostring(i) } end end
+    local f = function(x) if x % 41 == 0 then x = x .. "" end return x + 1 end
+    for i = 1, 60 do s = s + f(i) end
+    if r % 20 == 0 then collectgarbage() end
+    local other = { math.floor, print, function() return r end, twice }
+    keep[r % 7] = other
+  end
+  print(s)
+end
