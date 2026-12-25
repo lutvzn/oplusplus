@@ -1325,6 +1325,7 @@ priv struct Gen {
     homes: Vec<u8>
     lead: Vec<u32>
     libm: [u64; 12]
+    put_at: u64
     /// For each instruction that looks up a built-in function, or the table with it, what it found when compilation
     /// started, or nil; `known` has those that the loop's check, whose label is in `checks`, makes sure of.
     found: Vec<Value>
@@ -2001,7 +2002,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         facts: [], shared: Vec.filled<bool>(256, false), seen: [], upvals: [], names: [], count: NONE.to_u64()
         params: h.params.to_u64(), flags: h.flags
         body: [], out: [], nups: vm.protos[p].nups.to_u64(), kids: [], bad: false
-        guessing: guess, guessed: false, loops: [], homes: [], lead: [], libm: [1; 12]
+        guessing: guess, guessed: false, loops: [], homes: [], lead: [], libm: [1; 12], put_at: Native.b_at(0)
         found: [], known: [], checks: [], sure: [], steady: [], env: [], globals: vm.globals.to_i64(), spans: [], ix: vm.t.ix.to_u64()
         lazy: [], made: [], lost: [], final: false, edges: [], raw: [], stops: [], early: false, cold: [], misses: []
     }
@@ -2306,6 +2307,7 @@ priv fn inline_id(name: [u8]) -> u32 {
     else if name == b"acos" { N_ACOS } else if name == b"atan" { N_ATAN } else if name == b"exp" { N_EXP } else if name == b"log" { N_LOG }
     else if name == b"random" { N_RANDOM } else if name == b"fmod" { N_FMOD } else if name == b"tointeger" { N_TOINT } else if name == b"yield" { N_YIELD } else if name == b"resume" { N_RESUME }
     else if name == b"pairs" { N_PAIRS } else if name == b"ipairs" { N_EACH } else if name == b"assert" { N_ASSERT } else if name == b"type" { N_TYPE }
+    else if name == b"put" { N_PUT }
     else { NONE }
 }
 
@@ -4491,6 +4493,7 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
         N_SUB => b == 4 && want == 1,
         N_TYPE => b == 2 && want == 1,
         N_INSERT => b == 3 && want == 0,
+        N_PUT => b == 3 && (want == 0 || want == 1) && !tail,
         N_REMOVE => b == 2 && (want == 0 || want == 1),
         N_SELECT => b != 1 && want == 1 && !tail,
         N_PCALL => b >= 2 && !tail,
@@ -4786,6 +4789,34 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.tag(a, TAB)
         }
         N_SUB => s.short_sub(a),
+        N_PUT => {
+            // `loop_put` of native/ffi.c.
+            let c = VM_AREA + CALL.to_i64() * 8
+            s.need(a + 1, UDATA)
+            s.need(a + 2, STR)
+            s.data_of(a + 1)
+            s.j.mi(false, X_CMP, RAX, 0, UD_BUF.to_i64())
+            s.leave(CC_NE)
+            s.j.ld(RAX, RAX, 8)
+            s.j.st(RBX, c + 8, RAX)
+            s.string_of(a + 2)
+            s.j.ld(RAX, RCX, 0)
+            s.j.rm(true, X_ADD, RAX, RBX, VM_BLOB)
+            s.j.st(RBX, c + 16, RAX)
+            s.j.ldw(RAX, RCX, 8)
+            s.j.st(RBX, c + 24, RAX)
+            // Without memory the interpreter does it again, and needs all arguments.
+            s.flush(ALL)
+            s.j.mov(RDI, RBX)
+            s.j.ri(true, X_ADD, RDI, c)
+            s.j.mov(RCX, RDI)
+            s.j.movi(RAX, s.put_at)
+            s.j.r(0, false, 0xff, 2, RAX)
+            if s.loops[s.pc] != NONE { for r in 0..s.regs { let t = s.fact(r); if t == INT || t == FLT { s.load_home(r, t) } } }
+            s.j.mi(true, X_CMP, RBX, c, 0)
+            s.leave(CC_E)
+            if want == 1 { s.get(RAX, a + 1); s.j.st(RBP, rb(a), RAX); s.tag(a, UDATA) }
+        }
         N_TYPE => {
             s.load_tag(RAX, a + 1)
             // C data is of another kind than other userdata.
@@ -5079,6 +5110,12 @@ priv fn Gen.wrapped(mut s: Gen, a: u64, from: u64, n: u64, want: i64) {
     s.switch(a, from, n, want, true)
 }
 
+/// `rax` = the entry of the userdata in register `r`.
+priv fn Gen.data_of(mut s: Gen, r: u64) {
+    s.get(RAX, r)
+    s.j.shift(true, 4, RAX, 6)
+    s.j.rm(true, X_ADD, RAX, RBX, VM_UDS)
+}
 /// `rcx` = the entry of the string in register `r`.
 priv fn Gen.string_of(mut s: Gen, r: u64) {
     s.get(RAX, r)
@@ -5703,8 +5740,25 @@ priv fn Gen.one(mut s: Gen, i: u64) {
             s.tag(a + 1, TAB)
             s.j.jmp(done)
             s.j.bind(text)
-            s.need(b, STR)
-            s.j.ldw(RAX, RBX, VM_BASEMETA + STR.to_i64() * 4)
+            let have = s.j.label()
+            if s.fact(b) != STR {
+                s.load_tag(RCX, b)
+                s.j.ldw(RAX, RBX, VM_BASEMETA + STR.to_i64() * 4)
+                s.j.ri(false, X_CMP, RCX, STR.to_i64())
+                s.j.jcc(CC_E, have)
+                // `has_methods`
+                s.j.ri(false, X_CMP, RCX, UDATA.to_i64())
+                s.leave(CC_NE)
+                s.data_of(b)
+                s.j.ldw(RCX, RAX, 0)
+                s.j.ri(false, X_SUB, RCX, 1)
+                s.j.ri(false, X_CMP, RCX, UD_BUF.to_i64() - 1)
+                s.leave(CC_A)
+                s.j.ldw(RAX, RAX, 24)
+                s.j.test(false, RAX)
+                s.leave(CC_E)
+            } else { s.j.ldw(RAX, RBX, VM_BASEMETA + STR.to_i64() * 4) }
+            s.j.bind(have)
             s.j.movi(RSI, k.to_u64())
             s.j.movi(RDI, hash32(k.to_u64()).to_u64())
             s.j.movi(R9, STR.to_u64())
@@ -5714,8 +5768,9 @@ priv fn Gen.one(mut s: Gen, i: u64) {
             s.j.ri(false, X_CMP, RAX, -2)
             s.leave(CC_AE)
             s.get(RAX, b)
+            s.load_tag(R8, b)
             s.j.st(RBP, rb(a + 1), RAX)
-            s.tag(a + 1, STR)
+            s.j.stw(RBP, rt(a + 1), R8)
             s.j.bind(done)
             s.got(a)
         }

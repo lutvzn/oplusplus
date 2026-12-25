@@ -253,6 +253,16 @@ Look for the same waits elsewhere: in `perf annotate`, a 16-byte load right afte
 a call that is hot. Left: calls from machine code go back to the interpreter
 each time, `find` and `next` gained little, and `Match.new` clears 512 bytes.
 
+`inspect` again (0.33x, now 0.49x): 42% was `buf:put(s)` of `string.buffer`, which
+left compiled code for the method and once more for the call. Copies of
+`inspect.lua` with parts taken out showed that (1.55 to 0.90 ms without the
+work in `put`) before any code was written. A small loop did not, as loops record
+`put`. Now `OP_SELF` finds methods of files and buffers through `chain_from`
+(`has_methods`), and `put` of one string calls `loop_put` (`N_PUT` in
+`Gen.natives`): 1.02 ms, and LuaJIT 0.44. Next there: `"\n" .. rep(indent, level)`,
+about 0.2 ms; the rest is spread out. Not done: `put` with more or other
+arguments, other methods, and `b.put` without a call.
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in

@@ -949,3 +949,14 @@ do -- empty matches: the old versions take one right after another match.
 for _, c in ipairs { { "a,b,,c", "([^,]*)" }, { "abc", "%w*" }, { "abc def", "%a*" }, { "abc", "" }, { "", "x*" }, { " a ", "%s*" }, { "abc", "b*" }, { "abc", "()" }, { "aXb", "%f[%u]" } } do
   local r = {} for a in c[1]:gmatch(c[2]) do r[#r + 1] = tostring(a) end print(c[1], c[2], #r, table.concat(r, ";"), c[1]:gsub(c[2], "<%0>")) print(c[1]:gsub(c[2], "-", 2)) end
 end
+do -- methods of files: found in compiled code, missing, replaced, through `__index` functions, and on what is no file.
+  local name = os.tmpname() local f = io.open(name, "w") local function w(f, s) f:write(s) return f end for i = 1, 300 do w(f, i % 7 .. "\n") end f:close()
+  local f, n = io.open(name), 0 local function r(f) return f:read("*l") end for i = 1, 200 do n = n + r(f) end print(("%d"):format(n))
+  local function m(o) return o:extra(2) end local mt = getmetatable(f) local old = mt.__index
+  local e for i = 1, 200 do local ok, x = pcall(m, f) e = ok end print(e) mt.extra = function(s, x) return x * 3 end if type(old) == "table" then old.extra = mt.extra end
+  local s = 0 for i = 1, 200 do s = s + m(f) end print(("%d"):format(s)) mt.__index = function(t, k) return function(_, x) return #k + x end end
+  for i = 1, 200 do s = s + m(f) end print(("%d"):format(s)) mt.__index = old old.extra = nil mt.extra = nil
+  local t = { extra = function(_, x) return x end } for i = 1, 200 do s = s + m(i % 2 == 0 and t or setmetatable({}, { __index = t })) end print(("%d"):format(s)) string.extra = function(a, x) return #a + x end
+  for i = 1, 200 do s = s + m(i % 3 == 0 and "abc" or t) end print(("%d"):format(s)) string.extra = nil for _, v in pairs { 1, true } do print(pcall(m, v) == false) end
+  f:close() local k = 0 for i = 1, 200 do if not pcall(r, f) then k = k + 1 end end print(("%d"):format(k)) os.remove(name)
+end

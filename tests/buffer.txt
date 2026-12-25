@@ -47,3 +47,16 @@ false tests/buffer.lua:43: bad argument #1 to 'skip' (number out of range)
 5000 yyy
 10000 yyy
 15000 yyy
+1500	ab1ab2ab3ab4	1488
+500	2488
+935	<1-<2-<0-<1-<2-<0-<1-<2-<0-<1-<2-<0-<1-<2-<0-<1-<2300300.5<0
+2000400	401080200
+true
+again
+600
+800	false
+900
+1535
+uuuuuuuuuuuuuuuuuuuTuuuuuuuuuuuuuuuuuuuTuuuuuuuuuuuuuuuuuuuTuuuuuuuuuuuuuuuuuuuTuuuuuuuuuuuuuuuuuuuTuuuuuuuuuuuuuuuuuuuTuuuuuuuuuuuuuuuuuuuTuuuuuuuuuuuuuuuuuuuTuuuuuuuuuuuuuuuuuuuTuuuuuuuuuuuuuuuuuuuT
+text 1text 2text 3text 4text 5
+1015875	5

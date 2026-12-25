@@ -4,6 +4,9 @@ namespace opp
 
 /// `Udata.kind` of a buffer; `data` is its `Buf` in native/ffi.c, and `user` the two dictionaries.
 pub const UD_BUF: u32 = 2
+/// That and files, 1, have their methods in the `__index` of their metatable, as tables do.
+@inline(always)
+pub fn has_methods(kind: u32) -> bool { kind == 1 || kind == UD_BUF }
 /// Fields of that: where the text is, how much fits, where what is still there starts, and its end.
 pub const BUF_TEXT: u64 = 0
 pub const BUF_CAP: u64 = 8

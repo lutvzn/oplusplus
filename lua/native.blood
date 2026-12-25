@@ -286,6 +286,8 @@ pub const N_PROXY: u32 = 155
 pub const N_BIT: u32 = 156
 /// The 19 native functions of `string.buffer`.
 pub const N_BUF: u32 = 207
+/// Its method `put`.
+pub const N_PUT: u32 = 208
 /// What LuaJIT's `jit` library and `table.clear` need.
 pub const N_JIT: u32 = 226
 /// The 24 native functions of `ffi`.

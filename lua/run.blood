@@ -408,6 +408,9 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     if o.tag == TAB || o.tag == STR {
                         let v = if o.tag == TAB { vm.t.chain(o.bits, key) } else { vm.t.chain_from(vm.basemeta[STR], key) }
                         if v.tag != NONE { put(mut r, a, v.tag, v.bits); continue }
+                    } else if o.tag == UDATA && has_methods(vm.uds[o.bits].kind) {
+                        let v = vm.t.chain_from(vm.uds[o.bits].meta, key)
+                        if v.tag != NONE { put(mut r, a, v.tag, v.bits); continue }
                     }
                     vm.x.frames[fi].pc = pc.to_u32()
                     vm.index(o, Value.string(key.to_u32()), base + a, b.to_i64())?
