@@ -77,10 +77,19 @@ fn Vm.s_rep(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let _ = vm.push(sep)
     vm.fits(l * n.to_u64(), vm.x.top)?
     vm.buf.clear()
+    let total = l * n.to_u64() - vm.s.len(sep.bits)
     vm.buf.reserve(l * n.to_u64())
-    for i in 0..n.to_u64() {
-        if i > 0 { vm.buf.push_bytes(vm.s.view(sep.bits)) }
-        vm.buf.push_bytes(vm.s.view(s.bits))
+    vm.buf.push_bytes(vm.s.view(s.bits))
+    if n > 1 {
+        vm.buf.push_bytes(vm.s.view(sep.bits))
+        vm.buf.resize(total, vm.s.view(if vm.s.len(s.bits) > 0 { s.bits } else { sep.bits })[0])
+        // What is there is copied behind itself, twice as much each time. One byte is there already.
+        let done = if l == 1 { total } else { l }
+        while done < total {
+            let more = std.num.min(done, total - done)
+            vm.buf.copy_within(done, 0, more)
+            done += more
+        }
     }
     vm.ret_buf(a)
 }

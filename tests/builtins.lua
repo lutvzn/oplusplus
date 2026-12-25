@@ -34,3 +34,18 @@ local h = {[1] = "a", [2] = "b"} table.insert(h, "c") local w = table.remove(h) 
 try(function() table.insert(5, 1) end)
 try(function() table.insert({}, 1, 2, 3) end)
 try(function() local v = table.remove(5) return v end)
+do -- `rep` against joining the pieces one by one.
+  local bad = 0
+  for _, s in ipairs { "", "x", "ab", "\0", "abc\0d", ("long "):rep(9) } do
+    for _, sep in ipairs { "", ",", "\0", "; ", ("-"):rep(33) } do
+      for _, n in ipairs { -1, 0, 1, 2, 3, 4, 5, 7, 8, 9, 31, 32, 33, 100 } do
+        local t = {}
+        for i = 1, n do t[i] = s end
+        local want = table.concat(t, sep)
+        if s:rep(n, sep) ~= want then bad = bad + 1 end
+        if sep == "" and s:rep(n) ~= want then bad = bad + 1 end
+      end
+    end
+  end
+  print(bad, #("ab"):rep(1000001, ","), (("ab"):rep(1000001, ","):gsub("ab,", "")), pcall(string.rep, "x", 1 << 60))
+end
