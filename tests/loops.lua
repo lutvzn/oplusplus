@@ -1526,3 +1526,30 @@ do -- strings of one byte: made in every way, through collections, and as keys.
     if r % 10 == 0 then collectgarbage() print(n, h, kept[66] .. s:sub(67, 67), one("", 1) == "", one("abc", -1), part("abc", 2, 1) == "", s:sub(98):match("."), ("%c"):format(100), ("x,y"):gsub("[,]", ";")) end end
   local t = {} for w in ("a b c a"):gmatch("%a") do t[w] = (t[w] or 0) + 1 end print(t.a, t.b, t.c, ("a"):rep(1), ("A"):lower(), (tostring(7)), table.concat({ "", "z" }))
 end
+do -- entries that loops clear: the ends of lists, holes, two names for one list, fields, other keys, and what is known afterwards.
+  local function stack(n) local s, h = {}, 0 for i = 1, n do s[#s + 1] = i if i % 3 == 0 then h = (h * 7 + s[#s]) % 1000003 s[#s] = nil end end return #s, h end print(stack(1000))
+  local function queue(n) local q, a, b, h = {}, 1, 0, 0 for i = 1, n do b = b + 1 q[b] = i if i % 2 == 0 then h = h + q[a] q[a] = nil a = a + 1 end end return a, b, h, q[a], q[a - 1] == nil end print(queue(1000))
+  local function drain(n) local s = {} for i = 1, n do s[i] = i end local h = 0 for i = n, 1, -1 do h = (h * 3 + s[i] + #s) % 1000003 s[i] = nil if s[i] ~= nil then h = -1 end end return #s, h, next(s) end print(drain(900))
+  local function refill(n) local s, h = {}, 0 for i = 1, n do s[i] = i end for r = 1, 5 do for i = n, n / 2 + 1, -1 do s[i] = nil end h = h + #s for i = n / 2 + 1, n do s[i] = i + r end h = h + #s end return ("%d"):format(h) end print(refill(400))
+  local function two(a, b, n) local h = 0 for i = 1, n do a[i] = i b[i] = nil if a[i] == nil then h = h + 1 else h = h + 1000 end a[i] = i h = h + #b end return h, #a, #b end print(two({}, {}, 300)) local t = {} print(two(t, t, 300))
+  local function middle(n) local s = {} for i = 1, n do s[i] = i end for i = 2, n, 2 do s[i] = nil end local c = 0 for i = 1, n do if s[i] == nil then c = c + 1 s[i] = -i end end local h = 0 for i, v in ipairs(s) do h = h + v end return c, h, #s end print(middle(500))
+  local function field(n) local o, c = { a = 1, b = 2 }, 0 for i = 1, n do o.b = nil if o.b == nil then c = c + 1 end o.b = i if i % 5 == 0 then o.a = nil if not o.a then c = c + 1 end o.a = i end end return c, o.a, o.b end print(field(500))
+  local function keys(n) local seen, c = {}, 0 for i = 1, n do local k = "k" .. i % 9 if seen[k] then seen[k] = nil c = c + 1 else seen[k] = i end end local left = 0 for _ in pairs(seen) do left = left + 1 end return c, left end print(keys(1000))
+  local function walk(n) local t, c = {}, 0 for i = 1, n do t["x" .. i] = i t[i] = i end for k, v in pairs(t) do if v % 2 == 0 then t[k] = nil c = c + 1 end end local left = 0 for k, v in pairs(t) do left = left + v end return c, ("%d"):format(left) end print(walk(400))
+  local log = {} local m = setmetatable({}, { __newindex = function(t, k, v) log[#log + 1] = tostring(v) rawset(t, k, v) end, __index = function(t, k) return "none" end })
+  local function meta(n) local h = 0 for i = 1, n do m.x = i m[1] = i h = h + m.x + m[1] m.x = nil m[1] = nil if m.x == "none" and m[1] == "none" then h = h + 1 end end return h end print(meta(300), #log, log[1], log[#log])
+  local function far(n) local t, c = {}, 0 for i = 1, 50 do t[i * 1000] = i end for r = 1, n do local k = (r % 50 + 1) * 1000 if t[k] then c = c + 1 t[k] = nil else t[k] = r end end return c end print(far(700))
+  local function visit(t, seen) if seen[t] then return 0 end seen[t] = true local n = 1 for i = 1, #t do n = n + visit(t[i], seen) end seen[t] = nil return n end local tree = {} for i = 1, 200 do tree[i] = { {}, {} } end print(visit(tree, {}), visit(tree, {}))
+  local co = coroutine.wrap(function() local s = {} for i = 1, 300 do s[i] = {} s[i] = nil if i % 50 == 0 then collectgarbage() coroutine.yield(#s) end end return "end" end) print(co(), co(), co(), co(), co(), co(), co())
+  local wide = { 1 << 60 } print(wide[1], stack(1000)) print(drain(900)) print(refill(400)) print(middle(500)) -- now all lists are of the wide kind
+end
+do -- tables that loops make and keep: in lists, fields and upvalues, with too few free ones, in themselves, and with collections in between.
+  local kept, by, up = {}, {}, nil
+  local function fill(n) local h = 0 for i = 1, n do kept[i] = { i, i * 2, "v" .. i % 5 } by["k" .. i % 20] = { x = i, y = { i } } up = { up and up[1], i } h = (h * 3 + kept[i][2] + by["k" .. i % 20].y[1] + up[2]) % 1000003 end return h end print(fill(3000))
+  collectgarbage() local h = 0 for i = 1, #kept do h = (h * 7 + kept[i][1] + kept[i][2] + #kept[i][3]) % 1000003 end print(#kept, h, by.k7.x, by.k7.y[1], up[2], up[1])
+  local function heap(n) local q, m = {}, 0 for i = 1, n do m = m + 1 q[m] = { (i * 7919) % 1009, i } if i % 3 == 0 then local t = q[m] q[m] = nil m = m - 1 h = (h * 3 + t[1] + t[2]) % 1000003 end end return #q, m, h end print(heap(3000))
+  local function selfs(n) for i = 1, n do local t = {} t.y = t if #kept > 5000 then kept = nil end end for i = 1, n do local a = {} local b = { a, i } a.b = b up = a end return up.b[1] == up, up.b[2] end print(selfs(600))
+  local function grow(n) local c = 0 for i = 1, n do local t = { i } t[2] = i + 1 t[3] = i t.x = i t.z = t kept[i % 50 + 1] = t if t.z == t and #t == 3 then c = c + 1 end end return c, kept[7][1], kept[7].x end print(grow(1000))
+  local function gc(n) local c = 0 for i = 1, n do local t = { i, { i } } kept[i % 9 + 1] = t if i % 200 == 0 then collectgarbage(i % 400 == 0 and "collect" or "step") end if kept[(i - 1) % 9 + 1] == t then c = c + 100 end c = c + kept[i % 9 + 1][2][1] end return ("%d"):format(c) end print(gc(2500))
+  local co = coroutine.wrap(function() for i = 1, 400 do up = { i, x = up } if i % 100 == 0 then up.x = nil coroutine.yield(up[1]) end end end) print(co(), co(), co(), up[1], up.x)
+end

@@ -359,12 +359,12 @@ priv fn has_place(x: Ins) -> bool {
     match x.op {
         IR_SLOT | IR_LOAD | IR_UP => x.t.to_u32() != NIL && x.t.to_u32() != TRUE && x.t.to_u32() != FALSE
         IR_ADD | IR_SUB | IR_MUL | IR_DIV | IR_MOD | IR_FLOAT => true
-        _ => x.op >= IR_ELEM && x.op != IR_LINK && x.op != IR_FROM && x.op != IR_POP && x.op != IR_BOUND && x.op != IR_AMONG && x.op != IR_FITS && x.op != IR_GONE && x.op != IR_KEYED && x.op != IR_THERE && x.op != IR_ELEM && x.op != IR_WITHIN && x.op != IR_SPAN && x.op != IR_SNEW && x.op != IR_CNEW && x.op != IR_POKE && x.op != IR_CARG && x.op != IR_QUIET && (x.op != IR_CCALL || x.t.to_u32() != NIL) && x.op != IR_BASE && x.op != IR_DEPTH && x.op != IR_NOMORE && x.op != IR_HERE && x.op != IR_BACK
+        _ => x.op >= IR_ELEM && x.op != IR_LINK && x.op != IR_FROM && x.op != IR_POP && x.op != IR_BOUND && x.op != IR_AMONG && x.op != IR_FITS && x.op != IR_GONE && x.op != IR_KEYED && x.op != IR_CLEAR && x.op != IR_THERE && x.op != IR_ELEM && x.op != IR_WITHIN && x.op != IR_SPAN && x.op != IR_SNEW && x.op != IR_CNEW && x.op != IR_POKE && x.op != IR_CARG && x.op != IR_QUIET && (x.op != IR_CCALL || x.t.to_u32() != NIL) && x.op != IR_BASE && x.op != IR_DEPTH && x.op != IR_NOMORE && x.op != IR_HERE && x.op != IR_BACK
     }
 }
 
 /// Where each value is last needed. A table that is only written to is never made; "" or why this loop can't be compiled.
-priv fn Trace.lives(t: Trace, mut last: Vec<u32>, mut full: Vec<bool>) -> str {
+priv fn Trace.lives(mut t: Trace, mut last: Vec<u32>, mut full: Vec<bool>) -> str {
     let n = t.ir.len()
     let end = n.to_u32()
     for _i in 0..n { last.push(0) }
@@ -381,11 +381,11 @@ priv fn Trace.lives(t: Trace, mut last: Vec<u32>, mut full: Vec<bool>) -> str {
         for r in t.reads(x) {
             if r == 0 { continue }
             if !low || (x.k == 5 && x.op != IR_BIT && r == x.b) { full[r] = true }
-            if t.ir[r].op == IR_NEW && x.op != IR_NEWKEY && x.op != IR_SETMETA && x.op != IR_PHI { return "a table is needed" }
+            if t.ir[r].op == IR_NEW && x.op != IR_NEWKEY && x.op != IR_SETMETA && x.op != IR_PHI { t.needs(r); return "a table is needed" }
             if last[r] < at { last[r] = at }
         }
-        if (x.op == IR_STORE || x.op == IR_SETUP) && t.ir[x.b].op == IR_NEW { return "a table is needed" }
-        if x.op == IR_PHI && (t.ir[x.a].op == IR_NEW) != (t.ir[x.b].op == IR_NEW) { return "a table is needed" }
+        if (x.op == IR_STORE || x.op == IR_SETUP) && t.ir[x.b].op == IR_NEW { t.needs(x.b); return "a table is needed" }
+        if x.op == IR_PHI && (t.ir[x.a].op == IR_NEW) != (t.ir[x.b].op == IR_NEW) { t.needs(if t.ir[x.a].op == IR_NEW { x.a } else { x.b }); return "a table is needed" }
         if x.snap != NONE { for r in t.held(x.snap) { full[r] = true; if last[r] < at { last[r] = at } } }
     }
     // What a table that was not made would hold is needed as long as the table is.
@@ -1206,6 +1206,61 @@ priv fn Out.one(mut o: Out, i: u64) {
             if d != RCX { o.j.mov(d, RCX) }
             o.keep(i, d, false)
         }
+        IR_MAKE => {
+            // As `Gen.new_table` does it. The interpreter gets more of them, or collects.
+            let nh = x.k & 255
+            let na = x.k >> 8
+            let out = x.snap | UNCOUNTED
+            o.j.ld(RAX, RBX, VM_FRESH)
+            o.j.rm(true, X_CMP, RAX, RBX, VM_LIMIT)
+            o.leave(CC_A, out)
+            o.j.ld(RCX, RBX, VM_FREE_TABS + 8)
+            o.j.ri(true, X_SUB, RCX, 1)
+            o.leave(CC_B, out)
+            o.j.ld(RDX, RBX, VM_FREE_TABS)
+            o.j.mx(0, false, 0x8b, RDX, RDX, RCX, 2)
+            o.j.mov(RAX, RDX)
+            o.j.shift(true, 4, RAX, 6)
+            o.j.rr(true, X_ADD, RAX, R12)
+            o.j.mi(true, X_CMP, RAX, T_NLEN, nh.to_i64())
+            o.leave(CC_NE, out)
+            if na > 0 { o.j.mi(true, X_CMP, RAX, T_CAP, if o.packed { (na + 1) / 2 } else { na }.to_i64()); o.leave(CC_B, out) }
+            o.j.st(RBX, VM_FREE_TABS + 8, RCX)
+            o.j.ld(RCX, RAX, T_CAP)
+            o.j.shift(true, 4, RCX, 4)
+            o.j.ri(true, X_ADD, RCX, (TAB_COST + nh * NODE_COST).to_i64())
+            o.j.m(0, true, 0x01, RCX, RBX, VM_FRESH)
+            o.j.m(0, false, 0xc6, 0, RAX, T_LIVE); o.j.b(1)
+            o.j.m(0, false, 0x0fb6, RCX, RBX, VM_BORN)
+            o.j.m(0, false, 0x88, RCX, RAX, T_MARK)
+            if o.at[i] == 0 { return }
+            let d = o.dest(i, RDX)
+            if d != RDX { o.j.mov(d, RDX) }
+            o.keep(i, d, false)
+        }
+        IR_CLEAR if x.a != 0 => {
+            // As `Table.set_slot` does it.
+            let done = o.j.label(); let store = o.j.label()
+            o.table(x.a)
+            let y = o.ir[x.b]
+            if y.op == IR_K { o.j.movi(RDX, y.k) } else { let b = o.gpr(x.b, RDX); if b != RDX { o.j.mov(RDX, b) } }
+            o.j.rm(false, X_CMP, RDX, RAX, T_N)
+            if x.k == 1 { o.j.jcc(CC_BE, done); o.j.stw(RAX, T_N, RDX); o.j.bind(done); return }
+            o.j.jcc(CC_NE, done)
+            o.j.mov(RCX, RDX)
+            o.j.slot(o.packed, RCX)
+            for _i in 0..8 {
+                o.j.test(false, RDX)
+                o.j.jcc(CC_E, store)
+                o.j.is_nil(o.packed, RCX, 1)
+                o.j.jcc(CC_NE, store)
+                o.j.ri(true, X_SUB, RCX, if o.packed { 8 } else { 16 })
+                o.j.ri(false, X_SUB, RDX, 1)
+            }
+            o.j.bind(store)
+            o.j.stw(RAX, T_N, RDX)
+            o.j.bind(done)
+        }
         IR_SLEN | IR_STEXT => {
             if o.at[i] == 0 { return }
             let a = o.gpr(x.a, RAX)
@@ -1621,7 +1676,7 @@ priv fn Out.shuffle(mut o: Out) {
 /// Loops with more instructions than this are not unrolled.
 priv const UNROLL: u64 = 48
 /// Whether a recording that stopped for this may well get further another time.
-priv fn for_now(why: str) -> bool { why == "return" || why == "last round" || why == "new key" || why == "new element" || why == "no such element" }
+priv fn for_now(why: str) -> bool { why == "a table was needed" || why == "return" || why == "last round" || why == "new key" || why == "new element" || why == "no such element" }
 
 pub fn round_count(pc: u64) -> i64 { area(ROUNDS + pc % 32) }
 
@@ -1787,6 +1842,7 @@ pub fn Vm.trace_end(mut vm: Vm) needs { Native } {
         return
     }
     if vm.tr.why == "done" { vm.trace_compile() }
+    for p in vm.tr.need { vm.real.push(p) }
     if vm.tr.from != 0 {
         let i = vm.tr.from - 1
         if i.to_u64() >= vm.side.len() { return }
@@ -1832,6 +1888,7 @@ pub fn Vm.forget_loops(mut vm: Vm, p: u32) {
     vm.wide.retain(|w| w < h.code || w >= h.code + h.ncode)
     vm.floats.retain(|w| w.0 < h.code || w.0 >= h.code + h.ncode)
     vm.mixed.retain(|w| w < h.code || w >= h.code + h.ncode)
+    vm.real.retain(|w| w < h.code || w >= h.code + h.ncode)
     vm.backs.retain(|w| w.0 < h.code.to_u64() || w.0 >= (h.code + h.ncode).to_u64())
     for i in 0..vm.traces.len() { if vm.traces[i].head >= h.code && vm.traces[i].head < h.code + h.ncode { vm.jat[vm.traces[i].head] = 0; vm.traces[i].head = NONE } }
 }
@@ -1895,6 +1952,7 @@ pub fn Vm.trace_compile(mut vm: Vm) needs { Native } {
     let last: Vec<u32> = []
     let full = Vec.filled<bool>(vm.tr.ir.len(), false)
     let why = vm.tr.lives(mut last, mut full)
+    if vm.tr.need.len() > 0 { why = "a table was needed" }
     if why != "" { vm.tr.why = why; return }
     vm.tr.swap(last)
     // Without a way out it could only be a loop that does nothing.
@@ -2264,7 +2322,7 @@ fn Vm.trace_value(mut vm: Vm, id: u64, r: u32, limit: u32, mut made: Vec<(u32, u
     let t = vm.t.alloc()
     made.push((r, t))
     let nh = x.k & 0xff
-    vm.t.reserve(t.to_u64(), x.k >> 8, if nh == 0 { 0 } else { 1u64 << (nh - 1) })
+    vm.t.reserve(t.to_u64(), x.k >> 8 & 0xffffff, if nh == 0 { 0 } else { 1u64 << (nh - 1) })
     for i in r.to_u64() + 1..limit.to_u64() {
         let y = vm.traces[id].ir[i]
         if y.op == IR_SETMETA && y.a == r { vm.t.v[t].meta = vm.traces[id].ir[y.b].k.to_u32() }

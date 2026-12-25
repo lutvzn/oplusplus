@@ -135,6 +135,11 @@ pub const IR_FROM: u8 = 80
 pub const IR_POP: u8 = 81
 /// The call before it has set key `b` of table `a`, which may be a new one.
 pub const IR_KEYED: u8 = 82
+/// After a store of nil: what was known to be there may not be. With `a`, the end of list `a` may
+/// be before its entry `b` now; if `k` is 1, `b` was stored and is the end if that was before.
+pub const IR_CLEAR: u8 = 83
+/// A table that is really made, from a free one that has room for `k` >> 8 elements and just `k` & 255 nodes.
+pub const IR_MAKE: u8 = 84
 
 @derive(Copy)
 pub struct Ins { pub op: u8, pub t: u8, pub a: u32, pub b: u32, pub k: u64, pub snap: u32 }
@@ -196,6 +201,8 @@ pub struct Trace {
     pub ahead: (u64, u64)
     /// In the old modes: the slots that take whole numbers as floats, and one that should next time, or `NONE`.
     pub floats: Vec<u64>
+    /// Where it makes tables that are needed outside of it, see `Vm.real`.
+    pub need: Vec<u32>
     pub lost: u64
     pub old: bool
     /// In the old modes: numbers in its tables are whole at times, see `Vm.mixed`.
@@ -217,9 +224,9 @@ pub struct Trace {
     pub asks: (u32, u32)
 }
 
-pub fn Trace.new() -> Trace { Trace { on: false, head: 0, base: 0, depth: 0, ir: [], last: [], prev: [], snaps: [], now: [], levels: [], pc: 0, open: 0, wait: 0, want: 0, why: "", loop_at: 0, from: 0, own: true, protos: [], inner: [], sure: [], ahead: (0, 0), floats: [], lost: NONE.to_u64(), old: false, mixed: false, nested: false, rounds: [], choice: 0, fixed: [], unit: 16, index: [], bounds: [], big: false, ask: VNIL, asks: (0, 0) } }
+pub fn Trace.new() -> Trace { Trace { on: false, head: 0, base: 0, depth: 0, ir: [], last: [], prev: [], snaps: [], now: [], levels: [], pc: 0, open: 0, wait: 0, want: 0, why: "", loop_at: 0, from: 0, own: true, protos: [], inner: [], sure: [], ahead: (0, 0), floats: [], need: [], lost: NONE.to_u64(), old: false, mixed: false, nested: false, rounds: [], choice: 0, fixed: [], unit: 16, index: [], bounds: [], big: false, ask: VNIL, asks: (0, 0) } }
 
-priv fn guards(op: u8) -> bool { op == IR_FROM || op == IR_POP || op == IR_QUIET || op == IR_GONE || op == IR_CDATA || op == IR_TRUNC || op == IR_FITS || op == IR_SLOT || (op >= IR_LT && op <= IR_META) || op == IR_LOAD || op == IR_UP || op == IR_PROTO || op == IR_LOOP || op == IR_LINK || op == IR_PUSH || op == IR_CAP || op == IR_BOUND || op == IR_AMONG || op == IR_OFS || op == IR_THERE || op == IR_NODES || op == IR_WITHIN || op == IR_BASE || op == IR_DEPTH || op == IR_LEN || op == IR_SETUP || op == IR_FLOOR || op == IR_CEIL || op == IR_FIND || (op >= IR_STEP && op <= IR_KEY) }
+priv fn guards(op: u8) -> bool { op == IR_MAKE || op == IR_FROM || op == IR_POP || op == IR_QUIET || op == IR_GONE || op == IR_CDATA || op == IR_TRUNC || op == IR_FITS || op == IR_SLOT || (op >= IR_LT && op <= IR_META) || op == IR_LOAD || op == IR_UP || op == IR_PROTO || op == IR_LOOP || op == IR_LINK || op == IR_PUSH || op == IR_CAP || op == IR_BOUND || op == IR_AMONG || op == IR_OFS || op == IR_THERE || op == IR_NODES || op == IR_WITHIN || op == IR_BASE || op == IR_DEPTH || op == IR_LEN || op == IR_SETUP || op == IR_FLOOR || op == IR_CEIL || op == IR_FIND || (op >= IR_STEP && op <= IR_KEY) }
 
 fn Trace.stop(mut t: Trace, why: str) { if t.on { t.on = false; t.why = why.clone() } }
 
@@ -309,6 +316,19 @@ fn Trace.leave_inner(mut t: Trace) { if t.inner.len() > 0 { t.inner.truncate(t.i
 
 /// The key that a node reference is for.
 priv fn Trace.new_table(t: Trace, r: u32) -> bool { t.ir[r].op == IR_NEW }
+/// Whether new table `r` is or holds table `x`.
+priv fn Trace.holds(t: Trace, r: u32, x: u32) -> bool {
+    if r == x { return true }
+    let i = t.newest(IR_STORE)
+    while i > r {
+        let y = t.ir[i]
+        if t.ir[y.a].op == IR_NEWKEY && t.ir[y.a].a == r && t.new_table(y.b) && t.holds(y.b, x) { return true }
+        i = t.prev[i]
+    }
+    false
+}
+/// New table `r` has to be made: the next recording does that.
+pub fn Trace.needs(mut t: Trace, r: u32) { if t.ir[r].op == IR_NEW && t.ir[r].t.to_u32() == TAB { t.need.push((t.ir[r].k >> 32).to_u32()) } }
 
 /// How far into its array element `r` is, or 1 if that is no constant.
 @overflow(wrap)
@@ -432,6 +452,8 @@ fn Trace.emit(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
         // A walk over the nodes goes on from where it is.
         IR_FIND if y.op == IR_KEY && t.ir[y.a].op == IR_STEP && t.ir[t.ir[y.a].b].a == a => return y.a,
         IR_THERE if x.op == IR_NEWKEY || x.op == IR_PUSH => return 0,
+        // One that is not made can't be in itself: what looks through such tables would never end.
+        IR_STORE if x.op == IR_NEWKEY && y.op == IR_NEW && t.holds(b, x.a) => { t.needs(x.a); t.stop("a table was needed"); return 0 }
         IR_ELEM if x.op == IR_NEW => {
             let i = t.ir.len()
             if y.op != IR_K { t.stop("element of a new table"); return 0 }
@@ -469,14 +491,19 @@ fn Trace.emit(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
                 if o.k == k { let v = if o.op == IR_UP { i } else { o.b }; if t.ir[v].t.to_u32() != ty { t.stop("type changed") }; return v }
             }
         }
-        IR_KEYED | IR_CARG | IR_CCALL | IR_POKE | IR_STORE | IR_PUSH | IR_NEW | IR_NEWKEY | IR_SETMETA | IR_SETUP => {}
+        IR_MAKE | IR_CLEAR | IR_KEYED | IR_CARG | IR_CCALL | IR_POKE | IR_STORE | IR_PUSH | IR_NEW | IR_NEWKEY | IR_SETMETA | IR_SETUP => {}
         _ => {
             // A key can only appear, and a metatable change, through what is recorded here.
-            // Storing nil could make a key go away: `record` gives up on that.
+            // A store of nil makes a value go away: `IR_CLEAR` comes after it.
             let from: u32 = 0
+            let clear = t.newest(IR_CLEAR)
             match op {
-                IR_THERE => for y in [IR_LOAD, IR_STORE] { let i = t.newest(y); while i != 0 { if t.ir[i].a == a { return 0 }; i = t.prev[i] } }
-                IR_LEN | IR_ALEN => from = t.newest(IR_PUSH),
+                IR_THERE => {
+                    for y in [IR_LOAD, IR_STORE] { let i = t.newest(y); while i > clear { if t.ir[i].a == a { return 0 }; i = t.prev[i] } }
+                    from = clear
+                }
+                IR_LEN | IR_ALEN => from = std.num.max(t.newest(IR_PUSH), clear),
+                IR_AMONG | IR_FIRST | IR_STEP | IR_NOMORE => from = clear,
                 IR_GONE => from = std.num.max(t.newest(IR_STORE), std.num.max(t.newest(IR_PUSH), std.num.max(t.newest(IR_KEYED), t.newest(IR_NEWKEY)))),
                 IR_META => { from = t.newest(IR_SETMETA); while from != 0 && t.new_table(t.ir[from].a) { from = t.prev[from] } }
                 IR_LACKS => { from = t.newest(IR_NEWKEY); while from != 0 && (t.new_table(t.ir[from].a) || t.ir[from].k != k) { from = t.prev[from] }; from = std.num.max(from, t.newest(IR_KEYED)) }
@@ -600,7 +627,7 @@ fn Vm.rec_field(mut vm: Vm, r0: u32, id0: u64, key: u64) -> u32 {
 /// need that most of the time.
 fn Vm.rec_key(mut vm: Vm, t: Value, r: u32, k: Value, kr: u32, v: Value, x0: u32) needs { Native } {
     let n = vm.t.v[t.bits].nodes.len()
-    if vm.tr.new_table(r) || vm.t.v[t.bits].meta != 0 || n < 8 || vm.t.v[t.bits].last_free == 0 { vm.tr.stop("new key"); return }
+    if vm.tr.new_table(r) || vm.t.v[t.bits].meta != 0 || (n < 8 && vm.tr.ir[r].op != IR_MAKE) || vm.t.v[t.bits].last_free == 0 { vm.tr.stop("new key"); return }
     let x = vm.rec_made(x0)
     let _ = vm.tr.emit(IR_META, 0, r, 0, 0)
     let tabs = vm.tr.k(Value.int(VM_TABS - area(CALL)))
@@ -705,7 +732,7 @@ fn Vm.rec_node(mut vm: Vm, r: u32, id: u64, at: u32, key: u64) -> u32 {
 fn Vm.rec_elem(mut vm: Vm, r: u32, k: u32) -> u32 {
     // One that was just put there.
     let i = vm.tr.ir.len()
-    while i > 1 { i -= 1; if vm.tr.ir[i].op == IR_PUSH && vm.tr.ir[i].a == r && vm.tr.ir[i].b == k { return i.to_u32() } }
+    while i > vm.tr.newest(IR_CLEAR).to_u64() + 1 { i -= 1; if vm.tr.ir[i].op == IR_PUSH && vm.tr.ir[i].a == r && vm.tr.ir[i].b == k { return i.to_u32() } }
     let n = vm.tr.emit(IR_ALEN, INT, r, 0, 0)
     let arr = vm.tr.emit(IR_ARR, 0, r, 0, 0)
     let at = vm.tr.emit(IR_OFS, INT, k, 0, 0)
@@ -892,15 +919,16 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
             let v = if i_k(i) { vm.k[kb + i_c(i)] } else { vm.at(abs + c) }
             let x = if i_k(i) { vm.tr.k(v) } else { vm.tr.get(o + c, v) }
             if t.tag == UDATA { let key = vm.k[kb + i_b(i)]; vm.rec_poke(t, r, key, 0, v, x); return }
-            if v.is_nil() { vm.tr.stop("store of nil"); return }
             let key = vm.k[kb + i_b(i)].bits
             let n = vm.t.v[t.bits].find(STR, key)
             let ref: u32 = 0
+            if v.is_nil() && (vm.tr.new_table(r) || n == NONE || vm.t.v[t.bits].nodes[n].vt.to_u32() == NIL) { vm.tr.stop("store of nil"); return }
             if n != NONE && vm.t.v[t.bits].nodes[n].vt.to_u32() != NIL { ref = vm.rec_node(r, t.bits, n, key); let _ = vm.tr.emit(IR_THERE, 0, ref, 0, 0) }
             else if vm.tr.new_table(r) { ref = vm.tr.emit(IR_NEWKEY, STR, r, 0, key) }
             else { let kr = vm.tr.k(vm.k[kb + i_b(i)]); vm.rec_key(t, r, vm.k[kb + i_b(i)], kr, v, x); return }
             if !vm.tr.new_table(r) { x = vm.rec_made(x) }
             let _ = vm.tr.emit(IR_STORE, 0, ref, x, 0)
+            if v.is_nil() { let _ = vm.tr.emit(IR_CLEAR, 0, 0, 0, 0) }
         }
         OP_GETTABLE | OP_GETI => {
             let t = vm.at(abs + b)
@@ -983,11 +1011,12 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
                 let x = if i_k(i) { vm.tr.k(v) } else { vm.tr.get(o + c, v) }
                 kr = vm.rec_made(kr)
                 x = vm.rec_made(x)
-                if v.is_nil() { vm.tr.stop("store of nil"); return }
+                if v.is_nil() && (vm.tr.new_table(r) || vm.t.v[t.bits].get(k).is_nil()) { vm.tr.stop("store of nil"); return }
                 if vm.tr.new_table(r) || vm.t.v[t.bits].get(k).is_nil() { vm.rec_key(t, r, k, kr, v, x); return }
                 let at = vm.rec_find(r, kr, k)
                 let _ = vm.tr.emit(IR_THERE, 0, at, 0, 0)
                 let _ = vm.tr.emit(IR_STORE, 0, at, x, 0)
+                if v.is_nil() { let _ = vm.tr.emit(IR_CLEAR, 0, 0, 0, 0) }
                 return
             }
             let whole = vm.rec_index(k, kr)
@@ -996,7 +1025,15 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
             if k.tag != INT { vm.tr.stop("store to something else"); return }
             let v = if i_k(i) { vm.k[kb + i_c(i)] } else { vm.at(abs + c) }
             let x = if i_k(i) { vm.tr.k(v) } else { vm.tr.get(o + c, v) }
-            if v.is_nil() { vm.tr.stop("store of nil"); return }
+            if v.is_nil() {
+                if vm.tr.new_table(r) || vm.t.v[t.bits].get_int(k.bits.to_i64()).is_nil() || (k.bits - 1 >= vm.t.v[t.bits].dense() && vm.too_soon()) { vm.tr.stop("store of nil"); return }
+                let list = k.bits - 1 < vm.t.v[t.bits].dense()
+                let e = if list { vm.rec_elem(r, kr) } else { vm.rec_find(r, kr, k) }
+                let _ = vm.tr.emit(IR_THERE, 0, e, 0, 0)
+                let _ = vm.tr.emit(IR_STORE, 0, e, x, 0)
+                let _ = if list { vm.tr.emit(IR_CLEAR, 0, r, kr, 0) } else { vm.tr.emit(IR_CLEAR, 0, 0, 0, 0) }
+                return
+            }
             if !vm.tr.new_table(r) { vm.rec_fits(x, v); x = vm.rec_made(x) }
             if k.bits - 1 == vm.t.v[t.bits].dense() && !vm.tr.new_table(r) && vm.t.v[t.bits].meta == 0 && vm.t.v[t.bits].get_int(k.bits.to_i64() + 1).is_nil() {
                 // When there is no room, the next round is likely to have some.
@@ -1026,15 +1063,26 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
             let e = vm.rec_elem(r, kr)
             let _ = if none { vm.tr.emit(IR_META, 0, r, 0, 0) } else { vm.tr.emit(IR_THERE, 0, e, 0, 0) }
             let _ = vm.tr.emit(IR_STORE, 0, e, x, 0)
+            // It may be past the end that was known; packed lists have no slots there.
+            if none && vm.tr.unit == 16 { let _ = vm.tr.emit(IR_CLEAR, 0, r, kr, 1) }
         }
         OP_SETLIST => {
             let r = vm.tr.now[o + a]
-            if r == 0 || !vm.tr.new_table(r) { vm.tr.stop("list"); return }
+            let real = r != 0 && vm.tr.ir[r].op == IR_MAKE
+            if r == 0 || !(real || vm.tr.new_table(r)) { vm.tr.stop("list"); return }
             let n = if i_b(i) != 0 { i_b(i) } else if vm.tr.open != 0 { vm.tr.open.to_u64() - (o + a) - 1 } else { vm.tr.stop("open list"); return }
             for x in 1..n + 1 {
                 let v = vm.at(abs + a + x)
                 if v.is_nil() { vm.tr.stop("list with nil"); return }
                 let y = vm.tr.get(o + a + x, v)
+                if real {
+                    vm.rec_fits(y, v)
+                    y = vm.rec_made(y)
+                    let at = vm.tr.k(Value.int((i_c32(i) + x).to_i64()))
+                    let e = vm.tr.raw(IR_PUSH, 0, r, at, 0)
+                    let _ = vm.tr.emit(IR_STORE, 0, e, y, 0)
+                    continue
+                }
                 let e = vm.tr.emit(IR_NEWKEY, INT, r, 0, i_c32(i) + x)
                 let _ = vm.tr.emit(IR_STORE, 0, e, y, 0)
             }
@@ -1130,7 +1178,11 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
             else if x.bits != y.bits && x.tag == UDATA { vm.tr.stop("different objects") }
         }
         OP_NEWTABLE => {
-            let r = vm.tr.emit(IR_NEW, TAB, 0, 0, i_c(i) << 8 | i_b(i))
+            let real = false
+            for p in vm.real { if p == vm.tr.pc { real = true } }
+            let nh = if i_b(i) == 0 { 0 } else { 1u64 << (i_b(i) - 1) }
+            if real && (nh > 4 || i_c(i) > 16) { vm.tr.stop("a large table is needed"); return }
+            let r = if real { vm.tr.emit(IR_MAKE, TAB, 0, 0, i_c(i) << 8 | nh) } else { vm.tr.emit(IR_NEW, TAB, 0, 0, vm.tr.pc.to_u64() << 32 | i_c(i) << 8 | i_b(i)) }
             vm.tr.set(o + a, r)
         }
         OP_ADDI => vm.rec_num(IR_ADD, i, o, abs, Value.int(i_sc(i))),
@@ -1513,7 +1565,7 @@ fn Vm.rec_spans(mut vm: Vm, count: u32, step: u32, index: u32) {
     let by = vm.tr.ir[step]
     let wide = by.op == IR_K && by.k + (1 << 20) >= 1 << 21
     let all = !wide
-    for i in 1..vm.tr.ir.len() { if vm.tr.ir[i].op == IR_PUSH { all = false } }
+    for i in 1..vm.tr.ir.len() { if vm.tr.ir[i].op == IR_PUSH || vm.tr.ir[i].op == IR_CLEAR { all = false } }
     for t in 0..vm.traces.len() {
         if vm.traces[t].head == vm.tr.head && vm.traces[t].past { all = false }
     }

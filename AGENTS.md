@@ -295,6 +295,28 @@ never freed (`Strs.new`), so nothing is looked up: `IR_BYTE` with type STR in lo
 JSON, against LuaJIT: ways out of short loops (12% of decoding), `string.format` (up to 1.10x for encoding), `table.insert`
 (1.07x), joining and storing strings.
 
+Dijkstra (0.75x), profiled only: 1.5 times LuaJIT's instructions and 2.3 times its stores, 71% machine code. Its inner loops (up and
+down the heap, over the edges) are level with LuaJIT or ahead when each is timed alone. Together they are short loops, entered and
+left all the time, as the loop around them is never compiled: it stops at `h[n] = nil` ("store of nil"), at new entries of `d` ("new
+element") and at `h[i] = { nd, e.to }` (tables made in a loop can't be kept: "a table is needed"). In a small loop over edges a
+`t[1] = nil` around it costs us 3.2 to 6.8 ms and LuaJIT nothing, and storing a new table 3.2 to 7.9, LuaJIT about 5 to 6.6. Copies
+without the first two: 128 to 110 ms, LuaJIT 97 to 88. Without the first alone: 126.
+
+Of the three, `t[k] = nil` is recorded now for entries that are there (`IR_CLEAR`: it moves the end of the list back, and what was known
+to be there is looked at again). The small loop: 7.0 to 3.8 ms, LuaJIT 4.9; Dijkstra and the other programs do not gain. Tables that loops
+make and store: the first recording finds that a table is needed (`Trace.needs`), the next one makes it with `IR_MAKE` from the free tables,
+as `Gen.new_table` does. The small loop: 8.1 to 5.8 ms, LuaJIT 6.6. Nothing in Dijkstra, not even in the copy without the other two, nor in
+any of the 20 programs; kept because such loops are common. So the outer loop not being compiled is not what costs most in Dijkstra; short
+loops entered and left are still the guess, not shown. Not yet: tables with a metatable, more than 16 elements or 4 fields.
+
+A crash, in version 0.3 too: a table that is only made in a loop and is in itself (`local t = {} t.y = t`) made `Trace.used` call itself
+without end. `Trace.holds` finds it now, and the table is really made. `tests/fuzz/objects.py` finds this. `made.py` had made empty programs
+in the container, whose Python is older, and those are all the same: `fuzz.sh` now says when a generator fails.
+
+A wrong `#t`, much older: with lists of 16 bytes for each value (all lists, once one has held a whole number too large to pack, such as
+`1 << 60`), a loop that filled a slot again after it was cleared left the end of the list where it was. `IR_CLEAR` with `k` = 1 moves it.
+`tests/fuzz/clears.py` finds this; half of its programs for 5.5 begin with such a number.
+
 A wrong result from `79a8c82` on, found by a random program: `c + 1` then `+ 65537` is made one sum, which counts on the look at
 `c` that comes with `c + 1` (`k` = 5). If nothing else read `c + 1`, `Out.one` left out the look too, and sums past 2^53 were not
 rounded. Only in the old modes. An instruction with a way out must not be left out because its result is not needed.
