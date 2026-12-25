@@ -105,13 +105,21 @@ static void loop_text(uint64_t *c) {
   if (n >= 8) {
     for (uint64_t i = 0; i + 8 <= n; i += 8) { memcpy(&w, d + i, 8); h = (h ^ w) * mul; h ^= h >> 32; }
     memcpy(&w, d + n - 8, 8); h = (h ^ w) * mul;
-  } else if (n >= 4) {
+  } else if (n > 4) {
     uint32_t x, y; memcpy(&x, d, 4); memcpy(&y, d + n - 4, 4); h = (h ^ (x | (uint64_t)y << 32)) * mul;
-  } else if (n > 0) h = (h ^ (d[0] | (uint64_t)d[n / 2] << 8 | (uint64_t)d[n - 1] << 16)) * mul;
+  } else {
+    /* Same reversible short-string hash as hash_bytes and Gen.short_sub. */
+    uint32_t x = 0;
+    if (n == 4) memcpy(&x, d, 4);
+    else if (n) x = d[0] | d[n / 2] << 8 | d[n - 1] << 16;
+    x = (x ^ (uint32_t)n) * 0x9e3779b9u;
+    x = (x ^ (x >> 16)) * 0x85ebca6bu;
+    h = (uint64_t)(x ^ (x >> 16)) << 32;
+  }
   uint32_t id = s->buckets[(h >> 32) & (s->nbuckets - 1)];
   for (; id; id = s->ents[id].next) {
     Ent *e = s->ents + id;
-    if (e->hash == (uint32_t)(h >> 32) && e->len == n && !memcmp(s->blob + e->off, d, n)) { if (s->born) e->mark = s->born; break; }
+    if (e->hash == (uint32_t)(h >> 32) && e->len == n && (n <= 4 || !memcmp(s->blob + e->off, d, n))) { if (s->born) e->mark = s->born; break; }
   }
   c[0] = id;
 }

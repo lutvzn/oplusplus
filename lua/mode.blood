@@ -33,6 +33,8 @@ pub fn Mode.jit(m: Mode) -> bool { m.binary && !m.wraps }
 pub fn Mode.number(m: Mode, text: [u8]) -> Value {
     let v = str_to_num(text)
     if m.old && !m.wraps && v.tag == INT {
+        // At most 15 decimal digits or 13 hex digits after 0x: both fit exactly in a double.
+        if text.len() <= 15 { return v }
         // Hexadecimal digits are read again as a float, for as many as there are.
         let hex = false
         for c in text { if c | 0x20 == 'x' { hex = true } }

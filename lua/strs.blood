@@ -50,10 +50,23 @@ pub fn Strs.new() -> Strs {
 pub fn Strs.empty() -> Strs { Strs { ents: [], blob: std.bytes.Bytes.new(), buckets: [], free: 0, count: 0, fresh: 0, limit: 0, dead: 0, holes: [], born: 0, copies: [], dropped: [] } }
 
 priv const HASH_MUL: u64 = 0x9E3779B97F4A7C15
+/// Also used by Gen.short_sub and native/ffi.c's loop_text. Keep both multipliers odd.
+pub const SHORT_MUL1: u32 = 0x9e3779b9
+pub const SHORT_MUL2: u32 = 0x85ebca6b
 
-@overflow(wrap) @inline
+@overflow(wrap) @inline(always)
 priv fn hash_bytes(d: [u8]) -> u32 {
     let n = d.len()
+    // For a fixed length up to four, the hash identifies the bytes exactly.
+    // Each xor-shift and each multiplication by an odd number is reversible.
+    if n <= 4 {
+        let x: u32 = 0
+        if n == 4 { x = std.bytes.load_u32_le(d, 0) }
+        else if n != 0 { x = d[0].to_u32() | (d[n / 2].to_u32() << 8) | (d[n - 1].to_u32() << 16) }
+        x = (x ^ n.to_u32()) * SHORT_MUL1
+        x = (x ^ (x >> 16)) * SHORT_MUL2
+        return x ^ (x >> 16)
+    }
     let h: u64 = n * HASH_MUL
     if n >= 8 {
         let i: u64 = 0
@@ -63,10 +76,8 @@ priv fn hash_bytes(d: [u8]) -> u32 {
             i += 8
         }
         h = (h ^ std.bytes.load_u64_le(d, n - 8)) * HASH_MUL
-    } else if n >= 4 {
+    } else {
         h = (h ^ (std.bytes.load_u32_le(d, 0).to_u64() | (std.bytes.load_u32_le(d, n - 4).to_u64() << 32))) * HASH_MUL
-    } else if n > 0 {
-        h = (h ^ (d[0].to_u64() | (d[n / 2].to_u64() << 8) | (d[n - 1].to_u64() << 16))) * HASH_MUL
     }
     (h >> 32).to_u32()
 }
@@ -80,20 +91,42 @@ pub fn Strs.view(s: Strs, id: u64) -> [u8] {
 @inline(always)
 pub fn Strs.len(s: Strs, id: u64) -> u64 { s.ents[id].len.to_u64() }
 
-/// The id of the string with these bytes.
-pub fn Strs.intern(mut s: Strs, d: [u8]) -> u32 {
-    let h = hash_bytes(d)
+@inline(always)
+priv fn Strs.lookup(s: Strs, d: [u8], h: u32) -> u32 {
     let slot = (h.to_u64()) & (s.buckets.len() - 1)
     let id = s.buckets[slot]
     while id != 0 {
         let e = s.ents[id]
-        if e.hash == h && e.len.to_u64() == d.len() && std.bytes.eq(s.blob.view_range(e.off, e.off + d.len()), d) {
-            if s.born != 0 { s.ents[id].mark = s.born }
+        if e.hash == h && e.len.to_u64() == d.len() && (d.len() <= 4 || std.bytes.eq(s.blob.view_range(e.off, e.off + d.len()), d)) {
             return id
         }
         id = e.next
     }
-    s.add(d, h)
+    0
+}
+
+/// The id of the string with these bytes.
+pub fn Strs.intern(mut s: Strs, d: [u8]) -> u32 {
+    let h = hash_bytes(d)
+    let id = s.lookup(d, h)
+    if id == 0 { return s.add(d, h) }
+    if s.born != 0 { s.ents[id].mark = s.born }
+    id
+}
+
+/// Look up a slice in place. Only a miss needs a copy before `add` can grow the pool.
+pub fn Strs.substring(mut s: Strs, mut buf: std.bytes.Bytes, src: u64, from: u64, to: u64) -> Value {
+    if from == 0 && to == s.len(src) { return Value.string(src.to_u32()) }
+    let d = s.view(src)[from..to]
+    let h = hash_bytes(d)
+    let id = s.lookup(d, h)
+    if id != 0 {
+        if s.born != 0 { s.ents[id].mark = s.born }
+        return Value.string(id)
+    }
+    buf.clear()
+    buf.push_bytes(d)
+    Value.string(s.add(buf, h))
 }
 
 priv fn Strs.add(mut s: Strs, d: [u8], h: u32) -> u32 {

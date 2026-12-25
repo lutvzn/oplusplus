@@ -235,9 +235,5 @@ pub fn Vm.capture(mut vm: Vm, m: Match, i: u64, s: Value, si: u64, ei: u64) -> V
 
 /// The string of bytes `from..to` of string `s`.
 pub fn Vm.sub_str(mut vm: Vm, s: Value, from: u64, to: u64) -> Value {
-    if from == 0 && to == vm.s.len(s.bits) { return s }
-    // `intern` cannot read the pool it writes, so the bytes go through the buffer.
-    vm.buf.clear()
-    vm.buf.push_bytes(vm.s.view(s.bits)[from..to])
-    Value.string(vm.s.intern(vm.buf))
+    vm.s.substring(mut vm.buf, s.bits, from, to)
 }

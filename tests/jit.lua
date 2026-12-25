@@ -1,5 +1,23 @@
 -- Each body runs once in a fresh function (interpreted) and in one that is hot (machine code), on all pairs
 -- of these arguments. Results and error messages have to be the same.
+-- A hot substring can find an existing interned string, or leave for a new
+-- allocation, a boundary adjustment or a collection in progress.
+do
+  local function slice(s, i, j) return string.sub(s, i, j) end
+  local s = "a\0bcdefgh"
+  for rep = 1, 300 do
+    for len = 1, 5 do
+      for i = 1, #s - len + 1 do
+        local part = slice(s, i, i + len - 1)
+        assert(#part == len)
+        for k = 1, len do assert(part:byte(k) == s:byte(i + k - 1)) end
+      end
+    end
+    assert(slice(s, -2, -1) == "gh" and slice(s, 2, 1) == "")
+    assert(slice(s, 0, 50) == s and slice(s, 10, 11) == "")
+    if rep % 10 == 0 then collectgarbage("step") end
+  end
+end
 local mt = {}
 mt.__index = function(_, k) return k end
 mt.__add = function(a, b) return "add", 2 end

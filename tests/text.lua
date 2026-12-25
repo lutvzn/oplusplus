@@ -23,4 +23,23 @@ for _, p in ipairs(at) do f:seek("set", p[2]) assert(f:read() == t[p[1] + 1]) io
 print(n, f:seek("end")) f:close()
 f = assert(io.open(name, "r+")) f:read() f:seek("cur", 0) f:write("Y") f:seek("cur", 0) print((f:read())) f:close()
 f = assert(io.open(name, "a")) f:write("end\n") f:close() print(#raw())
+-- Buffered lines, a numeral spanning a refill, and no newline at EOF.
+write("w", ("-3\n0x10\n2.5\n"):rep(8000) .. (" "):rep(70000) .. "7\n1")
+local sum = 0
+for line in io.lines(name) do sum = sum + line end
+assert(sum == 124008)
+-- Check the string metamethod on every addition, even mid-loop.
+write("w", ("1\n"):rep(300))
+local mt = getmetatable("")
+local add = mt.__add
+sum = 0
+for line in io.lines(name) do
+  if sum == 150 then mt.__add = function(x, y) return x + 2 end end
+  sum = sum + line
+end
+mt.__add = add
+assert(sum == 450)
+-- Closing a file with unread buffered data must invalidate its iterator.
+f = assert(io.open(name))
+assert(not pcall(function() for line in f:lines() do f:close() end end))
 os.remove(name)

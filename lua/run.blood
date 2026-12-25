@@ -565,6 +565,17 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     let b = i_rb(i).to_u64()
                     let c = i_rc(i).to_u64()
                     if num_op(mut r, a, b, r[c].tag, r[c].bits, ADD, old) { continue }
+                    // The default string __add can coerce the right operand in place.
+                    if r[c].tag == STR && r[b].is_num() {
+                        let m = vm.basemeta[STR]
+                        if m != 0 {
+                            let add = vm.t.v[m].get_str(vm.mm[M_ARITH].to_u64())
+                            if add.tag == NAT && add.bits == (N_ARITH + ADD.to_u32()).to_u64() {
+                                let y = vm.mode.number(vm.s.view(r[c].bits))
+                                if num_op(mut r, a, b, y.tag, y.bits, ADD, vm.mode.old) { continue }
+                            }
+                        }
+                    }
                     vm.x.frames[fi].pc = pc.to_u32()
                     let rb = r[b]; let rc = r[c]
                     vm.arith(ADD, rb, rc, base + a, b.to_i64(), c.to_i64())?
@@ -785,6 +796,22 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     let want = i_c(i).to_i32() - 1
                     let f = r[a]
                     vm.x.frames[fi].pc = pc.to_u32()
+                    if !hk && f.tag == NAT && f.bits == N_SUB.to_u64() && n == 3 && want == 1 && a <= 252 && r[a + 1].tag == STR && r[a + 2].tag == INT && r[a + 3].tag == INT {
+                        let src = r[a + 1].bits
+                        let start = r[a + 2].bits
+                        let end = r[a + 3].bits
+                        if start > 0 && start <= end && end <= vm.s.len(src) {
+                            let sub = vm.s.substring(mut vm.buf, src, start - 1, end)
+                            put(mut r, a, STR, sub.bits)
+                            if vm.s.fresh > vm.s.limit || vm.t.fresh > vm.t.limit {
+                                vm.collect_at(func + 1)?
+                                break
+                            }
+                            // Stay in dispatch across adjacent substring calls.
+                            if !vm.tr.on { code = vm.code.items.slice(0, vm.code.len()) }
+                            continue
+                        }
+                    }
                     if !hk {
                         if f.tag == FN && vm.clos[f.bits].proto < NATIVE && func + n + 256 + SLACK <= vm.x.stk.len() {
                             let h = vm.hot[vm.clos[f.bits].proto]
@@ -973,6 +1000,30 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                 OP_TFORCALL => {
                     let func = base + a + 3
                     let f = r[a]
+                    if f.tag == FN && !hk && a <= 252 && i_c(i) == 1 && vm.clos[f.bits].proto == (NATIVE | N_LINES) && vm.clos[f.bits].up.len() == 2 {
+                        let file = vm.ups[vm.clos[f.bits].up[0]].v
+                        if file.tag == UDATA && vm.uds[file.bits].data < vm.lib.files.len() {
+                            let line = vm.lib.files[vm.uds[file.bits].data].buffered_line(mut vm.s, mut vm.t.fresh)
+                            if line.tag == STR {
+                                put(mut r, (a + 3) & 255, STR, line.bits)
+                                if vm.s.fresh > vm.s.limit || vm.t.fresh > vm.t.limit {
+                                    vm.x.frames[fi].pc = pc.to_u32()
+                                    vm.collect_at(func + 1)?
+                                    break
+                                }
+                                // Compiled code exits for this iterator. Keep short bodies
+                                // in the interpreter while the buffer lasts.
+                                if !vm.tr.on && vm.jc[JC_STOP] == 0 && pc < vm.code.len() {
+                                    let back = vm.code[pc]
+                                    if i_op(back) == OP_TFORLOOP && i_a(back) == a && i_sbx(back) >= -8 && i_sbx(back) < 0 {
+                                        code = vm.code.items.slice(0, vm.code.len())
+                                        pc += 1 + i_sbx(back).to_u64()
+                                    }
+                                }
+                                continue
+                            }
+                        }
+                    }
                     if f.tag == NAT && f.bits == N_NEXT.to_u64() && r[(a + 1) & 255].tag == TAB && !hk {
                         // `next` in place: the loop's most common iterator.
                         let t = r[(a + 1) & 255].bits

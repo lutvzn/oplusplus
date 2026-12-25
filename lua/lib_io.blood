@@ -186,6 +186,7 @@ fn Vm.unread(mut vm: Vm, i: u64) {
 }
 
 /// Writes out what the buffering mode does not let wait.
+@inline(always)
 pub fn Vm.after_write(mut vm: Vm, i: u64) -> i32 needs { Sys } {
     let n = vm.lib.files[i].wbuf.len()
     let now = match vm.lib.files[i].how {
@@ -543,16 +544,13 @@ pub fn Vm.file_method(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails {
 }
 
 fn Vm.write_items(mut vm: Vm, a: Args, i: u64, first: u64, me: Value) -> u64 needs { Sys } fails { Throw } {
-    let total: i64 = 0
     for k in first..a.n + 1 {
         let v = vm.arg(a, k)
-        let s = if v.is_num() { v } else { vm.need_str(a, k)? }
+        let s = if v.tag == STR || v.is_num() { v } else { vm.need_str(a, k)? }
         let e: i32 = if vm.lib.files[i].writes { 0 } else { 9 }
         if e == 0 {
             if vm.lib.files[i].rbuf.len() > 0 { vm.unread(i) }
-            let before = vm.lib.files[i].wbuf.len()
             if s.tag == STR { vm.lib.files[i].wbuf.push_bytes(vm.s.view(s.bits)) } else { push_num(mut vm.lib.files[i].wbuf, s, vm.mode) }
-            total += (vm.lib.files[i].wbuf.len() - before).to_i64()
             e = vm.after_write(i)
         }
         if e != 0 {
@@ -614,13 +612,24 @@ fn Vm.more(mut vm: Vm, i: u64, mut err: i32) -> bool needs { Sys } {
 }
 
 /// Takes the bytes up to `to` out of the read buffer.
-fn Vm.take(mut vm: Vm, i: u64, to: u64, skip: u64) -> Value {
-    let from = vm.lib.files[i].rpos
-    let id = vm.s.intern(vm.lib.files[i].rbuf.view_range(from, to))
-    vm.lib.files[i].rpos = to + skip
+fn File.take(mut f: File, mut s: Strs, mut fresh: u64, to: u64, skip: u64) -> Value {
+    let from = f.rpos
+    let id = s.intern(f.rbuf.view_range(from, to))
+    f.rpos = to + skip
     // Reading the same text again makes no new string, but such a loop must still reach the collector.
-    vm.t.fresh += to - from + 32
+    fresh += to - from + 32
     Value.string(id)
+}
+
+fn Vm.take(mut vm: Vm, i: u64, to: u64, skip: u64) -> Value {
+    vm.lib.files[i].take(mut vm.s, mut vm.t.fresh, to, skip)
+}
+
+/// Leave refills, errors and closing at EOF to the ordinary iterator call.
+pub fn File.buffered_line(mut f: File, mut s: Strs, mut fresh: u64) -> Value {
+    let n = f.rbuf.len()
+    let e = std.bytes.find_byte(f.rbuf, f.rpos, n, '\n')
+    if e < n { f.take(mut s, mut fresh, e, 1) } else { VNIL }
 }
 
 fn Vm.read_line(mut vm: Vm, i: u64, chop: bool, mut err: i32) -> Value needs { Sys } {

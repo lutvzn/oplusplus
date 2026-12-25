@@ -1,4 +1,20 @@
 -- Hot loops and calls. tests/run.sh compares what this prints with C Lua.
+-- Short binary slices must retain every byte, including leading and trailing zeros.
+do
+  local seen = {}
+  for len = 1, 5 do
+    for pos = 1, len do
+      for n = 1, 255 do
+        local key = ("\0"):rep(pos - 1) .. string.char(n) .. ("\0"):rep(len - pos)
+        local part = string.sub("[" .. key .. "]", 2, len + 1)
+        assert(part == key and not seen[part])
+        seen[part] = true
+      end
+    end
+  end
+  collectgarbage()
+  for key in pairs(seen) do assert(seen[string.sub(key .. "!", 1, #key)]) end
+end
 -- Loops over tables of every shape, long enough to be compiled as a whole.
 do
   local function sum(t, f)

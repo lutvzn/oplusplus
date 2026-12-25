@@ -1548,6 +1548,7 @@ priv fn plain_call(id: u32, i: u64) -> bool {
         N_PAIRS | N_EACH => b >= 2 && i_op(i) == OP_CALL && i_c(i) >= 2 && i_c(i) <= 5,
         N_ASSERT => b >= 2 && i_op(i) == OP_CALL && (i_c(i) == 1 || i_c(i) == 2),
         N_BYTE => (b == 2 || b == 3) && one,
+        N_SUB => b == 4 && one,
         N_INSERT => b == 3 && i_op(i) == OP_CALL && i_c(i) == 1,
         N_REMOVE => b == 2 && (one || i_c(i) == 1),
         N_RANDOM => b <= 3 && one,
@@ -2174,7 +2175,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
 priv fn inline_id(name: [u8]) -> u32 {
     if name == b"sqrt" { N_SQRT } else if name == b"floor" { N_FLOOR } else if name == b"ceil" { N_CEIL }
     else if name == b"abs" { N_ABS } else if name == b"max" { N_MAX } else if name == b"min" { N_MIN }
-    else if name == b"byte" { N_BYTE } else if name == b"insert" { N_INSERT } else if name == b"remove" { N_REMOVE }
+    else if name == b"byte" { N_BYTE } else if name == b"sub" { N_SUB } else if name == b"insert" { N_INSERT } else if name == b"remove" { N_REMOVE }
     else if name == b"select" { N_SELECT } else if name == b"pcall" { N_PCALL } else if name == b"setmetatable" { N_SETMETATABLE }
     else if name == b"sin" { N_SIN } else if name == b"cos" { N_COS } else if name == b"tan" { N_TAN } else if name == b"asin" { N_ASIN }
     else if name == b"acos" { N_ACOS } else if name == b"atan" { N_ATAN } else if name == b"exp" { N_EXP } else if name == b"log" { N_LOG }
@@ -2233,6 +2234,7 @@ priv fn Gen.call_type(mut s: Gen, i: u64, a: u64, t: Vec<u8>) -> u8 {
         }
         N_FMOD => if i_b(i) == 3 { arith_type(t[a + 1], t[a + 2]) } else { ANY },
         N_BYTE => if i_b(i) == 2 || i_b(i) == 3 { INT.to_u8() } else { ANY },
+        N_SUB => if i_b(i) == 4 { STR.to_u8() } else { ANY },
         id if id != NONE && is_bit(id) => if bit_fits(id, i_b(i)) { INT.to_u8() } else { ANY },
         _ => ANY,
     }
@@ -2621,7 +2623,7 @@ priv fn Gen.fixed(s: Gen, r: u64, from: u64, to: u64) -> bool {
 }
 
 /// Built-in functions that `natives` has code for, which runs no other function.
-priv fn inlined(id: u32) -> bool { is_math(id) || id == N_RANDOM || id == N_BYTE || id == N_INSERT || id == N_REMOVE || id == N_SELECT || id == N_SETMETATABLE }
+priv fn inlined(id: u32) -> bool { is_math(id) || id == N_RANDOM || id == N_BYTE || id == N_SUB || id == N_INSERT || id == N_REMOVE || id == N_SELECT || id == N_SETMETATABLE }
 /// The ones that at most call a C function, and use no other machine registers than rax, rcx and rdx.
 priv fn is_math(id: u32) -> bool { (id >= N_ABS && id <= N_MTYPE) || is_bit(id) }
 priv fn is_bit(id: u32) -> bool { id >= N_BIT && id < N_BIT + 11 }
@@ -4109,6 +4111,7 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
         N_PAIRS | N_EACH => b >= 2 && want >= 1 && want <= 4 && !tail,
         N_ASSERT => b >= 2 && (want == 0 || want == 1) && !tail,
         N_BYTE => ((b == 2 || b == 3) && want == 1) || (b == 4 && want > 1 && want <= 8 && !tail && a + 8 < 256),
+        N_SUB => b == 4 && want == 1,
         N_INSERT => b == 3 && want == 0,
         N_REMOVE => b == 2 && (want == 0 || want == 1),
         N_SELECT => b != 1 && want == 1 && !tail,
@@ -4404,6 +4407,7 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.j.st(RBP, rb(a), RDX)
             s.tag(a, TAB)
         }
+        N_SUB => s.short_sub(a),
         N_BYTE if b == 4 => {
             s.need(a + 1, STR); s.need(a + 2, INT); s.need(a + 3, INT)
             s.string_of(a + 1)
@@ -4569,6 +4573,74 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
     } else { let next = s.to(s.pc + 1); s.j.jmp(next) }
     s.j.bind(lua)
     s.need(a, FN)
+}
+
+/// Reuse an interned slice of one to four bytes. The interpreter handles
+/// allocation, clipping, negative indices and reviving strings during sweep.
+priv fn Gen.short_sub(mut s: Gen, a: u64) {
+    s.not_in(GC_SWEEP)
+    s.need(a + 1, STR); s.need(a + 2, INT); s.need(a + 3, INT)
+    s.string_of(a + 1)
+    s.get(RDX, a + 2)
+    s.j.ri(true, X_SUB, RDX, 1)
+    s.j.ldw(RAX, RCX, 8)
+    s.j.rr(true, X_CMP, RDX, RAX)
+    s.leave(CC_AE)
+    s.get(RSI, a + 3)
+    s.j.rr(true, X_CMP, RSI, RAX)
+    s.leave(CC_A)
+    s.j.rr(true, X_SUB, RSI, RDX)
+    s.j.ri(true, X_CMP, RSI, 4)
+    s.leave(CC_A)
+    s.j.test(true, RSI)
+    s.leave(CC_E)
+    s.j.rm(true, X_ADD, RDX, RCX, 0)
+    s.j.rm(true, X_ADD, RDX, RBX, VM_BLOB)
+    // hash_bytes: length in rsi, packed bytes in eax.
+    let small = s.j.label(); let hash = s.j.label()
+    s.j.ri(false, X_CMP, RSI, 4)
+    s.j.jcc(CC_NE, small)
+    s.j.ldw(RAX, RDX, 0)
+    s.j.jmp(hash)
+    s.j.bind(small)
+    s.j.movw(RCX, RSI); s.j.shift(false, 5, RCX, 1)
+    s.j.mx(0, false, 0x0fb6, RCX, RDX, RCX, 0)
+    s.j.shift(false, 4, RCX, 8)
+    s.j.md(0, false, 0x0fb6, RAX, RDX, RSI, 255)
+    s.j.shift(false, 4, RAX, 16)
+    s.j.rr(false, X_OR, RAX, RCX)
+    s.j.m(0, false, 0x0fb6, RCX, RDX, 0)
+    s.j.rr(false, X_OR, RAX, RCX)
+    s.j.bind(hash)
+    s.j.rr(false, X_XOR, RAX, RSI)
+    for mul in [SHORT_MUL1, SHORT_MUL2] {
+        s.j.r(0, false, 0x69, RAX, RAX); s.j.i32(mul.to_i64())
+        s.j.movw(RCX, RAX); s.j.shift(false, 5, RCX, 16)
+        s.j.rr(false, X_XOR, RAX, RCX)
+    }
+    let buckets = VM_BLOB + std.mem.size_of<std.bytes.Bytes>().to_i64()
+    s.j.ld(RCX, RBX, buckets + 8)
+    s.j.ri(true, X_SUB, RCX, 1)
+    s.j.rr(true, X_AND, RCX, RAX)
+    s.j.ld(RDX, RBX, buckets)
+    s.j.mx(0, false, 0x8b, RCX, RDX, RCX, 2)
+    // Compare StrEnt.len and .hash in one load.
+    s.j.shift(true, 4, RAX, 32)
+    s.j.rr(true, X_OR, RAX, RSI)
+    s.j.ld(RDX, RBX, VM_ENTS)
+    let probe = s.j.label(); let found = s.j.label()
+    s.j.bind(probe)
+    s.j.test(false, RCX)
+    s.leave(CC_E)
+    s.j.mx(0, true, 0x8d, RDI, RCX, RCX, 1)
+    s.j.mx(0, true, 0x8d, RDI, RDX, RDI, 3)
+    s.j.rm(true, X_CMP, RAX, RDI, 8)
+    s.j.jcc(CC_E, found)
+    s.j.ldw(RCX, RDI, 16)
+    s.j.jmp(probe)
+    s.j.bind(found)
+    s.j.st(RBP, rb(a), RCX)
+    s.tag(a, STR)
 }
 
 /// The C function for built-in function `id`.
