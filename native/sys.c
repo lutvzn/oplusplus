@@ -23,17 +23,6 @@
 #endif
 #endif
 
-#if defined(__APPLE__) && defined(__x86_64__)
-/* Blood 0.0.22 calls these by the names of an older `struct stat`, and reads the current one. */
-#include <sys/stat.h>
-int opp_fstat(int fd, struct stat *s) __asm__("_fstat");
-int opp_fstat(int fd, struct stat *s) { return fstat(fd, s); }
-int opp_lstat(const char *path, struct stat *s) __asm__("_lstat");
-int opp_lstat(const char *path, struct stat *s) { return lstat(path, s); }
-int opp_fstatat(int fd, const char *path, struct stat *s, int flags) __asm__("_fstatat");
-int opp_fstatat(int fd, const char *path, struct stat *s, int flags) { return fstatat(fd, path, s, flags); }
-#endif
-
 /* The code area of a state: pages are writable or executable, never both. Only address space until it is used. */
 #define PAGE 4096u
 

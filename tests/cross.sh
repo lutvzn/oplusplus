@@ -5,7 +5,7 @@ export BLOOD_CPU=x86-64-v2
 tests/eager.sh "$W/eager" || exit 1
 one() { # system, name, source
   cd "$3" && blood build cli --emit ir --target $1-x64 -o "$W/$1-$2" || return 1
-  # As one piece: what Blood 0.0.22 makes for Intel Macs has references between pieces that clang refuses.
+  # As one piece: what Blood 0.0.23 makes for Intel Macs has references between pieces that clang refuses.
   "$(clang -print-prog-name=llvm-link)" "$W/$1-$2"/*.ll -o "$W/$1-$2.bc" 2> "$W/$1-$2.log" || { cat "$W/$1-$2.log"; return 1; }
   clang -c $(sed -n 's/^cflags: //p' "$W/$1-$2/MANIFEST.txt") "$W/$1-$2.bc" -o "$out/$1-$2.o"
 }

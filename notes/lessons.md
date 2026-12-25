@@ -29,9 +29,8 @@ Rules for changing the loop compiler are in the documentation: [The loop compile
 
 Short benchmarks such as `queens` and `strops` are behind LuaJIT because of start-up and compile time. That time is spread over many small functions, so there is no single fix.
 
-## Bugs in Blood 0.0.22
+## Bugs in Blood 0.0.23
 
-Neither is reported yet.
+Not reported yet.
 
 - Its code for Intel Macs doesn't compile in pieces. Joining it into one module first works.
-- On Intel Macs it calls outdated versions of `fstat`, `lstat` and `fstatat`. `native/sys.c` works around that.

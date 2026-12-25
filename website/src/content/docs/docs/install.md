@@ -17,7 +17,7 @@ opp-0.3-linux-x86_64/opp script.lua
 
 ## Build from source
 
-You need [Blood](https://blood-lang.org/) 0.0.22 and `clang`.
+You need [Blood](https://blood-lang.org/) 0.0.23 and `clang`.
 
 ```sh
 git clone https://github.com/lutvzn/oplusplus.git

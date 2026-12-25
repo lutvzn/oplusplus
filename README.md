@@ -23,7 +23,7 @@ opp-0.3-linux-x86_64/opp script.lua
 
 ## Build
 
-Needs `blood` 0.0.22 and `clang`. `Containerfile` has everything but `blood` itself.
+Needs `blood` 0.0.23 and `clang`. `Containerfile` has everything but `blood` itself.
 
 ```sh
 blood build cli --export-rt -o out/opp     # CLI with the options of lua, and -m to limit memory
