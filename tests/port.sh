@@ -1,11 +1,11 @@
 #!/bin/bash
 # port.sh LUA_SOURCE_DIR: the checks for Windows and Intel Macs, run there with what cross.sh made. Needs clang, git and bash.
 # What only depends on Lua itself is left to run.sh; these are about calls, files, memory and signals.
-cd "$(dirname "$0")/.."; root=$PWD; src=$(cd "${1:?usage: tests/port.sh LUA_SOURCE_DIR}" && pwd); bad=0; W=$(mktemp -d)
+cd "$(dirname "$0")/.."; root=$PWD; src=$(cd "${1:?usage: tests/port.sh LUA_SOURCE_DIR}" && pwd); bad=0; W=$(mktemp -d); skip=
 flags="-O2 -march=x86-64-v2 -std=gnu11 -Wall"; c="native/sys.c native/capi.c native/lua/lauxlib.c"; exe=; os=macos; null='"/dev/null"'
 case $(uname) in
   Darwin) libs="-lm"; lua="-DLUA_USE_POSIX -DLUA_USE_DLOPEN" ;;
-  *) os=windows; exe=.exe; lua=; null='"NUL"'
+  *) os=windows; exe=.exe; skip='/closing a file while using it/,/^end/{/^end/!d}'; lua=; null='"NUL"'
      libs="-fms-runtime-lib=dll -fuse-ld=lld -Wl,/STACK:8388608 -lkernel32 -lsynchronization -lbcrypt -lws2_32 -llegacy_stdio_definitions" ;;
 esac
 for b in opp opp-eager; do clang $flags out/cross/$os-$b.o $c -o out/$b$exe $libs || exit 1; done
@@ -14,7 +14,7 @@ fail() { echo "FAIL $*"; bad=1; }
 
 (cd "$src/testes" && cp -r . "$W/src"); (cd "$W/src" && for f in *.lua; do
   # Not all of them are UTF-8, neither system has /dev/full, and Windows no /dev/zero.
-  LC_ALL=C sed -f "$root/tests/deviations.sed" -e "s#\"/dev/null\"#$null#" -e '/io.output("\/dev\/full")/,/f:close/d' $([ $os = macos ] || echo -e '/closing.a.file.while.using.it/,/^end/{/^end/!d}') "$f" > x && mv x "$f" || exit 1; done) || exit 1
+  LC_ALL=C sed -f "$root/tests/deviations.sed" -e "s#\"/dev/null\"#$null#" -e '/io.output("\/dev\/full")/,/f:close/d' -e "$skip" "$f" > x && mv x "$f" || exit 1; done) || exit 1
 for b in opp opp-eager; do n=0; for t in "$W"/src/*.lua; do
   t=$(basename "$t" .lua); case $t in heavy|all|main) continue ;; esac
   rm -rf "${W:?}/run"; cp -r "$W/src" "$W/run"

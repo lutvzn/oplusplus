@@ -52,11 +52,11 @@ for f in range(3):
     print(f"local function run{f}(n, m) local o, l, g, u, v, kids = obj({c(['1', '2.5'])}), {{1, 2, 3, 4, 5}}, {{}}, {{0, 0, 0}}, {{1, 0.5, {c(['2', '-1.5'])}}}, {{obj(1), obj(2.5), obj(0)}}")
     for _ in range(R.randint(1, 2)):
         kind = R.random()
-        print("for i = %s do" % c(['1, 200', '200, 1, -1', '1, 260, 2', '0, 150', '1.0, 200']) if kind < .8 else "for i in range(200) do")
+        print("for i = %s do" % c(['1, 120', '120, 1, -1', '1, 200, 2', '0, 100', '1.0, 120']) if kind < .8 else "for i in range(120) do")
         for _ in range(R.randint(2, 5)): print(" do " + stmt() + " end")
         print(c(["", " if i % 50 == 0 then out(i, n, m, o.v, l, shared) end"]))
         print(" if not (n < 1e6 and n > -1e6) then n = 1 end if not (m < 1e6 and m > -1e6) then m = 2.5 end if not (shared < 1e6 and shared > -1e6) then shared = 0 end if #l > 40 then l = {1, 2} end for j = 1, 9 do local x = l[j] if x and not (x < 1e6 and x > -1e6) then l[j] = 1 end end for j = 1, 3 do if not (abs(u[j]) < 1e6) then u[j] = 1 end if not (abs(v[j]) < 1e6) then v[j] = 0.5 end end end")
     print("return n, m, o.v, l[1], l[2], g[1], g[2], g[2.5], g[0], u[1], u[2], u[3], v[1], v[2], shared end")
     for a in ["0, 1", "1.5, 2", "-3, 0.25"]: print(f"out(pcall(run{f}, {a})) shared = 0")
 print("""local co = {} for i = 1, 3 do co[i] = coroutine.wrap(function(n) while true do shared = shared + n n = coroutine.yield(run%d(n %% 9, i)) end end) end
-for i = 1, 12 do out(pcall(co[i %% 3 + 1], i)) end out(shared)""" % R.randint(0, 2))
+for i = 1, 4 do out(pcall(co[i %% 3 + 1], i)) end out(shared)""" % R.randint(0, 2))

@@ -1,11 +1,11 @@
 #!/bin/bash
 # LuaJIT's own benchmarks: bench/luajit.sh LUA LUAJIT [OPP], absolute paths. Wall time in ms, best of 3; the output has to match.
-# Lua 5.5 and O++ get what 5.5 lacks from luajit.lua; O++ runs in LuaJIT mode for the last two columns.
+# Lua 5.5 and O++ get what 5.5 lacks from compat/lua55.lua; O++ runs in LuaJIT mode for the last two columns.
 # Downloads them to out/ the first time (some have no clear licence, so they are not in this repository). Needs git.
 [ $# -ge 2 ] || { echo "usage: bench/luajit.sh LUA LUAJIT [OPP]"; exit 2; }
 root=$(cd "$(dirname "$0")/.."; pwd); L=$1 J=$2 B=${3:-$root/out/opp}; d=$root/out/luajit-bench; h=014708bceb70550a3ab8d539cff14d9085ca9cb8
 [ "$(git -C "$d" rev-parse HEAD 2>/dev/null)" = $h ] || { git init -q "$d" && git -C "$d" fetch -q --depth 1 https://github.com/LuaJIT/LuaJIT-test-cleanup $h && git -C "$d" checkout -q FETCH_HEAD || exit 1; }
-w=$d/results; mkdir -p "$w" && cd "$d/bench" || exit; I=@$root/bench/luajit.lua
+w=$d/results; mkdir -p "$w" && cd "$d/bench" || exit; I=@$root/bench/compat/lua55.lua
 [ -s "$w/sums" ] || { "$J" fasta.lua 200000 > "$w/fasta"; for _ in $(seq 1000); do cat SUMCOL_1.txt; done > "$w/sums"; }
 time_it() { local m=999999 s e out=$1; shift; for _ in 1 2 3; do s=$(date +%s%N); "$@" < "$in" > "$out" 2>&1; e=$((($(date +%s%N) - s) / 1000000)); [ $e -lt $m ] && m=$e; done; echo $m; }
 while read -r b a i; do
