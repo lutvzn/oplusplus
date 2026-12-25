@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Random functions that call themselves: how they compare, add, return and wait for results, with several closures of each,
-numbers that stop being whole, and other calls in between."""
+numbers that stop being whole, extra arguments, and other calls in between."""
 import random, sys
 
 r = random.Random(int(sys.argv[1]))
@@ -36,8 +36,8 @@ def call(me):
     return f"wrap({me}{', ' + s if (s := step()) else ''})"
 
 
-def body(me, ind):
-    out, names = [], ["n", "m"]
+def body(me, ind, more):
+    out, names = [], ["n", "m"] + ["select('#', ...)"] * (2 if more else 0)
     def put(s, extra=0): out.append("  " * (ind + extra) + s)
     put("fuel = fuel - 1 if fuel < 0 then return 1 end")
     put("n, m = n or 1, m or 2")
@@ -65,12 +65,14 @@ count = r.randint(1, 3)
 for f in range(count):
     # The function is a local, a global, or an upvalue that changes.
     how = r.choice(["local", "local", "local", "global", "late"])
+    more = r.random() < .3
+    args = "n, m, ..." if more else "n, m"
     print(f"local function make{f}(up)")
     print("  local other = num")
-    if how == "global": print(f"  function G{f}(n, m)"); me = f"G{f}"
-    elif how == "late": print("  local f f = function(n, m)"); me = "f"
-    else: print("  local function f(n, m)"); me = "f"
-    print("\n".join(body(me, 2)))
+    if how == "global": print(f"  function G{f}({args})"); me = f"G{f}"
+    elif how == "late": print(f"  local f f = function({args})"); me = "f"
+    else: print(f"  local function f({args})"); me = "f"
+    print("\n".join(body(me, 2, more)))
     print("  end")
     print(f"  return {me}, function(g) other = g end")
     print("end")

@@ -2914,6 +2914,8 @@ priv fn Gen.find_homes(mut s: Gen) {
     s.settle(jumps, 0, n - 1)
     // The same for calls of the function itself, if nothing looks at the frame before.
     s.mine = Vec.filled<bool>(n, false)
+    // `itself` has no code for others, such as functions with "...".
+    if !s.own { return }
     for i in 1..n {
         let c = s.code[i]
         if (i_op(c) != OP_CALL && i_op(c) != OP_TAILCALL) || i_b(c) == 0 || is_lone(c) || s.sure[i] != NONE || s.call[i] != 0 || s.facts[i * s.regs] == UNSEEN { continue }

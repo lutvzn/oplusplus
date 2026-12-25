@@ -158,4 +158,18 @@ do
     assert(run() == 400000)
   end
 end
+-- Functions with "..." that call themselves or return from a loop, with and without extra arguments.
+do
+  local function count(n, ...) if n == 0 then return select("#", ...) end return 1 + count(n - 1) + select("#", ...) end
+  local function sum(t, ...) local s = 0 for _, c in ipairs(t) do if type(c) == "table" then s = s + sum(c) else s = s + c end end return s + select("#", ...) end
+  local function find(t, m, ...) for i, v in ipairs(t) do if v == m then return i end end return -1 end
+  local tree, list = { 1, { 2, { 3, 4 }, 5 }, { 6, { 7 } } }, {}
+  for i = 1, 40 do list[i] = i end
+  for r = 1, 3000 do
+    local m = r % 40 + 1
+    assert(count(3) == 3 and sum(tree) == 28 and find(list, m) == m)
+    if r > 1500 then assert(count(3, 1, 2) == 5 and count(0, 1, 2) == 2 and sum(tree, 9, 9) == 30 and find(list, m, 1, 2, 3) == m and find(list, m, nil) == m) end
+  end
+end
 print("errors and nested calls are as in the reference")
+
