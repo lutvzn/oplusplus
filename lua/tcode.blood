@@ -19,7 +19,7 @@ priv const GPRS: [u8; 9] = [RSI, RDI, R8, R9, R10, R11, R15, R14, R13]
 priv const KEEP: u64 = 36
 
 /// A loop's code: what `trace_exit` needs of it.
-pub struct Done { pub ir: Vec<Ins>, pub snaps: Vec<Snap>, pub at: Vec<u8>, pub head: u32, pub fails: u32, pub hits: u32, pub root: bool, pub code: u32, pub old: bool, pub deep: u8, pub protos: Vec<u32>, pub fixed: Vec<u32>, pub mixed: bool }
+pub struct Done { pub ir: Vec<Ins>, pub snaps: Vec<Snap>, pub at: Vec<u8>, pub head: u32, pub fails: u32, pub hits: u32, pub root: bool, pub code: u32, pub old: bool, pub after: u32, pub deep: u8, pub protos: Vec<u32>, pub fixed: Vec<u32>, pub mixed: bool }
 
 /// `kept` is the value whose copy is in xmm15 all through the loop, or 0. `cold` has divisions that need `floor_div`: where from, where to, by what, whether for the rest, the registers, and the way out for what is not exact as a float. `ways` has the label of each in `outs`,
 /// twice for each snapshot, and `goes` which values are others in the next round. `given` has the registers from `Vm.given`,
@@ -252,6 +252,7 @@ fn Vm.trim_snaps(mut vm: Vm) {
         let k = vm.tr.snaps[s].levels.len()
         let o: u64 = if k == 0 { 0 } else { vm.tr.snaps[s].levels[k - 1].base.to_u64() }
         if vm.tr.snaps[s].pc != at { at = vm.tr.snaps[s].pc; dead = vm.dead_regs(at.to_u64()) }
+        if vm.tr.ir[vm.tr.snaps[s].at].op == IR_POP { continue }
         let keep: Vec<(u32, u32)> = []
         for i in 0..vm.tr.snaps[s].slots.len() {
             let (slot, r) = vm.tr.snaps[s].slots[i]
@@ -328,7 +329,7 @@ priv fn has_place(x: Ins) -> bool {
     match x.op {
         IR_SLOT | IR_LOAD | IR_UP => x.t.to_u32() != NIL && x.t.to_u32() != TRUE && x.t.to_u32() != FALSE
         IR_ADD | IR_SUB | IR_MUL | IR_DIV | IR_MOD | IR_FLOAT => true
-        _ => x.op >= IR_ELEM && x.op != IR_LINK && x.op != IR_BOUND && x.op != IR_AMONG && x.op != IR_FITS && x.op != IR_GONE && x.op != IR_THERE && x.op != IR_ELEM && x.op != IR_WITHIN && x.op != IR_SPAN && x.op != IR_SNEW && x.op != IR_CNEW && x.op != IR_POKE && x.op != IR_CARG && x.op != IR_QUIET && (x.op != IR_CCALL || x.t.to_u32() != NIL) && x.op != IR_BASE && x.op != IR_DEPTH && x.op != IR_NOMORE && x.op != IR_HERE && x.op != IR_BACK
+        _ => x.op >= IR_ELEM && x.op != IR_LINK && x.op != IR_FROM && x.op != IR_POP && x.op != IR_BOUND && x.op != IR_AMONG && x.op != IR_FITS && x.op != IR_GONE && x.op != IR_THERE && x.op != IR_ELEM && x.op != IR_WITHIN && x.op != IR_SPAN && x.op != IR_SNEW && x.op != IR_CNEW && x.op != IR_POKE && x.op != IR_CARG && x.op != IR_QUIET && (x.op != IR_CCALL || x.t.to_u32() != NIL) && x.op != IR_BASE && x.op != IR_DEPTH && x.op != IR_NOMORE && x.op != IR_HERE && x.op != IR_BACK
     }
 }
 
@@ -1459,6 +1460,16 @@ priv fn Out.one(mut o: Out, i: u64) {
             o.leave(CC_NE, x.snap)
             o.load(i, RCX, 0)
         }
+        IR_FROM => {
+            let f = R14
+            if o.took() { o.j.ld(RAX, RBX, area(KEEP)); f = RAX }
+            o.j.mi(false, X_CMP, f, F_PC - FRAME_SIZE, (x.k & 0xffffffff).to_i64())
+            o.leave(CC_NE, x.snap)
+            o.j.cmpb(f, F_CONT, C_CALL.to_u32())
+            o.leave(CC_NE, x.snap)
+            o.j.mi(false, X_CMP, f, F_WANT, (x.k >> 32).to_i64())
+            o.leave(CC_NE, x.snap)
+        }
         IR_PROTO => {
             let c = o.gpr(x.a, RAX)
             if c != RAX { o.j.mov(RAX, c) }
@@ -1781,6 +1792,12 @@ pub fn Vm.trace_compile(mut vm: Vm) needs { Native } {
         if vm.traces[parent].head == NONE { vm.tr.why = "gone"; return }
         if vm.tr.ir[vm.tr.ir.len() - 1].op == IR_LINK && !vm.traced(vm.tr.pc.to_u64()) { vm.tr.why = "gone"; return }
     }
+    // Where the function goes on after the call that a return in `parent` was from.
+    let after: u32 = NONE
+    if vm.tr.from != 0 {
+        let s = vm.tr.from - 1 - vm.traces[parent].hits
+        if vm.traces[parent].ir[vm.traces[parent].snaps[s].at].op == IR_POP { after = vm.traces[parent].snaps[s].pc }
+    }
     vm.trim_snaps()
     vm.tr.thin()
     let sums = Sums { rounds: [], once: [] }
@@ -1857,9 +1874,13 @@ pub fn Vm.trace_compile(mut vm: Vm) needs { Native } {
                 let l = o.way(snap)
                 o.j.jmp(l)
             } else { let l = o.way(snap | UNCOUNTED); o.j.jmp(l) }
+        } else if o.ir[i].op == IR_POP {
+            if makes(vm.tr.ir, vm.tr.snaps, snap) { vm.tr.why = "a table is needed"; return }
+            let l = o.way(snap)
+            o.j.jmp(l)
         } else { o.one(i); if vm.tr.from != 0 { o.overwrote(i) } }
     }
-    if o.ir[o.ir.len() - 1].op != IR_LINK {
+    if o.ir[o.ir.len() - 1].op != IR_LINK && o.ir[o.ir.len() - 1].op != IR_POP {
         // A few rounds in a row for each look at whether to stop.
         let size = ir.len() - vm.tr.loop_at.to_u64()
         let rounds: u64 = if size <= 28 { 8 } else if size <= UNROLL { 2 } else { 1 }
@@ -1885,7 +1906,36 @@ pub fn Vm.trace_compile(mut vm: Vm) needs { Native } {
         o.j.bind(l)
         for r in vm.tr.held(snap) { if o.near[r] { o.j.mov(o.at[r], RAX); o.j.shift(true, 5, o.at[r], 6) } }
         // Straight to the function's own code, if nothing has to be made for that.
-        let first = vm.tr.snaps[snap].pc == vm.tr.head
+        let first = vm.tr.snaps[snap].pc == vm.tr.head && !(after != NONE && !vm.traced(vm.tr.head.to_u64()))
+        if vm.tr.ir[vm.tr.snaps[snap].at].op == IR_POP {
+            let pc = vm.tr.snaps[snap].pc
+            for n in 0..vm.tr.snaps[snap].slots.len() {
+                let (slot, r) = vm.tr.snaps[snap].slots[n]
+                o.store(r, RBP, slot_at(slot.to_u64()) - 16)
+                o.j.stwi(RBP, slot_at(slot.to_u64()) - 8, o.ir[r].t.to_i64())
+            }
+            o.give_back()
+            o.j.lea(R14, R14, -FRAME_SIZE)
+            let call = vm.code[pc - 1]
+            if i_op(call) == OP_CALL { o.j.lea(RBP, RBP, -(i_a(call).to_i64() + 1) * 16); o.j.load_function() } else { o.j.load_frame() }
+            // What was recorded after any other return to there will do.
+            let to: u64 = if after == pc { o.j.at } else { 0 }
+            for t in 0..vm.traces.len() { if to == 0 && vm.traces[t].after == pc && vm.traces[t].head != NONE { to = vm.traces[t].code.to_u64() } }
+            if to != 0 { o.j.far(0xe9, to); continue }
+            let slot = (hits + snap).to_i64() * 4
+            o.j.ld(RCX, RBX, VM_SIDE)
+            o.j.ldw(RCX, RCX, slot)
+            o.j.test(false, RCX)
+            o.j.jcc(CC_NE, there)
+            o.j.ld(RCX, RBX, VM_HITS)
+            o.j.mi(false, X_ADD, RCX, slot, 1)
+            let l = o.j.label()
+            o.j.jcc(CC_E, l)
+            hot.push((l, snap))
+            o.j.movi(RAX, pc.to_u64())
+            o.j.jmp(go)
+            continue
+        }
         if plain(vm.tr.ir, vm.tr.snaps, snap) {
             o.put_slots(vm.tr.snaps[snap])
                 o.give_back()
@@ -2004,7 +2054,7 @@ pub fn Vm.trace_compile(mut vm: Vm) needs { Native } {
         let c = if vm.traces[parent].head == vm.tr.head { vm.cont[parent] } else { 0 }
         vm.cont.push(c)
     }
-    vm.traces.push(Done { ir: vm.tr.ir.clone(), snaps: vm.tr.take_snaps(), at: o.at.clone(), head: vm.tr.head, fails: 0, hits, root: vm.tr.from == 0, code: from.to_u32(), old: false, deep: if vm.tr.from == 0 { 0 } else { vm.traces[parent].deep + 1 }, protos: vm.tr.protos.clone(), fixed: vm.tr.fixed.clone(), mixed: vm.tr.mixed })
+    vm.traces.push(Done { ir: vm.tr.ir.clone(), snaps: vm.tr.take_snaps(), at: o.at.clone(), head: vm.tr.head, fails: 0, hits, root: vm.tr.from == 0, code: from.to_u32(), old: false, after, deep: if vm.tr.from == 0 || after != NONE { 0 } else { vm.traces[parent].deep + 1 }, protos: vm.tr.protos.clone(), fixed: vm.tr.fixed.clone(), mixed: vm.tr.mixed })
 }
 /// The code after way out `tr.from` begins with what loop `parent` knows and has there. Takes out the guards which that makes
 /// certain, and says for each value from the stack which register it is still in, or 0.
@@ -2052,7 +2102,7 @@ pub fn Vm.traced(vm: Vm, pc: u64) -> bool {
 /// Whether leaving at this snapshot only has to put values on the stack. Not after a Ctrl-C, which the interpreter sees to.
 priv fn plain(ir: Vec<Ins>, snaps: Vec<Snap>, snap: u32) -> bool {
     let op = ir[snaps[snap].at].op
-    op != IR_LOOP && op != IR_LINK && simple(ir, snaps, snap)
+    op != IR_LOOP && op != IR_LINK && op != IR_POP && simple(ir, snaps, snap)
 }
 /// The same inside functions that the loop has called: what comes next can be a way through the loop too, which needs no frames for
 /// them until it leaves. The stack always has room for 512 slots from a function's first one.

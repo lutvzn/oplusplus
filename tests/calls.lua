@@ -158,6 +158,76 @@ do
     assert(run() == 400000)
   end
 end
+-- Returns out of the function that a way through a loop began in: to other places, with other results, and what comes after.
+do
+  local function walk(t, f, d)
+    local n, last = 0, nil
+    for i, c in ipairs(t) do
+      if type(c) == "table" then
+        local a, b = walk(c, f, d + 1)
+        n = n + a
+        last = b or last
+      else n = n + f(c, d) last = c end
+    end
+    return n, last
+  end
+  local function tree(d, w) local t = {} for i = 1, w do t[i] = d > 0 and i % 2 == 0 and tree(d - 1, w) or i end return t end
+  local big = tree(4, 7)
+  local function one(x) return x end
+  local want = walk(tree(4, 7), one, 0)
+  for _ = 1, 20 do local n, l = walk(big, one, 0) assert(n == want and l == 7) end
+  -- Another type of result, now and then.
+  local k = 0
+  local function odd(x, d) k = k + 1 if k % 501 == 0 then return x + 0.5 end return x end
+  for _ = 1, 20 do k = 0 local n = walk(big, odd, 0) assert(n >= want and n < want + 10) end
+  -- From several places, which want different numbers of results.
+  local function leaf(t, m) local s = 0 for i = 1, #t do if t[i] == m then return s, i, "found" end s = s + 1 end return s end
+  local function places(t, m)
+    local a = leaf(t, m)
+    local b, c = leaf(t, m)
+    local d, e, f = leaf(t, m)
+    leaf(t, m)
+    local g = { leaf(t, m) }
+    local h = select("#", leaf(t, m))
+    return a, b, c, d, e, f, #g, h, (leaf(t, m))
+  end
+  local list = {} for i = 1, 60 do list[i] = i end
+  for r = 1, 200 do
+    local m = r % 3 == 0 and 100 or r % 60 + 1
+    local a, b, c, d, e, f, g, h, i = places(list, m)
+    if m == 100 then assert(a == 60 and b == 60 and c == nil and d == 60 and e == nil and f == nil and g == 1 and h == 1 and i == 60)
+    else assert(a == m - 1 and b == a and c == m and d == a and e == m and f == "found" and g == 3 and h == 3 and i == a) end
+  end
+  -- An error long after a return, with the right variables and lines; and from inside a `pcall`.
+  local function deep(t, bad, d)
+    local s = 0
+    for _, c in ipairs(t) do
+      if type(c) == "table" then s = s + deep(c, bad, d + 1) else s = s + c end
+      if s == bad then error("at " .. d .. " " .. s, 0) end
+    end
+    return s
+  end
+  for _ = 1, 30 do deep(big, -1, 0) end
+  local errs = {}
+  for bad = 1, 60 do local ok, e = pcall(deep, big, bad, 0) errs[#errs + 1] = ok and "ok" or e end
+  local says = {}
+  for bad, e in ipairs(errs) do if e ~= "ok" then says[#says + 1] = e:match("^at (%d+) " .. bad .. "$") .. ":" .. bad end end
+  assert(table.concat(says, " ") == "0:1 4:3 4:6 4:10 4:15 4:21 4:28 3:29 3:32 3:60")
+  -- A coroutine whose own first function returns.
+  local function gen(t, d) for _, c in ipairs(t) do if type(c) == "table" then gen(c, d + 1) else coroutine.yield(c * 10 + d) end end end
+  for _ = 1, 10 do local s = 0 for v in coroutine.wrap(function() gen(big, 0) end) do s = s + v end assert(s == 31756) end
+  -- Methods, and results that are objects.
+  local node = {} node.__index = node
+  function node.new(v, ...) return setmetatable({ v = v, ... }, node) end
+  function node:max(best) if not best or self.v > best.v then best = self end for _, c in ipairs(self) do best = c:max(best) end return best end
+  local function grow(d, s) if d == 0 then return node.new(s % 101) end return node.new(s % 97, grow(d - 1, s * 3 + 1), grow(d - 1, s * 5 + 2), grow(d - 1, s * 7 + 3)) end
+  local root = grow(6, 1)
+  local m = root:max() for _ = 1, 40 do assert(root:max() == m) end
+  assert(m.v == 96)
+  -- Variables of the functions around that closures have.
+  local function outer(t) local seen = 0 local function add(x) seen = seen + x end local function go(u) for _, c in ipairs(u) do if type(c) == "table" then go(c) else add(c) end end end go(t) return seen end
+  for _ = 1, 20 do assert(outer(big) == want) end
+end
 -- Functions with "..." that call themselves or return from a loop, with and without extra arguments.
 do
   local function count(n, ...) if n == 0 then return select("#", ...) end return 1 + count(n - 1) + select("#", ...) end
@@ -172,4 +242,3 @@ do
   end
 end
 print("errors and nested calls are as in the reference")
-
