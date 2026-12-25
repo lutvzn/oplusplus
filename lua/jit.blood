@@ -293,6 +293,10 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64, fmod: u64) -> Vec<u8> {
     j.ldw(RDI, RBX, VM_CUR)
     j.r(0, true, 0x69, RDI, RDI); j.i32(TH_SIZE)
     j.rm(true, X_ADD, RDI, RBX, VM_THRS)
+    // Switches leave the stack length and both capacities in the owning thread.
+    j.block(RBX, VM_STK + 8, RDI, 8, 16)
+    j.ld(RAX, RDI, X_FRAMES + 16)
+    j.st(RBX, VM_FRAMES + 16, RAX)
     j.block(RDI, 0, RBX, VM_EMPTY, 112)
     j.bind(clean)
     if win64() {
@@ -1041,11 +1045,10 @@ pub fn Asm.switch_code(mut j: Asm, g: Jit, resume: bool) {
     if resume { j.st(RBX, VM_FROM_AT, RDI) }
     j.ri(false, X_ADD, RAX, 1)
     j.stw(R14, F_PC, RAX)
-    // From its pc on, up to its last byte.
+    // Clear pc through nvar and the continuation fields. Want is set below.
     j.r(0, false, 0x0f57, 0, 0)
     j.m(0, false, 0x0f11, 0, R14, f + F_PC)
-    j.m(0, false, 0x0f11, 0, R14, f + F_NVAR)
-    j.m(0, false, 0x0f11, 0, R14, f + FRAME_SIZE - 16)
+    j.m(0, false, 0x0f11, 0, R14, f + F_CDST)
     j.stw(R14, f, R9)
     j.ri(false, X_ADD, R9, 1)
     j.stw(R14, f + F_BASE, R9)
@@ -1076,6 +1079,20 @@ pub fn Asm.switch_code(mut j: Asm, g: Jit, resume: bool) {
         j.bind(wrap)
     }
     let copied = j.label(); let open = j.label(); let done = j.label()
+    // Pass a single value directly when the waiting call wants exactly
+    // that many results (including the success flag for resume).
+    let many = j.label()
+    j.ri(false, X_CMP, RCX, 1)
+    j.jcc(CC_NE, many)
+    j.ld(RAX, R8, 0)
+    j.st(RBP, 0, RAX)
+    j.ldw(RAX, R8, 8)
+    j.stw(RBP, 8, RAX)
+    j.rm(false, X_CMP, R10, RDX, F_WANT)
+    j.jcc(CC_E, done)
+    j.ri(true, X_ADD, RBP, 16)
+    j.jmp(copied)
+    j.bind(many)
     j.test(false, RCX)
     j.jcc(CC_E, copied)
     let copy = j.here()
@@ -1123,9 +1140,9 @@ pub fn Asm.switch_code(mut j: Asm, g: Jit, resume: bool) {
     j.rm(true, X_OR, RAX, RSI, X_OPEN + 40)
     j.jcc(CC_NE, lists)
     j.bind(same)
-    j.block(RBX, VM_X, RSI, 0, 32)
-    // Just written one by one, so a wider load would have to wait for them.
-    for at in [X_FRAMES + 8, X_FRAMES + 16, X_TOP, X_NESTED] {
+    // Machine code uses cached limits and r14. Restore vector metadata only
+    // when leaving machine code; frame_count supplies the current length.
+    for at in [0i64, X_FRAMES, X_TOP, X_NESTED] {
         j.ld(RAX, RSI, at)
         j.st(RBX, VM_X + at, RAX)
     }
@@ -1868,9 +1885,13 @@ priv fn Vm.find(vm: Vm, mut gen: Gen) {
         if v.tag == FN {
             // `paste` may have followed an assignment that is not always made, and have picked another function.
             let at = gen.pasted_at(i)
-            if at == 0 { continue }
-            let f = i_bx(gen.code[at])
-            if gen.inl[f].proto != vm.clos[v.bits].proto.to_u64() || (gen.inl[f].exact && gen.inl[f].cl != v.bits) { continue }
+            if at == 0 {
+                // Recursive calls can use a fixed upvalue even without inlining.
+                if i_op(c) != OP_GETUPVAL || gen.call[i] != 0 || v.bits != gen.inl[0].cl { continue }
+            } else {
+                let f = i_bx(gen.code[at])
+                if gen.inl[f].proto != vm.clos[v.bits].proto.to_u64() || (gen.inl[f].exact && gen.inl[f].cl != v.bits) { continue }
+            }
         }
         if v.tag == NAT || v.tag == TAB || v.tag == FN { gen.found[i] = v }
         if i_op(c) == OP_GETUPVAL && (v.tag == NAT || v.tag == FN) {
@@ -2530,6 +2551,7 @@ priv fn Gen.prove(mut s: Gen, jumps: Vec<(u64, u64)>, from: u64, to: u64, id: u6
         let c = s.code[i]
         let v = s.found[i]
         let first = i_op(c) != OP_GETFIELD
+        if v.tag == FN && s.pasted_at(i) == 0 { continue }
         if v.tag == NIL || (!first && (i == from || s.known[i - 1].tag != TAB)) { continue }
         if i_op(c) == OP_SELF { if s.fixed(i_rb(c).to_u64(), from, to) { s.via[i] = 0 } else if s.via[i] == NONE { continue } }
         if v.tag == TAB && (i == to || s.found[i + 1].tag != NAT || i_op(s.code[i + 1]) != OP_GETFIELD || !follows(jumps, i, i + 1)) { continue }
@@ -2685,7 +2707,7 @@ priv fn Gen.check_code(mut s: Gen) {
                 }
             } else { let k = s.key(i_c(s.code[i])); s.table_up(up); s.field(k) }
             s.expect(s.known[i])
-            if s.known[i].tag == FN {
+            if s.known[i].tag == FN && s.pasted_at(i) != 0 {
                 // The same number may be a new closure's.
                 s.j.movi(RAX, s.known[i].bits)
                 s.j.shift(true, 4, RAX, 5)
@@ -3796,22 +3818,37 @@ priv fn Gen.any_key(mut s: Gen, r: u64) {
     s.j.shift(true, 5, RDI, 32)
 }
 
-/// Loads slot `rcx` (0-based) of the table at `rax` into register `a`. Past the end: to `far`.
-priv fn Gen.slot(mut s: Gen, a: u64, far: u32) {
+/// Loads t[index], or slot `rcx` (0-based) for a dynamic key. Past the end: to `far`.
+priv fn Gen.slot(mut s: Gen, a: u64, far: u32, index: u64) {
     let nil = s.j.label(); let done = s.j.label()
-    s.j.slots(s.g.packed, RCX, RDX)
-    s.j.jcc(CC_AE, far)
-    s.j.slot(s.g.packed, RCX)
+    let off: i64 = 0
+    if index != 0 {
+        // T_LEN counts pairs of slots when packed.
+        let i = (index - 1).to_i64()
+        s.j.mi(true, X_CMP, RAX, T_LEN, if s.g.packed { i / 2 } else { i })
+        s.j.jcc(CC_BE, far)
+        s.j.ld(RCX, RAX, T_ARR)
+        off = i * (if s.g.packed { 8 } else { 16 })
+    } else {
+        s.j.slots(s.g.packed, RCX, RDX)
+        s.j.jcc(CC_AE, far)
+        s.j.slot(s.g.packed, RCX)
+    }
     if s.g.packed {
-        s.j.ld(RCX, RCX, 0)
+        s.j.ld(RCX, RCX, off)
+        if index != 0 {
+            s.j.movi(RDX, FLT.to_u64())
+            s.j.rm(true, X_CMP, RCX, RBX, VM_FLOATS)
+            s.j.jcc(CC_B, done)
+        }
         s.j.ri(true, X_CMP, RCX, -1)
         s.j.jcc(CC_E, nil)
         s.j.far(0xe8, s.g.unpack)
     } else {
-        s.j.ldw(RDX, RCX, 8)
+        s.j.ldw(RDX, RCX, off + 8)
         s.j.test(false, RDX)
         s.j.jcc(CC_E, nil)
-        s.j.ld(RCX, RCX, 0)
+        s.j.ld(RCX, RCX, off)
     }
     s.j.jmp(done)
     s.j.bind(nil)
@@ -4015,8 +4052,7 @@ priv fn Gen.itself(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
     let n = b.to_i64() - 1
     if tail {
         s.j.stwi(R14, F_NVAR, n)
-        s.j.m(0, false, 0xc6, 0, R14, F_FLAGS); s.j.b(FL_TAIL)
-        s.j.m(0, false, 0xc6, 0, R14, F_EXT); s.j.b(0)
+        s.j.m(0x66, false, 0xc7, 0, R14, F_FLAGS); s.j.b(FL_TAIL); s.j.b(0)
         for k in 1..b { s.put_val(.Reg(a + k), RBP, rb(k - 1), rt(k - 1)) }
     } else {
         s.j.lea(RSI, RBP, a.to_i64() * 16 + 16)
@@ -4035,9 +4071,7 @@ priv fn Gen.itself(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
         s.j.stwi(RDI, F_KB, s.kb)
         s.j.stwi(RDI, F_NVAR, n)
         s.j.stwi(RDI, F_WANT, want)
-        s.j.movi(R9, 0)
-        for at in [F_CDST, F_SAVED, F_NRET] { s.j.stw(RDI, at, R9) }
-        s.j.stwi(RDI, F_KIND, K_LUA.to_i64() | C_CALL.to_i64() << 8)
+        s.j.call_fields(RDI, C_CALL)
         s.j.mov(R14, RDI)
         s.j.mov(RBP, RSI)
     }
@@ -4707,17 +4741,19 @@ priv fn Gen.enter(mut s: Gen, want: i64, cont: u8) {
     s.j.ldw(R9, RDX, H_K)
     s.j.stw(RDI, F_KB, R9)
     s.j.stwi(RDI, F_WANT, want)
-    s.j.movi(R9, 0)
-    s.j.stw(RDI, F_CDST, R9)
-    s.j.stw(RDI, F_SAVED, R9)
-    s.j.stw(RDI, F_NRET, R9)
-    // No flags, no extra arguments.
-    s.j.stwi(RDI, F_KIND, K_LUA.to_i64() | cont.to_i64() << 8)
+    s.j.call_fields(RDI, cont)
     s.j.mov(R14, RDI)
     s.j.mov(RBP, RSI)
     s.j.ld(R13, RAX, 0)
     s.j.rm(true, X_ADD, RCX, RBX, 0)
     s.j.r(0, false, 0xff, 4, RCX)
+}
+
+/// The last 16 bytes of a plain Lua call frame are all zero.
+priv fn Asm.call_fields(mut j: Asm, base: u8, cont: u8) {
+    j.r(0, false, 0x0f57, 0, 0)
+    j.m(0, false, 0x0f11, 0, base, F_CDST)
+    if cont != C_CALL { j.stbi(base, F_CONT, cont) }
 }
 
 /// A vararg function's parameters move above all its arguments, if there are extra ones.
@@ -5296,8 +5332,7 @@ priv fn Gen.one(mut s: Gen, i: u64) {
         OP_GETI => {
             let l = s.j.label()
             s.table_of(b)
-            s.j.movi(RCX, i_c(i) - 1)
-            s.slot(a, l)
+            if i_c(i) == 0 { s.j.jmp(l) } else { s.slot(a, l, i_c(i)) }
             let next = s.to(s.pc + 1)
             s.j.jmp(next)
             s.j.bind(l)
@@ -5317,7 +5352,7 @@ priv fn Gen.one(mut s: Gen, i: u64) {
                 s.guard(c, INT, other)
                 s.get(RCX, c)
                 s.j.ri(true, X_SUB, RCX, 1)
-                s.slot(a, far)
+                s.slot(a, far, 0)
                 s.j.jmp(next)
                 s.j.bind(far)
                 s.j.mi(false, X_CMP, RAX, T_META, 0)
@@ -5327,7 +5362,7 @@ priv fn Gen.one(mut s: Gen, i: u64) {
             if s.may(c, FLT) {
                 let odd = s.j.label()
                 s.whole_key(c, odd)
-                s.slot(a, odd)
+                s.slot(a, odd, 0)
                 s.j.jmp(next)
                 s.j.bind(odd)
             }

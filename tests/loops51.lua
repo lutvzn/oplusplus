@@ -442,3 +442,108 @@ do
         print("bits", mix(100, 1, 2, 3, 4)) print(mix(1000, 2 ^ 31, 2 ^ 32, -2 ^ 31, 2 ^ 45)) print(mix(300, -1, -2, 2 ^ 49, -2 ^ 50))
     end
 end
+-- Low bits suffice between rotations, but a second use or a side exit
+-- needs the signed value, including when the rotation count varies.
+do
+  local function run(n, stop)
+    local x = 0
+    for i = 1, n do
+      local a = rol(i, 31)
+      local b = bxor(a, 1) + 3
+      if i == stop then return a, b end
+      x = rol(b - 4, i)
+    end
+    return x
+  end
+  for i = 1, 50 do
+    assert(run(256, 0) == 128)
+    local a, b = run(256, 201)
+    assert(a == -2147483548 and b == -2147483544)
+  end
+end
+-- Constant indices in packed lists, including a missing slot and a hash key.
+do
+  local function read(t) return t[0], t[1], t[2], t[3], t[255] end
+  local t = setmetatable({1.25, -7, [0] = 5, [255] = "end"}, {__index = function(_, k) return -k end})
+  for i = 1, 500 do
+    local a, b, c, d, e = read(t)
+    assert(a == 5 and b == 1.25 and c == -7 and d == -3 and e == "end")
+  end
+end
+-- In-place stencils must read the previous store as the left neighbor.
+do
+  local function stencil(v, out)
+    for i = 2, #v - 1 do out[i] = v[i-1] + 2*v[i] + v[i+1] end
+  end
+  for r = 1, 80 do
+    local v, out, ref = {}, {}, {}
+    for i = 1, 130 do v[i] = (i*i + r) % 31; ref[i] = v[i] end
+    local same = r % 4 == 0
+    if same then out = v end
+    stencil(v, out)
+    local left = ref[1]
+    for i = 2, 129 do
+      local want = left + ref[i+1] + ref[i]*2
+      assert(out[i] == want)
+      left = same and want or ref[i]
+    end
+  end
+end
+-- Recursive method calls resume at different branches of the child loop.
+do
+  local node = {}
+  node.__index = node
+  local function new(n, ...) return setmetatable({value = n, ...}, node) end
+  function node:sum()
+    local s = self.value
+    for i = 1, #self do
+      if i % 2 == 0 then s = s - self[i]:sum()
+      else s = s + self[i]:sum() end
+    end
+    return s
+  end
+  local branch = new(3, new(2), new(7))
+  local root = new(5, branch, new(4), branch)
+  for i = 1, 500 do
+    branch.value = i
+    assert(root:sum() == 2*i - 9)
+  end
+end
+-- Pass a token around suspended threads, varying argument and result counts.
+do
+  local ring, token = {}, 0
+  local function worker(x, extra)
+    while true do
+      if extra then x, extra = coroutine.yield(x + extra, extra)
+      else x, extra = coroutine.yield(x + 1) end
+    end
+  end
+  for i = 1, 7 do ring[i] = coroutine.create(worker) end
+  for i = 1, 700 do
+    local co = ring[(i-1) % 7 + 1]
+    local ok, nextToken, tag
+    if i % 3 == 0 then ok, nextToken, tag = coroutine.resume(co, token, i)
+    else ok, nextToken, tag = coroutine.resume(co, token) end
+    assert(ok and tag == (i % 3 == 0 and i or nil))
+    assert(nextToken == token + (tag or 1))
+    token = nextToken
+    if i % 100 == 0 then collectgarbage() end
+  end
+end
+-- Only the low word feeds the next iteration; exits expose signed results.
+do
+  local function sum(n, stop)
+    local x = 0
+    for i = 1, n do
+      local a = bit.tobit(x + 0x80000003)
+      x = bit.tobit(a + 0xfffffffe)
+      if i == stop then return a, x end
+    end
+    return x
+  end
+  for i = 1, 80 do
+    assert(sum(512, 0) == 512)
+    local a, x = sum(512, 301)
+    assert(a == -2147483345 and x == -2147483347)
+  end
+end

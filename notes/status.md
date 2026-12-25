@@ -10,10 +10,7 @@ Last updated on 25 December 2026. Replace this page when it's out of date, inste
 
 ## Next
 
-1. **Release 0.4**: build from the newest source, test, publish, and only then update the pages that link to it.
-2. **`gc` got 15% and `trees` 4% slower**, with only 3% more instructions. It came with the change that lets a compiled loop go on inside a function's machine code (`framed` in `lua/tcode.blood`). First find out whether it is the change itself or only how the tuned build turned out.
-3. **Loops over `io.lines()` and `gmatch`**: the call of the built-in iterator stops the recording. Compiling the code between two calls would help every program that reads files line by line, and `sum-file` (0.49).
-4. **Other benchmarks far behind:** `ray` 0.53, `revcomp` 0.54, `md5` 0.55, `recursive-ack` 0.55, `coroutine-ring` 0.56, `scimark-sor` 0.62.
+See [`TODO.md`](../TODO.md).
 
 ## Smaller things that are known
 

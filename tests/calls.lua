@@ -26,4 +26,22 @@ do
   last(1)
   assert(e == "C stack overflow", e)
 end
+
+-- The loop checks its math calls, but the recursive tail call isn't inlined.
+-- Replacing its upvalue must invalidate the compiled call.
+do
+  local abs = math.abs
+  local function descend(n)
+    local sum = 1
+    for i = 1, n do
+      sum = sum + abs(i) + abs(i)
+      if i == n then return descend(n - 1) end
+    end
+    return sum
+  end
+  local original = descend
+  for i = 1, 100 do assert(original(2) == 1) end
+  debug.setupvalue(original, 2, function(n) return n end)
+  assert(original(40) == 39)
+end
 print("errors and nested calls are as in the reference")

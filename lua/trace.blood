@@ -268,6 +268,19 @@ priv fn Trace.offset(t: Trace, r: u32) -> u64 {
     if y.op != IR_K { 1 } else if t.ir[r].op == IR_PUSH { y.k * t.unit - t.unit } else { y.k }
 }
 
+/// Compare byte offsets, including (offset + step) - step in the second round.
+/// Only for memory forwarding: the intermediate sum may itself be loop-carried.
+@overflow(wrap)
+priv fn Trace.displacement(t: Trace, r: u32) -> (u32, u64) {
+    let base = r
+    let d: u64 = 0
+    while t.ir[base].op == IR_ADD && t.ir[base].t.to_u32() == INT && t.ir[t.ir[base].b].op == IR_K {
+        d += t.ir[t.ir[base].b].k
+        base = t.ir[base].a
+    }
+    (base, d)
+}
+
 /// The one way for instructions to get in: whatever is known already gives that instead. 0 stands for nothing.
 @overflow(wrap)
 fn Trace.emit(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
@@ -391,7 +404,15 @@ fn Trace.emit(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
                 let i = std.num.max(reads, writes)
                 let o = t.ir[i]
                 if i == reads { reads = t.prev[i] } else { writes = t.prev[i] }
-                if o.a == a {
+                let same = o.a == a
+                if !same && x.op == IR_ELEM && t.ir[o.a].op == IR_ELEM {
+                    let other = t.ir[o.a]
+                    let (p, u) = t.displacement(x.b)
+                    let (q, v) = t.displacement(other.b)
+                    if p == q && u != v { continue }
+                    same = p == q && x.a == other.a
+                }
+                if same {
                     let v = if o.op == IR_LOAD { i } else { o.b }
                     if k == 1 && t.ir[v].t.to_u32() == INT { return t.emit(IR_FLOAT, FLT, v, 0, 0) }
                     if t.ir[v].t.to_u32() != ty { t.stop("type changed") }
@@ -665,6 +686,14 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
     if vm.tr.choice != 0 { let at = vm.tr.choice.to_u64(); vm.tr.same_way(at); vm.tr.choice = 0 }
     // After a collection an instruction runs again: that is no round of the loop.
     if pc.to_u32() == vm.tr.pc && vm.tr.ir.len() > 1 && i_op(vm.code[pc]) != OP_FORLOOP { vm.tr.stop("the same instruction again"); return }
+    // A side trace can reach an already compiled loop in a recursive callee.
+    // The link recreates its callers before entering the loop.
+    if vm.tr.from != 0 && vm.tr.levels.len() > 0 && vm.tr.ir.len() > 1 && vm.tr.open == 0 && vm.tr.pcalls() == 0 && vm.tr.levels[vm.tr.levels.len() - 1].base <= 256 && vm.traced(pc) {
+        vm.tr.pc = pc.to_u32()
+        let _ = vm.tr.raw(IR_LINK, 0, 0, 0, 0)
+        vm.tr.stop("done")
+        return
+    }
     if vm.tr.levels.len() == 0 && vm.tr.ir.len() > 1 {
         let known = (pc.to_u32() != vm.tr.head || !vm.tr.own) && vm.traced(pc)
         if known {
@@ -2052,7 +2081,7 @@ fn Vm.rec_enter(mut vm: Vm, fun: Value, r: u32, args: Vec<u32>, level: Level) {
     // Each time around, a recursive function would have its own paths for all the ways through it.
     let again: u32 = if vm.clos[vm.x.frames[vm.tr.depth].cl].proto == p { 1 } else { 0 }
     for x in vm.tr.levels { if vm.clos[x.cl].proto == p { again += 1 } }
-    if again > RECURSE { vm.tr.stop("recursion"); return }
+    if again > RECURSE + (if vm.tr.from != 0 { 1 } else { 0 }) { vm.tr.stop("recursion"); return }
     if vm.protos[p].nups > 0 {
         let c = vm.tr.k(fun)
         let _ = vm.tr.emit(IR_EQ, 0, r, c, 0)
