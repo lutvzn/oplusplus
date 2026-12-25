@@ -43,7 +43,7 @@ pub const IR_PROTO: u8 = 25
 /// From here on is what repeats; `a` becomes `b` each round.
 pub const IR_LOOP: u8 = 26
 pub const IR_PHI: u8 = 27
-/// Upvalue `b` - 1 of closure `a`, or of the loop's function, is number `k`.
+/// Upvalue `b` - 1 of the loop's function is number `k`.
 pub const IR_CAP: u8 = 28
 /// The element of array part `a` that is `b` bytes from its start.
 pub const IR_ELEM: u8 = 29
@@ -1303,8 +1303,8 @@ fn Vm.num_less(vm: Vm, x: Value, y: Value, strict: bool) -> bool {
 /// Upvalue `n` of the function in frame `f`, by its id.
 fn Vm.rec_cap(mut vm: Vm, f: Frame, n: u64) -> u32 {
     let u = vm.clos[f.cl].up[n]
-    let c = if vm.tr.levels.len() == 0 { 0u32 } else { vm.tr.k(Value.obj(FN, f.cl)) }
-    let _ = vm.tr.emit(IR_CAP, 0, c, n.to_u32() + 1, u.to_u64())
+    // Of a function that the loop called, `rec_enter` made sure that it is this one.
+    if vm.tr.levels.len() == 0 { let _ = vm.tr.emit(IR_CAP, 0, 0, n.to_u32() + 1, u.to_u64()) }
     u
 }
 fn Vm.rec_up(mut vm: Vm, u: u32) -> u32 {
@@ -2085,7 +2085,7 @@ fn Vm.rec_enter(mut vm: Vm, fun: Value, r: u32, args: Vec<u32>, level: Level) {
     if vm.protos[p].nups > 0 {
         let c = vm.tr.k(fun)
         let _ = vm.tr.emit(IR_EQ, 0, r, c, 0)
-        let _ = vm.tr.emit(IR_PROTO, 0, c, 0, p.to_u64())
+        vm.clos[fun.bits].traced = true
     } else { let _ = vm.tr.emit(IR_PROTO, 0, r, 0, p.to_u64()) }
     vm.tr.open = 0
     let to = l.base.to_u64() - 1

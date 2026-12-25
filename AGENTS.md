@@ -65,10 +65,14 @@ By benchmark:
   (`Gen.hand_back`), and frames are written 16 bytes at a time
   (`Gen.put_wide`). Parity probably needs what LuaJIT does, which is to
   unroll calls so that inner frames are never written.
-- **ray (0.56x):** no recording stopped for "recursion", so `RECURSE=1` is
-  not shown to matter. Stops seen: "a long loop inside", "never equal",
-  "return". LuaJIT also stitches through `string.char`/`io.write`, which
-  `rec_string` does not record.
+- **ray (0.60x, was 0.57x):** 96% machine code, with 1.8 times LuaJIT's
+  instructions and 6 times its stores. Traces no longer load the record of a
+  function that they know: its number is not given to another one
+  (`Closure.traced`), and it can still be collected. Tried and taken out:
+  liveness across branches and calls, as in LuaJIT's `snap_usedef`, for what
+  exits write. 12% fewer stores, but only 1% faster, and md5 and chameneos
+  got 3 to 4% slower. Left: `group:intersect` calls itself, and its return and
+  the `ipairs` step after it run in `jit.blood` code, outside traces.
 - **md5 (0.86x, was 0.59x):** three causes. The byte loop was recorded while
   its list was being filled, so later rounds, which overwrite, left it each
   time; `Vm.usual` now records it anew (also nsieve, 0.83x to 0.93x). Every

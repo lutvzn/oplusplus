@@ -1447,10 +1447,9 @@ priv fn Out.one(mut o: Out, i: u64) {
             o.j.stbi(r, d + N_VT, o.ir[x.b].t)
         }
         IR_CAP => {
-            // Upvalue `b` of closure `a`, or of the loop's own function, is number `k`.
+            // Upvalue `b` of the loop's own function is number `k`.
             let from = R13
-            if x.a == 0 && o.took() { o.j.ld(RAX, RBX, area(KEEP + 1)); from = RAX }
-            if x.a != 0 { let c = o.gpr(x.a, RAX); if c != RAX { o.j.mov(RAX, c) }; o.j.shift(true, 4, RAX, 5); o.j.rm(true, X_ADD, RAX, RBX, VM_CLOS); o.j.ld(RAX, RAX, 0); from = RAX }
+            if o.took() { o.j.ld(RAX, RBX, area(KEEP + 1)); from = RAX }
             o.j.mi(false, X_CMP, from, (x.b.to_i64() - 1) * 4, x.k.to_i64())
             o.leave(CC_NE, x.snap)
         }

@@ -131,4 +131,31 @@ do
     end
   end
 end
+-- Loops know the functions that they call by number: one with other variables, made where an old one was, is not the same.
+do
+  local function make(k) local n = 0 return function(x) n = n + k return x + n * k end, function() return n end end
+  local function loop(f, times) local s = 0 for i = 1, times do s = s + f(i) end return s end
+  for k = 1, 60 do
+    local f, get = make(k % 7)
+    local times, j = 150 + k, k % 7
+    assert(loop(f, times) == times * (times + 1) / 2 * (1 + j * j) and get() == times * j, k)
+    f, get = nil, nil
+    if k % 5 == 0 then collectgarbage() end
+  end
+  -- Those that a loop knows are still collected.
+  local gone = setmetatable({}, { __mode = "k" })
+  for k = 1, 5 do local f = make(k) loop(f, 300) gone[f] = true end
+  collectgarbage() collectgarbage()
+  if _VERSION == "Lua 5.5" then assert(next(gone) == nil) end
+  if debug.upvaluejoin then
+    local one, two = 1, 1000
+    local function f(x) return x + one end
+    local function g() one = one + 0 two = two + 0 return two end
+    local function run() local s = 0 for i = 1, 400 do s = s + f(0) end return s end
+    assert(run() == 400 and run() == 400)
+    local at = debug.getupvalue(g, 1) == "two" and 1 or 2
+    debug.upvaluejoin(f, 1, g, at)
+    assert(run() == 400000)
+  end
+end
 print("errors and nested calls are as in the reference")

@@ -255,7 +255,8 @@ pub const T_FAILED: u8 = 5
 pub struct Thread { pub x: Exec, pub status: u8, pub from: u32, pub err: Value, pub mark: u8, pub live: bool, pub idle: bool, pub lends: u8, pub at: u64, pub base: u64, pub epoch: u64, pub limits: [u64; 2] }
 
 @repr(C)
-pub struct Closure { pub up: Vec<u32>, pub proto: u32, pub mark: u8, pub live: bool }
+/// `traced`: the code of a loop knows it by its number, which no other function gets then.
+pub struct Closure { pub up: Vec<u32>, pub proto: u32, pub mark: u8, pub live: bool, pub traced: bool }
 
 /// An upvalue: open while `thr` names the thread whose stack slot `idx` holds it.
 @repr(C) @derive(Copy)
@@ -1071,7 +1072,7 @@ pub fn Vm.new_closure(mut vm: Vm, proto: u32) -> u32 {
         vm.clos[id].live = true
         id
     } else {
-        vm.clos.push(Closure { up: [], proto, mark: vm.t.born, live: true })
+        vm.clos.push(Closure { up: [], proto, mark: vm.t.born, live: true, traced: false })
         (vm.clos.len() - 1).to_u32()
     }
 }

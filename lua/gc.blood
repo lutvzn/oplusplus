@@ -623,7 +623,7 @@ fn Vm.sweep(mut vm: Vm, most: u64) -> bool {
                     if vm.clos[i].mark == m { live += 64 } else {
                         vm.clos[i].live = false
                         vm.clos[i].up.clear()
-                        vm.free_clos.push(i.to_u32())
+                        if !vm.clos[i].traced { vm.free_clos.push(i.to_u32()) }
                     }
                 }
             },
