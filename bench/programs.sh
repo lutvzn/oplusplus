@@ -1,5 +1,5 @@
 #!/bin/bash
-# Programs that nothing is tuned for, to see whether an optimization helps more than the benchmarks. Do not tune for
+# Larger programs, to see whether an optimization helps more than the benchmarks. Some were tuned for since. Do not tune for
 # them alone, and keep them out of bench/*.lua, which bench/pgo.sh trains with. Needs out/real, which tests/real.sh makes.
 # bench/programs.sh ROUNDS "COMMAND"...: median ms of each, e.g. bench/programs.sh 9 "$PWD/out/opp --luajit" "$(which luajit)"
 cd "$(dirname "$0")/.." || exit; root=$PWD; W=$(mktemp -d); trap 'rm -rf "$W"' EXIT

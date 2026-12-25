@@ -83,7 +83,7 @@ const stars = Array.from({length: 280}, () => ({
       <div data-engine hidden>
         <p>In its own {luajit[0].results.length} benchmarks, O++ is <strong>ahead of LuaJIT in {luajit[0].ahead}</strong> and behind in {luajit[0].behind}.</p>
         <p>In LuaJIT’s own {luajit[1].results.length}, it’s <strong>behind in {luajit[1].behind}</strong> and typically {luajit[1].typical.toFixed(2)}× as fast. Grey bars show where O++ is slower.</p>
-        <p>O++ has been tuned on both sets. In <a href="https://github.com/lutvzn/oplusplus/tree/main/bench/programs">20 programs it wasn’t tuned for</a>, it’s typically 0.74× as fast as LuaJIT.</p>
+        <p>O++ has been tuned on both sets. In <a href="https://github.com/lutvzn/oplusplus/tree/main/bench/programs">20 larger programs</a>, it’s typically level with LuaJIT. Before we looked for what slowed them down, it was 0.74× as fast.</p>
       </div>
       <button id="expand" aria-expanded="false" aria-controls="chart">View all benchmarks ↓</button>
     </div>
