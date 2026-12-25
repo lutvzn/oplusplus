@@ -945,3 +945,7 @@ do -- each byte against each class of a pattern, alone, repeated and in a set; `
     for _, p in ipairs { "^%" .. L .. "+", "^[%" .. L .. "]*", "^%" .. L .. "-1" } do local a, b = s:find(p) h = (h * 31 + (a or 7) * 5 + (b or 3)) % 1000003 end end end end print(("%d"):format(h))
   local all = {} for i = 0, 255 do all[#all + 1] = string.char(i) end all = table.concat(all) local u, l, x = all:upper(), all:lower(), 0 for i = 1, 256 do x = (x * 31 + u:byte(i) * 3 + l:byte(i)) % 1000003 end print(("%d"):format(x), #u, #l)
 end
+do -- empty matches: the old versions take one right after another match.
+for _, c in ipairs { { "a,b,,c", "([^,]*)" }, { "abc", "%w*" }, { "abc def", "%a*" }, { "abc", "" }, { "", "x*" }, { " a ", "%s*" }, { "abc", "b*" }, { "abc", "()" }, { "aXb", "%f[%u]" } } do
+  local r = {} for a in c[1]:gmatch(c[2]) do r[#r + 1] = tostring(a) end print(c[1], c[2], #r, table.concat(r, ";"), c[1]:gsub(c[2], "<%0>")) print(c[1]:gsub(c[2], "-", 2)) end
+end

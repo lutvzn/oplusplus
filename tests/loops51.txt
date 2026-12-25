@@ -404,3 +404,21 @@ ab cd ef end
 4500
 99930
 913132	256	256
+a,b,,c	([^,]*)	7	a;;b;;;c;	<a><>,<b><>,<>,<c><>	7
+--,b,,c	2
+abc	%w*	2	abc;	<abc><>	2
+--	2
+abc def	%a*	4	abc;;def;	<abc><> <def><>	4
+-- def	2
+abc		4	;;;	<>a<>b<>c<>	4
+-a-bc	2
+	x*	1		<>	1
+-	1
+ a 	%s*	4	 ;; ;	< ><>a< ><>	4
+--a 	2
+abc	b*	4	;b;;	<>a<b><>c<>	4
+-a-c	2
+abc	()	4	1;2;3;4	<>a<>b<>c<>	4
+-a-bc	2
+aXb	%f[%u]	1		a<>Xb	1
+a-Xb	1

@@ -154,6 +154,13 @@ fn Vm.s_gmatch(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     vm.ret(a, f)
 }
 
+/// Where to look on after a match from `si` to `e`, and where an empty match doesn't count, or -1. The old versions
+/// take an empty match right after another one, and then go on by a byte.
+@inline(always)
+fn Vm.after_match(vm: Vm, si: u64, e: u64) -> (u64, i64) {
+    if !vm.mode.old { (e, e.to_i64()) } else if e == si { (e + 1, -1) } else { (e, -1) }
+}
+
 /// The next round of a loop over `gmatch` iterator `f`, with `want` results from stack slot `to` on: what
 /// `s_gmatch_next` does, without a call. If false nothing has changed, and the call has to do it, errors too.
 @inline(never)
@@ -185,8 +192,9 @@ pub fn Vm.gmatch_step(mut vm: Vm, f: u64, to: u64, want: u64) -> bool {
                 vm.x.stk[to + i].tag = STR
                 vm.x.stk[to + i].bits = v.bits
             }
-            vm.ups[ui].v.bits = e
-            vm.ups[ul].v.bits = e
+            let (next, end) = vm.after_match(si, e)
+            vm.ups[ui].v.bits = next
+            vm.ups[ul].v.bits = end.to_u64()
             return true
         }
         si += 1
@@ -205,8 +213,9 @@ fn Vm.s_gmatch_next(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let ls = vm.s.len(s.bits)
     while si <= ls {
         if vm.try_match(mut m, s, p, si, 0)? is .Some(e) && e.to_i64() != last {
-            vm.set_own(2, Value.int(e.to_i64()))
-            vm.set_own(3, Value.int(e.to_i64()))
+            let (next, end) = vm.after_match(si, e)
+            vm.set_own(2, Value.int(next.to_i64()))
+            vm.set_own(3, Value.int(end))
             let n = std.num.max(m.level, 1)
             for i in 0..n { let v = vm.capture(m, i, s, si, e)?; vm.put(a.base - 1 + i, v) }
             return n
@@ -260,8 +269,11 @@ fn Vm.s_gsub(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
                 else if v.is_num() { push_num(mut out, v, vm.mode); changed = true }
                 else { let t = vm.type_of(v); fail vm.error("invalid replacement value (a $t)") }
             }
-            si = e
-            last = e.to_i64()
+            let (next, end) = vm.after_match(si, e)
+            if next > ls { break }
+            if next > e { out.push_byte(vm.s.view(s.bits)[e]) }
+            si = next
+            last = end
         } else if si < ls {
             out.push_byte(vm.s.view(s.bits)[si])
             si += 1
