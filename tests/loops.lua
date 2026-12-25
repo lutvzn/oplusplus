@@ -1106,3 +1106,29 @@ do
     end
     print(grow(1000, 1, 3), grow(5000, 5, 2 ^ 30 + 1), grow(300, 2 ^ 45, 2 ^ 38 + 1), grow(400, 2 ^ 46 - 2 ^ 12, 7))
 end
+
+do
+  -- Remainders and quotients of floats in hot loops, for divisors that are powers of two and others: as without the loop.
+  local xs = { 0.0, -0.0, 0.5, -0.5, 1.0, -1.0, 3.7, -3.7, 65536.0, -65536.0, 68719476736.0, -68719476736.0, 68719476735.9, 1e15 + 0.5, -1e15 - 0.5, 2.0^53, -2.0^53, 1e300, -1e300, 1e-300, -1e-300, 5e-324, -5e-324, 1/0, -1/0, 0/0 }
+  local function show(x) if x ~= x then return "nan" end if x == 0 then return 1 / x > 0 and "0" or "-0" end return ("%.17g"):format(x) end
+  local ks = { "1.0", "2.0", "8.0", "65536.0", "68719476736.0", "2.0^-3", "2.0^-1022", "2.0^-1074", "2.0^1000", "2.0^1022", "2.0^1023", "-2.0", "-8.0", "3.0", "0.1", "1e10", "7.5", "0.0", "1/0", "-1/0" }
+  local load = loadstring or load
+  local h = 0
+  for _, k in ipairs(ks) do
+    local v = load("return " .. k)()
+    local lit = k:find("^%-?[%d.]+$") and k or ("%.17g"):format(v):gsub("^(%-?%d+)$", "%1.0")
+    if not lit:find("inf") then
+      local f = load("local xs, m, q, n = ... for r = 1, 60 do for i = 1, n do local x = xs[i] m[i] = x % " .. lit .. " q[i] = x / " .. lit .. " end end")
+      -- Integers in the list would not be floats in one mode, so all is there.
+      local m, q = {}, {}
+      f(xs, m, q, #xs)
+      local s, t = {}, {}
+      for i = 1, #xs do s[i] = show(m[i]) t[i] = show(q[i]) end
+      print(k, table.concat(s, " ")) print(k, table.concat(t, " "))
+    end
+    -- The divisor is a variable, and the remainder goes on into the next round.
+    local g = load("local xs, m, v, n = ... for r = 1, 60 do local c = 0.0 for i = 1, n do local x = xs[i] + c m[i] = x % v c = x - m[i] if c ~= c or c > 1e18 or c < -1e18 then c = 0.0 end end end")
+    local m = {} g(xs, m, v, #xs) local s = {} for i = 1, #xs do s[i] = show(m[i]) end
+    print("var", k, table.concat(s, " "))
+  end
+end

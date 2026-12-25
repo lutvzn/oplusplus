@@ -105,6 +105,12 @@ By benchmark:
   overflow checks look at the one operand that can be large (`k` = 5). Left:
   6% hashes the long string, which LuaJIT samples, and tables' packed
   integers are unpacked for each load.
+- **pidigits-nogmp (0.97x, was 0.68x):** 39% was in `Asm.loose_modulo`, for
+  `x % 2^36` on floats, and `/ 2^36` was a real division. `IR_MOD` now computes
+  `a - floor(a / b) * b` in place, and powers of two multiply by the inverse
+  (`inverse` in `lua/tcode.blood`). In Lua 5.5 mode only for `a > 0` and powers
+  of two from 1 on, where that equals `fmod`; the rest still calls. Left: 1.3
+  times LuaJIT's instructions, partly bounds checks, which LuaJIT hoists.
 - **coroutine-ring (1.13x, was 0.58x):** it was not the switches. `token == n`
   compares an integer with a float, and `==` had no machine code for that, so
   each round went through the interpreter.
@@ -116,8 +122,7 @@ By benchmark:
 
 Next, if continuing: look first at how much time is outside machine code
 (`perf report -s sym`), and at whether a hot loop is left every round; that is
-how coroutine-ring and md5 were found. `ray` and `pidigits-nogmp` are about 95%
-machine code. Sharing snapshots inside loops is not tried yet. `k-nucleotide` spends 40% in `loop_text`, mostly on cache misses in
+how coroutine-ring and md5 were found. `ray` is about 95% machine code. Sharing snapshots inside loops is not tried yet. `k-nucleotide` spends 40% in `loop_text`, mostly on cache misses in
 the string table. Keep LuaJIT-specific number/bit rules guarded by mode.
 
 ## Goal and working tree

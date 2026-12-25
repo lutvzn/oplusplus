@@ -24,9 +24,11 @@ pub struct Done { pub ir: Vec<Ins>, pub snaps: Vec<Snap>, pub at: Vec<u8>, pub h
 /// `kept` is the value whose copy is in xmm15 all through the loop, or 0. `cold` has divisions that need `floor_div`: where from, where to, by what, whether for the rest, the registers, and the way out for what is not exact as a float. `ways` has the label of each in `outs`,
 /// twice for each snapshot, and `goes` which values are others in the next round. `given` has the registers from `Vm.given`,
 /// and `near` is from `Trace.near`. `whole_ones` has loads that find a whole number: where from, where to, which, and its register.
-priv struct Out { j: Asm, ir: Vec<Ins>, at: Vec<u8>, last: Vec<u32>, full: Vec<bool>, outs: Vec<(u32, u32)>, cold: Vec<(u32, u32, u64, bool, u8, u8, u32)>, pool: Vec<(u32, u64)>, whole: Vec<(u32, u64, u64)>, kept: u64, packed: bool, ways: Vec<u32>, goes: Vec<bool>, given: Vec<u8>, near: Vec<bool>, modulo: u64, newer: bool, whole_ones: Vec<(u32, u32, u64, u8)> }
+priv struct Out { j: Asm, ir: Vec<Ins>, at: Vec<u8>, last: Vec<u32>, full: Vec<bool>, outs: Vec<(u32, u32)>, cold: Vec<(u32, u32, u64, bool, u8, u8, u32)>, pool: Vec<(u32, u64)>, whole: Vec<(u32, u64, u64)>, kept: u64, packed: bool, ways: Vec<u32>, goes: Vec<bool>, given: Vec<u8>, near: Vec<bool>, modulo: u64, loose: bool, newer: bool, whole_ones: Vec<(u32, u32, u64, u8)> }
 
 priv fn area(x: u64) -> i64 { VM_AREA + x.to_i64() * 8 }
+/// 1 / `k` for the bits of a float that is a power of two, or 0: multiplying by that is as exact as dividing.
+priv fn inverse(k: u64) -> u64 { let e = k >> 52; if k << 12 == 0 && e > 0 && e < 2046 { (2046 - e) << 52 } else { 0 } }
 priv fn slot_at(k: u64) -> i64 { k.to_i64() * 16 - 128 }
 
 /// The values that `x` needs. An element or a node is no value: what uses it needs where the list or the nodes are.
@@ -815,7 +817,9 @@ priv fn Out.one(mut o: Out, i: u64) {
             let how: u32 = if x.op == IR_ADD { 0x0f58 } else if x.op == IR_SUB { 0x0f5c } else if x.op == IR_MUL { 0x0f59 } else { 0x0f5e }
             if o.ir[x.b].op == IR_K {
                 if d != a { o.j.r(0, false, 0x0f28, d, a) }
-                let l = o.number(o.ir[x.b].k)
+                let k = o.ir[x.b].k
+                if x.op == IR_DIV && inverse(k) != 0 { k = inverse(k); how = 0x0f59 }
+                let l = o.number(k)
                 o.j.rip(0xf2, how, d, l)
             } else if o.direct(i - 1) && x.b == (i - 1).to_u32() {
                 if d != a { o.j.r(0, false, 0x0f28, d, a) }
@@ -829,13 +833,31 @@ priv fn Out.one(mut o: Out, i: u64) {
         }
         IR_MOD if x.t.to_u32() == FLT => {
             if o.at[i] == 0 { return }
+            let a = o.xmm(x.a, 0)
+            let d = o.dest(i, 0)
+            let k = if o.ir[x.b].op == IR_K { o.ir[x.b].k } else { 0 }
+            let by = if k >= 1023 << 52 { inverse(k) } else { 0 }
+            let slow = o.j.label(); let done = o.j.label()
+            if by != 0 || (o.loose && (k != 0 || (o.at[x.b] >= 16 && o.at[x.b] < 32))) {
+                // a - floor(a / b) * b. That is also what `fmod` gives if b is a power of two from 1 on and a > 0.
+                if !o.loose { o.j.r(0, false, 0x0f57, 1, 1); o.j.r(0x66, false, 0x0f2e, a, 1); o.j.jcc(CC_BE, slow) }
+                o.j.r(0, false, 0x0f28, 1, a)
+                if k == 0 { let b = o.xmm(x.b, 1); o.j.r(0xf2, false, 0x0f5e, 1, b) }
+                else { let l = o.number(if by != 0 { by } else { k }); o.j.rip(0xf2, if by != 0 { 0x0f59 } else { 0x0f5e }, 1, l) }
+                o.j.r(0x66, false, 0x0f3a0b, 1, 1); o.j.b(9)
+                if k == 0 { let b = o.xmm(x.b, 1); o.j.r(0xf2, false, 0x0f59, 1, b) } else { let l = o.number(k); o.j.rip(0xf2, 0x0f59, 1, l) }
+                if d != a { o.j.r(0, false, 0x0f28, d, a) }
+                o.j.r(0xf2, false, 0x0f5c, d, 1)
+                if o.loose { o.keep(i, d, true); return }
+                o.j.jmp(done)
+            }
+            o.j.bind(slow)
             let b = o.xmm(x.b, 1)
             if b != 1 { o.j.r(0, false, 0x0f28, 1, b) }
-            let a = o.xmm(x.a, 0)
             if a != 0 { o.j.r(0, false, 0x0f28, 0, a) }
             o.j.far(0xe8, o.modulo)
-            let d = o.dest(i, 0)
             if d != 0 { o.j.r(0, false, 0x0f28, d, 0) }
+            o.j.bind(done)
             o.keep(i, d, true)
         }
         IR_MOD | IR_IDIV => {
@@ -1827,7 +1849,7 @@ pub fn Vm.trace_compile(mut vm: Vm) needs { Native } {
     if ways == 0 && vm.tr.loop_at != 0 { vm.tr.why = "no way out"; return }
     let at: Vec<u8> = []
     if vm.tr.places(last, given) is .Some(p) { at = p.clone() } else { vm.tr.why = "too many values"; return }
-    let o = Out { j: Asm.new((vm.jit.used + 63) & ~63u64), ir: vm.tr.ir.clone(), at, last, full, outs: [], cold: [], pool: [], whole: [], kept: 0, packed: vm.t.packed, ways: Vec.filled<u32>(vm.tr.snaps.len() * 2, NONE), goes: Vec.filled<bool>(vm.tr.ir.len(), false), given, near: vm.tr.near(last, at), modulo: vm.jit.modulo, newer: vm.jit.newer, whole_ones: [] }
+    let o = Out { j: Asm.new((vm.jit.used + 63) & ~63u64), ir: vm.tr.ir.clone(), at, last, full, outs: [], cold: [], pool: [], whole: [], kept: 0, packed: vm.t.packed, ways: Vec.filled<u32>(vm.tr.snaps.len() * 2, NONE), goes: Vec.filled<bool>(vm.tr.ir.len(), false), given, near: vm.tr.near(last, at), modulo: vm.jit.modulo, loose: vm.jit.loose, newer: vm.jit.newer, whole_ones: [] }
     for i in 1..o.ir.len() { if o.ir[i].op == IR_PHI { o.goes[o.ir[i].a] = true } }
     let id = vm.traces.len()
     let objects = false
