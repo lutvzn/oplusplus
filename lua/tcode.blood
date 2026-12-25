@@ -975,7 +975,8 @@ priv fn Out.one(mut o: Out, i: u64) {
             }
             if y.op == IR_K && fits32(y.k.to_i64()) { o.j.ri(true, X_CMP, a, y.k.to_i64()) } else { let b = o.gpr(x.b, RCX); o.j.rr(true, X_CMP, a, b) }
             let yes = match x.op { IR_LT => CC_L, IR_LE => CC_LE, IR_GT => CC_G, IR_GE => CC_GE, IR_EQ => CC_E, _ => CC_NE }
-            o.leave(yes ^ 1, x.snap)
+            // No string could be made, now and then. Nothing to record for that.
+            o.leave(yes ^ 1, if x.k == NO_TEXT { x.snap | UNCOUNTED } else { x.snap })
         }
         IR_NODES => {
             o.table(x.a)

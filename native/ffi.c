@@ -95,13 +95,14 @@ static void loop_skip(uint64_t *c) { c[0] = opp_b_skip(c[1], (int64_t)c[2]); }
 static void loop_reset(uint64_t *c) { c[0] = opp_b_reset(c[1]); }
 /* `Strs` and `StrEnt` of lua/strs.blood, with a `Vec` as its address, length and capacity; `Bytes` has one more field. */
 typedef struct { uint64_t off; uint32_t len, hash, next; uint8_t mark, live, word; } Ent;
-typedef struct { Ent *ents; uint64_t a, b; const uint8_t *blob; uint64_t c, d, e0; const uint32_t *buckets; uint64_t nbuckets, e; uint32_t free; uint64_t f[7]; uint8_t born; } Strs;
-/* The string with the `c[2]` bytes at `c[1]`, or 0 if there is none yet. As `Strs.intern`; the pool is `c[3]` bytes from `c`. */
-static void loop_text(uint64_t *c) {
+#define STR_COST 32
+typedef struct { uint64_t *at, len, cap; } Holes;
+typedef struct { Ent *ents; uint64_t nents, most; uint8_t *blob; uint64_t room, d, end; uint32_t *buckets; uint64_t nbuckets, e; uint32_t free; uint64_t count, fresh, limit, dead; Holes *holes; uint64_t nholes, h; uint8_t born; } Strs;
+/* The string with the `n` bytes at `d`. As `Strs.intern`, but 0 if a new one needs more memory or a collection, which are for
+   the interpreter: compiled loops have addresses in there. `d` may be the free end of the pool already. */
+static uint64_t text_id(Strs *s, const uint8_t *d, uint64_t n) {
   const uint64_t mul = 0x9E3779B97F4A7C15u;
-  Strs *s = (Strs *)((char *)c + (int64_t)c[3]);
-  const uint8_t *d = (const uint8_t *)(uintptr_t)c[1];
-  uint64_t n = c[2], h = n * mul, w;
+  uint64_t h = n * mul, w;
   if (n >= 8) {
     for (uint64_t i = 0; i + 8 <= n; i += 8) { memcpy(&w, d + i, 8); h = (h ^ w) * mul; h ^= h >> 32; }
     memcpy(&w, d + n - 8, 8); h = (h ^ w) * mul;
@@ -121,9 +122,72 @@ static void loop_text(uint64_t *c) {
   uint32_t id = s->buckets[(h >> 32) & (s->nbuckets - 1)];
   for (; id; id = s->ents[id].next) {
     Ent *e = s->ents + id;
-    if (e->hash == (uint32_t)(h >> 32) && e->len == n && (n <= 4 || !memcmp(s->blob + e->off, d, n))) { if (s->born) e->mark = s->born; break; }
+    if (e->hash == (uint32_t)(h >> 32) && e->len == n && (n <= 4 || !memcmp(s->blob + e->off, d, n))) { if (s->born) e->mark = s->born; return id; }
   }
-  c[0] = id;
+  if (s->fresh + n + STR_COST > s->limit || s->count >= s->nbuckets || (!s->free && s->nents >= s->most)) return 0;
+  Holes *hole = n < s->nholes && s->holes[n].len ? &s->holes[n] : NULL;
+  if (!hole && s->room - s->end < n) return 0;
+  uint64_t off = hole ? hole->at[--hole->len] : s->end;
+  if (n && s->blob + off != d) memcpy(s->blob + off, d, n);
+  if (hole) s->dead -= n; else s->end += n;
+  s->fresh += n + STR_COST;
+  s->count++;
+  id = s->free;
+  if (id) s->free = s->ents[id].next; else id = (uint32_t)s->nents++;
+  uint32_t *slot = &s->buckets[(h >> 32) & (s->nbuckets - 1)];
+  s->ents[id] = (Ent){ .off = off, .len = (uint32_t)n, .hash = (uint32_t)(h >> 32), .next = *slot, .mark = s->born, .live = 1 };
+  *slot = id;
+  return id;
+}
+/* The one with the `c[2]` bytes at `c[1]`; the pool is `c[3]` bytes from `c`. */
+static void loop_text(uint64_t *c) { c[0] = text_id((Strs *)((char *)c + (int64_t)c[3]), (const uint8_t *)(uintptr_t)c[1], c[2]); }
+/* Strings and numbers joined: `c[2]` & 7 of them from `c[3]` on. Of its other bits, 8 is for numbers of up to 14 digits, 16 << i says
+   that number i is a whole one, and 1024 << i that it is a float, only with 8. The pool is `c[1]` bytes from `c`. As `Vm.concat`. */
+static void loop_join(uint64_t *c) {
+  Strs *s = (Strs *)((char *)c + (int64_t)c[1]);
+  uint64_t n = c[2] & 7, old = c[2] & 8, end = s->end;
+  c[0] = 0;
+  for (uint64_t i = 0; i < n; i++) {
+    uint64_t v = c[3 + i], len;
+    const uint8_t *from;
+    char t[40];
+    if (c[2] & (16u | 1024u) << i) {
+      uint64_t k = sizeof t, neg = v >> 63, u = neg ? 0 - v : v, dot = 0;
+      if (c[2] & 1024u << i) {
+        /* A decimal number with up to 14 digits that is nearest to this float is what %.14g gives. */
+        double x, ten = 1; memcpy(&x, &v, 8); x = neg ? -x : x;
+        if (!(x < 1e14) || (x < 1e-4 && v)) return;
+        for (;; ten *= 10, dot++) {
+          if (dot == 7) return;
+          u = (uint64_t)(x * ten + 0.5);
+          if (u < 100000000000000 && (double)u / ten == x) break;
+        }
+      } else if (old && u >= 100000000000000) return;
+      for (uint64_t left = dot; left; left--) { t[--k] = (char)('0' + u % 10); u /= 10; }
+      if (dot) t[--k] = '.';
+      do t[--k] = (char)('0' + u % 10); while (u /= 10);
+      if (neg) t[--k] = '-';
+      from = (uint8_t *)t + k; len = sizeof t - k;
+    } else { from = s->blob + s->ents[v].off; len = s->ents[v].len; }
+    if (s->room - end < len) return;
+    if (len) memcpy(s->blob + end, from, len);
+    end += len;
+  }
+  if (end - s->end > 0x7fffffff) return;
+  c[0] = text_id(s, s->blob + s->end, end - s->end);
+}
+/* String `c[2]` `c[3]` times; the pool is `c[1]` bytes from `c`. */
+static void loop_rep(uint64_t *c) {
+  Strs *s = (Strs *)((char *)c + (int64_t)c[1]);
+  uint64_t len = s->ents[c[2]].len, n = (int64_t)c[3] > 0 ? c[3] : 0, room = s->room - s->end;
+  c[0] = 0;
+  if (room > 0x7fffffff) room = 0x7fffffff;
+  if (len && n > room / len) return;
+  uint8_t *to = s->blob + s->end;
+  const uint8_t *from = s->blob + s->ents[c[2]].off;
+  if (len == 1) memset(to, *from, n);
+  else if (len) for (uint64_t i = 0; i < n; i++) memcpy(to + i * len, from, len);
+  c[0] = text_id(s, to, len * n);
 }
 /* The number that the `c[2]` bytes at `c[1]` say: a float if `c[3]`, else an integer. NaN or INT64_MIN if they are not simply that.
    Up to 15 digits and a division are exact enough to give the nearest float. */
@@ -149,7 +213,7 @@ static void loop_num(uint64_t *c) {
   memcpy(c, &v, 8);
 }
 uint64_t opp_b_at(uint32_t which) {
-  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text, loop_num };
+  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text, loop_num, loop_join, loop_rep };
   return (uint64_t)(uintptr_t)all[which];
 }
 

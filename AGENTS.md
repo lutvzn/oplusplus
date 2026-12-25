@@ -203,9 +203,19 @@ outside loops' own code, so each call left it: 1.18x for inspect, and 1.03 to
 1.16x for fennel, serpent, JSON, lustache, semver, penlight and luacheck. The
 names are in `Vm.area` from `KINDS` on. Other built-in functions still leave
 (`getmetatable`, `rawget`, `next`, `tostring`, most of `string`). Left in
-inspect, against LuaJIT: `..` and `string.rep` in loops, which stop the recording
-(`OP_CONCAT`), `gsub` with patterns, `table.sort` with a function, and adding
-new keys to a table.
+inspect, against LuaJIT: `gsub` with patterns, `table.sort` with a function, and
+adding new keys to a table.
+
+`..`, `tostring` of numbers and strings, and `string.rep` with a changing count
+are recorded now: C functions in `native/ffi.c` (`loop_join`, `loop_rep`) write
+the text at the free end of the string pool and `text_id` makes it a string. They
+give up, and the interpreter does it, when that needs a collection or more
+memory, since loops keep addresses in the pool; such ways out are not counted
+(`NO_TEXT`). Floats only in the old modes and with up to 6 decimals. Small loops
+are 1.2 to 3 times as fast, but none of the 20 programs changed by more than about
+3%: their loops stop at other things (`new key`, `string.format`, `gsub`,
+`table.sort`, other iterators). LuaJIT leaves out strings that nobody needs
+(`"a" .. b` in a loop that only takes its length), and we make them.
 
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds

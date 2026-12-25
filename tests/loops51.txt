@@ -348,3 +348,16 @@ boolean=55 function=54 last=booleanfunction nil=27 number=55 string=28 table=27 
 3466
 5266	false
 6473	number
+580674
+939300
+hijklmnopqrstuvwxyzabcdefghijklmno	3	1
+31	5
+472233
+some longer text that is thrown away 200000	true
+4	1
+false
+500
+1730
+11254	821022
+36191254	false
+576299

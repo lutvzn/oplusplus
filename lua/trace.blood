@@ -123,6 +123,8 @@ pub const IR_TRUNC: u8 = 75
 /// `a` is word `k & 255` of the call that comes next, as a float of 4 bytes if `k` has 256; then that call, through the
 /// function at `k`; and that C cannot call Lua.
 pub const IR_CARG: u8 = 76
+/// In `k` of a comparison: whether a string was made.
+pub const NO_TEXT: u64 = 9
 pub const IR_CCALL: u8 = 77
 pub const IR_QUIET: u8 = 78
 /// Table `a` has nothing at whole number `b`.
@@ -591,7 +593,54 @@ fn Vm.rec_field(mut vm: Vm, r0: u32, id0: u64, key: u64) -> u32 {
     vm.tr.stop("long __index chain")
     0
 }
-/// Part `r` of a string as a string of its own. That is only looked for: if there is none yet, the interpreter makes it.
+/// Whether loop_join of native/ffi.c can write this number.
+@overflow(wrap)
+priv fn few_digits(x0: f64) -> bool {
+    let x = x0.abs()
+    if !(x < 1e14) || (x < 1e-4 && x0.to_bits() != 0) { return false }
+    let ten = 1.0
+    for _i in 0..7 {
+        let m = std.f64.floor(x * ten + 0.5)
+        if m < 1e14 && m / ten == x { return true }
+        ten *= 10.0
+    }
+    false
+}
+/// The values `rs` joined, which are `vs` now. For a collection or more memory the interpreter does it again.
+fn Vm.rec_join(mut vm: Vm, vs: Vec<Value>, rs: Vec<u32>) -> u32 needs { Native } {
+    let parts = false
+    for v in vs {
+        if v.tag == FLT && vm.mode.old && few_digits(v.as_float()) { parts = true }
+        else if v.tag != STR && v.tag != INT { vm.tr.stop("joins something else"); return 0 }
+    }
+    let all = rs.clone()
+    for i in 0..all.len() { all[i] = vm.rec_made(all[i]) }
+    let end = all.len()
+    let r = 0u32
+    // From the right, as many as there is room for. What was joined already goes last.
+    while end > 0 {
+        let more: u64 = if r == 0 { 6 } else { 5 }
+        let n = std.num.min(end, more)
+        let how = n + (if r == 0 { 0 } else { 1 }) + if vm.mode.old { 8 } else { 0 }
+        for i in 0..n {
+            let v = vs[end - n + i]
+            if v.tag == INT { how += 16 << i } else if v.tag == FLT { how += 1024 << i }
+        }
+        let pool = vm.tr.k(Value.int(VM_ENTS - area(CALL)))
+        let what = vm.tr.k(Value.int(how.to_i64()))
+        let _ = vm.tr.emit(IR_CARG, 0, pool, 0, 1)
+        let _ = vm.tr.emit(IR_CARG, 0, what, 0, 2)
+        for i in 0..n { let _ = vm.tr.emit(IR_CARG, 0, all[end - n + i], 0, 3 + i) }
+        if r != 0 { let _ = vm.tr.emit(IR_CARG, 0, r, 0, 3 + n) }
+        r = vm.tr.emit(IR_CCALL, STR, 0, 0, Native.b_at(6))
+        let zero = vm.tr.k(Value.int(0))
+        if !vm.tr.on { return 0 }
+        let _ = vm.tr.emit(IR_NE, INT, r, zero, if parts { 0 } else { NO_TEXT })
+        end -= n
+    }
+    r
+}
+/// Part `r` of a string as a string of its own. For a collection or more memory the interpreter makes it.
 fn Vm.rec_made(mut vm: Vm, r: u32) -> u32 needs { Native } {
     let x = vm.tr.ir[r]
     if x.op != IR_SNEW { return r }
@@ -605,7 +654,7 @@ fn Vm.rec_made(mut vm: Vm, r: u32) -> u32 needs { Native } {
     for i in 0..3 { let _ = vm.tr.emit(IR_CARG, 0, words[i], 0, i + 1) }
     let y = vm.tr.emit(IR_CCALL, STR, 0, 0, Native.b_at(4))
     let zero = vm.tr.k(Value.int(0))
-    if vm.tr.on { let _ = vm.tr.emit(IR_NE, INT, y, zero, 0) }
+    if vm.tr.on { let _ = vm.tr.emit(IR_NE, INT, y, zero, NO_TEXT) }
     for i in 0..vm.tr.now.len() { if vm.tr.now[i] == r { vm.tr.now[i] = y } }
     y
 }
@@ -992,6 +1041,15 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
             let _ = vm.tr.emit(IR_META, 0, r, 0, 0)
             let n = vm.tr.emit(IR_LEN, INT, r, 0, 0)
             vm.tr.set(o + a, n)
+        }
+        OP_CONCAT => {
+            let vs: Vec<Value> = []
+            let rs: Vec<u32> = []
+            for y in 0..b { let v = vm.at(abs + a + y); vs.push(v); rs.push(vm.tr.get(o + a + y, v)) }
+            let r = vm.rec_join(vs, rs)
+            if !vm.tr.on { return }
+            for y in 0..b { vm.tr.now[o + a + y] = 0 }
+            vm.tr.set(o + a, r)
         }
         OP_UNM => {
             let v = vm.at(abs + b)
@@ -1924,11 +1982,21 @@ fn Vm.rec_slen(mut vm: Vm, r: u32, v: Value) -> u32 {
 }
 /// The result of string function `id`, called in stack slot `at`, or 0; `tr.wait` is set if it will be a constant.
 @overflow(wrap)
-fn Vm.rec_string(mut vm: Vm, id: u32, at: u64, args: Vec<u32>, want: i32) -> u32 {
+fn Vm.rec_string(mut vm: Vm, id: u32, at: u64, args: Vec<u32>, want: i32) -> u32 needs { Native } {
     let n = args.len()
     let s = vm.at(at + 1)
     let len = vm.s.len(s.bits).to_i64()
     if id == N_LEN { return vm.rec_slen(args[0], s) }
+    if id == N_REP && n == 2 && vm.at(at + 2).tag == INT && (vm.tr.ir[args[0]].op != IR_K || vm.tr.ir[args[1]].op != IR_K) {
+        let text = vm.rec_made(args[0])
+        let pool = vm.tr.k(Value.int(VM_ENTS - area(CALL)))
+        let words = [pool, text, args[1]]
+        for i in 0..3 { let _ = vm.tr.emit(IR_CARG, 0, words[i], 0, i + 1) }
+        let y = vm.tr.emit(IR_CCALL, STR, 0, 0, Native.b_at(7))
+        let zero = vm.tr.k(Value.int(0))
+        if vm.tr.on { let _ = vm.tr.emit(IR_NE, INT, y, zero, NO_TEXT) }
+        return y
+    }
     if id == N_LOWER || id == N_UPPER || id == N_REVERSE || (id == N_REP && n == 2 && vm.at(at + 2).tag == INT) {
         // The same every time, if the loop does not change what goes in.
         for i in 0..n {
@@ -2090,6 +2158,17 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
         if id == N_TONUMBER && n == 1 && (x.is_num() || x.tag == STR) {
             let r = vm.rec_number(x, args[0])
             if vm.tr.on { vm.rec_result(o + a, want, r) }
+            return
+        }
+        if id == N_TOSTRING && n >= 1 && (x.tag == STR || x.is_num()) {
+            let r = args[0]
+            if x.is_num() {
+                if vm.basemeta[x.tag] != 0 { vm.tr.stop("numbers with a metatable"); return }
+                let _ = vm.tr.emit(IR_BASE, 0, 0, 0, x.tag.to_u64() << 32)
+                r = vm.rec_join([x], [r])
+                if !vm.tr.on { return }
+            }
+            vm.rec_result(o + a, want, r)
             return
         }
         if id == N_TYPE && n >= 1 && x.tag == UDATA && vm.mode.binary { vm.tr.stop("type of C data"); return }

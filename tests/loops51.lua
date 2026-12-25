@@ -884,3 +884,22 @@ do -- `type` has machine code of its own: of everything, as `type` of other libr
   local function none(...) return type(...) end for i = 1, 200 do n = n + #none(i, 2) + #none(nil) end print(n, (pcall(none)))
   local function late(v) return type(v) end for i = 1, 200 do n = n + #late(i) end local real = type type = function(v) return "changed" end n = n + #late(1) type = real print(n, late(1))
 end
+do -- Strings joined in loops: with whole numbers, fractions, special ones, parts of strings, many at once, and thrown away in between.
+  local h = 0 local function add(s) for i = 1, #s do h = (h * 31 + s:byte(i)) % 1000003 end end
+  local xs = { 0, 1, -1, 7.5, -0.25, 1e15, 123456789012, 1e100, 0.1, 1 / 3, 2 ^ 53, -2 ^ 40, 1e-7, 99999999999999, 100000000000000, -100000000000000 }
+  for r = 1, 40 do for i = 1, #xs do add("<" .. xs[i] .. ">") add(xs[i] .. "") add(tostring(xs[i])) end end print(h)
+  for i = 1, 400 do add("k" .. i) add(i .. ":" .. -i .. "," .. i % 7) add("" .. "") add("a" .. i .. "b" .. i + 1 .. "c" .. i + 2 .. "d" .. i + 3 .. "e" .. i + 4 .. "f" .. i + 5 .. "g" .. i + 6 .. "h") end print(h)
+  local s, t = "", {} for i = 1, 300 do s = s .. string.char(97 + i % 26) t[s] = i if #s > 40 then s = s:sub(-3) end end print(s, t.bcd, t.b)
+  local text, seen, n = ("the quick brown fox jumps over "):rep(9), {}, 0 for i = 1, #text - 4 do local w = text:sub(i, i + 3) .. text:sub(i, i) if not seen[w] then seen[w] = i n = n + 1 end end print(n, seen["quicq"])
+  local many = {} for i = 1, 60000 do local k = "key" .. i % 9000 .. "x" many[k] = (many[k] or 0) + 1 if i % 20000 == 0 then collectgarbage() end end n = 0 for k, v in pairs(many) do n = n + v * #k end print(n)
+  local last for i = 1, 200000 do last = "some longer text that is thrown away " .. i end print(last, last == "some longer text that is thrown away " .. 200000)
+  local cat = setmetatable({}, { __concat = function(a, b) return type(a) .. "+" .. type(b) end }) local c = {} for i = 1, 200 do local v = i % 50 == 0 and cat or i local w = "x" .. v c[w] = (c[w] or 0) + 1 end print(c["string+table"], c.x7)
+  print((pcall(function() local z for i = 1, 200 do z = "a" .. (i < 150 and i or {}) end end)))
+  local neg, z = 0, 0 for i = 1, 200 do z = z * -1 local w = "z" .. z neg = neg + #w end print(neg)
+  local inf = 0 for i = 1, 200 do local v = i % 3 == 0 and 1 / 0 or i % 3 == 1 and -1 / 0 or i + 0.5 inf = inf + #("v" .. v) + #tostring(v) end print(inf)
+  local m = 0 for i = 1, 400 do local r = ("ab"):rep(i % 9 - 2) .. ("-"):rep(i % 40) .. (""):rep(i) .. ("x" .. i % 3):rep(i % 5) m = m + #r add(r) end print(m, h)
+  for i = 1, 200 do m = m + #("\0y"):rep(i * 900) end print(m, (pcall(function() for i = 1, 200 do m = ("abc"):rep(i < 150 and i or {}) end end)))
+end
+do -- Random fractions as text.
+  local h, r = 0, 12345 for i = 1, 400000 do r = (r * 1103515245 + 12345) % 2147483648 local k = i % 6 local x = (r % 200000 - 100000) / 10 ^ k if i % 97 == 0 then x = r / 7 end local s = "v" .. x .. tostring(-x) h = (h * 31 + s:byte(#s) + s:byte(2) * #s + s:byte((#s + 1) / 2 - (#s + 1) / 2 % 1)) % 1000003 end print(h)
+end
