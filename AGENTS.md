@@ -183,6 +183,15 @@ above them, `Level.gap` slots further up than usual. `select` with a number from
 1 on or `'#'` is recorded too. Not yet: a loop inside a function with `...` that
 is hot by itself, and returns from one that the recording began in.
 
+Edit distance (`leven`, 0.27x, now ahead) had three: `math.min` with three
+arguments was not recorded, nor was reading an entry at 0 (`c[j - 1]` with `j` =
+1), nor adding to a list whose table has something in the hash part. Now such an
+entry is found with `IR_FIND`, and `IR_GONE` makes sure that the hash part does
+not have the key after the new one, which `Table.absorb` would move. A loop must
+not be recorded in a round that reads entry 0, though: its own code would be for
+that round only (nsieve-bit got 1.8 times as slow). `Vm.too_soon` puts it off.
+Left: small lists that grow leave the loop each time they are full.
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in

@@ -26,7 +26,7 @@ def num(d=0):
         o += [f"({a()} + {a()})", f"({a()} - {a()})", f"({a()} * {c(['2', '3', '0.5'])})", f"(i % {R.randint(2, 9)})", f"(i // {R.randint(2, 9)})",
               f"o:get()", f"p({a()})", f"(o - {a()})", f"count({R.randint(0, 2)})", f"rec(i % {R.randint(3, 9)})", f"down(i % {R.randint(3, 12)}, {a()})",
               f"#s:sub({idx()}, {idx()})", f"#s:sub({idx()})", f"(s:byte({idx()}) or -1)", f"#s:upper()", f"#('ab'):rep({R.randint(0, 4)})",
-              f"select('#', s:byte(1, {R.randint(0, 5)}))", f"math.max({a()}, {a()})", f"math.floor({a()})", f"(l[i % 7 + 1] or 0)", f"math.{c(['sin', 'cos', 'exp'])}({a()} % 9)", f"({a()} ^ {c(['2', '0.5', '3', '-1'])})", f"(w[{c(['i', 'i % 40', 'i * 2 % 40'])}] or 1)", f"both({a()})", "h.a", "(h.d or 0)", "G", f"glob({a()} % 5)", f"({cond(d + 1)} and {a()} or {a()})"]
+              f"select('#', s:byte(1, {R.randint(0, 5)}))", f"math.max({a()}, {a()})", f"math.{c(['max', 'min'])}({a()}, {a()}, {a()})", f"math.floor({a()})", f"(l[i % 7 + 1] or 0)", f"math.{c(['sin', 'cos', 'exp'])}({a()} % 9)", f"({a()} ^ {c(['2', '0.5', '3', '-1'])})", f"(w[{c(['i', 'i % 40', 'i * 2 % 40'])}] or 1)", f"both({a()})", "h.a", "(h.d or 0)", "G", f"glob({a()} % 5)", f"({cond(d + 1)} and {a()} or {a()})"]
     return c(o)
 def idx(): return c(["i", "-i", "i % 5", "i % 9 + 1", "i % 20 - 9", "-1", "1", "3", "0", "k", "-3", "i // 40", "i // 30 + 1"])
 def text(): return c(["s", "s:sub(i % 9 + 1, 60)", f"s:sub({idx()}, {idx()})", f"s:sub({idx()})", "s:upper()", "s:lower()", "q", "s:reverse()", "'x'", "s:rep(2):sub(1, 40)"])
@@ -41,7 +41,7 @@ def stmt(d=0):
     if k < .66: return c([f"l[#l + 1] = {num()} or 0", f"l[math.min(i % 5, #l) + 1] = {num()} or 0", "l = {i, n or 1, 3}", f"l = {{x = i, {num()} or 0}}", "o.n = o.n + 1", f"o.x = {num()}", "o.y = i o.y = nil"])
     if k < .68: return f"up = {num()}"
     if k < .70: return c(["o, p = p, o", "s, q = q, s", "n, m = m, n", "n, m, k = m, k, n"])
-    if k < .76: return c([f"w[{c(['i', 'i % 40 + 1', 'i * 3 % 40 + 1', 'i + 1'])}] = {c([num(1), 'nil', 'true and 1', '2'])}", f"h.{c('abcd')} = {c([num(1), 'nil', '1'])}", f"if i == {R.randint(60, 190)} then late = function(x) return {c(['x - 1', '3', 'x'])} end end", f"G = {num(1)}"])
+    if k < .76: return c([f"w[{c(['i', 'i % 40 + 1', 'i % 40', '0', 'i * 3 % 40 + 1', 'i + 1'])}] = {c([num(1), 'nil', 'true and 1', '2'])}", f"h.{c('abcd')} = {c([num(1), 'nil', '1'])}", f"if i == {R.randint(60, 190)} then late = function(x) return {c(['x - 1', '3', 'x'])} end end", f"G = {num(1)}"])
     # Hash keys come in another order than in C Lua: only sums of whole numbers.
     if k < .82 and d < 2: return c([f"do local a, b = {c(['1', '7', '23', '60'])}, {c(['1', '2', '-1', '-2', '-3'])} while a > {c(['-3', '0', '1'])} and a < 90 do m = (m + (w[a] or {R.randint(0, 9)})) % 1000 {c(['a = a + b', 'a = a - 1', 'a = a + 2', 'if n > 5 then n = n % 5 end a = a - 2'])} end n = n + a end", "for a, v in pairs(l) do if type(v) == 'number' then n = n + v end end", f"for j, v in ipairs(l) do if j == {R.randint(2, 9)} then break end {stmt(2)} end", "for a, v in pairs(h) do n = n + v // 1 h[a] = v // 1 % 7 end", "for a, v in next, l do m = (m or 0) + #tostring(a) end", f"for j = 1, 4 do w[i % 9 + j] = j {stmt(2)} end"])
     if d < 2:

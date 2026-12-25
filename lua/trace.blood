@@ -594,6 +594,13 @@ fn Vm.rec_made(mut vm: Vm, r: u32) -> u32 needs { Native } {
     for i in 0..vm.tr.now.len() { if vm.tr.now[i] == r { vm.tr.now[i] = y } }
     y
 }
+/// Whether a loop should rather be recorded later: an entry at 0 is often only for its first round, and the loop's own code should
+/// be for the others.
+fn Vm.too_soon(vm: Vm) -> bool {
+    if vm.tr.from != 0 { return false }
+    for x in vm.tried { if x.0 == vm.tr.head { return x.1 < 4 } }
+    true
+}
 /// Where table `r` has key `k`, which can be another one each time.
 fn Vm.rec_find(mut vm: Vm, r: u32, kr: u32, k: Value) -> u32 {
     let node = vm.tr.emit(IR_FIND, 0, r, kr, k.tag.to_u64())
@@ -856,7 +863,16 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
                 vm.tr.set(o + a, nil)
                 return
             }
-            if v.is_nil() || k.bits - 1 >= vm.t.v[t.bits].dense() { vm.tr.stop("no such element"); return }
+            if v.is_nil() { vm.tr.stop("no such element"); return }
+            if k.bits - 1 >= vm.t.v[t.bits].dense() {
+                // The hash part has it, as with 0.
+                if vm.tr.new_table(r) || vm.too_soon() { vm.tr.stop("no such element"); return }
+                if vm.as_float(v) { v = Value.float(v.as_int().to_f64()); let _ = vm.t.v[t.bits].set(k, v) }
+                let at = vm.rec_find(r, kr, k)
+                let x = vm.rec_load(at, v)
+                vm.tr.set(o + a, x)
+                return
+            }
             if vm.as_float(v) { v = Value.float(v.as_int().to_f64()); vm.t.v[t.bits].put(k.bits - 1, v) }
             let e = vm.rec_elem(r, kr)
             let x = vm.rec_load(e, v)
@@ -896,17 +912,28 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
             let x = if i_k(i) { vm.tr.k(v) } else { vm.tr.get(o + c, v) }
             if v.is_nil() { vm.tr.stop("store of nil"); return }
             if !vm.tr.new_table(r) { vm.rec_fits(x, v); x = vm.rec_made(x) }
-            if k.bits - 1 == vm.t.v[t.bits].dense() && !vm.tr.new_table(r) && vm.t.v[t.bits].meta == 0 && vm.t.v[t.bits].nodes.len() == 0 {
+            if k.bits - 1 == vm.t.v[t.bits].dense() && !vm.tr.new_table(r) && vm.t.v[t.bits].meta == 0 && vm.t.v[t.bits].get_int(k.bits.to_i64() + 1).is_nil() {
                 // When there is no room, the next round is likely to have some.
                 if vm.tr.from != 0 && k.bits > vm.t.v[t.bits].room() { vm.tr.stop("no room"); return }
                 // These hold for all rounds.
                 let _ = vm.tr.emit(IR_META, 0, r, 0, 0)
-                let _ = vm.tr.emit(IR_NODES, 0, r, 0, 0)
+                if vm.t.v[t.bits].nodes.len() == 0 { let _ = vm.tr.emit(IR_NODES, 0, r, 0, 0) } else {
+                    // `Table.absorb` would have nothing to do.
+                    let one = vm.tr.k(Value.int(1))
+                    let next = vm.tr.emit(IR_ADD, INT, kr, one, 0)
+                    let _ = vm.tr.emit(IR_GONE, 0, r, next, 0)
+                }
                 let e = vm.tr.raw(IR_PUSH, 0, r, kr, 0)
                 let _ = vm.tr.emit(IR_STORE, 0, e, x, 0)
                 return
             }
-            if k.bits - 1 >= vm.t.v[t.bits].dense() { vm.tr.stop("new element"); return }
+            if k.bits - 1 >= vm.t.v[t.bits].dense() {
+                if vm.tr.new_table(r) || vm.t.v[t.bits].get_int(k.bits.to_i64()).is_nil() || vm.too_soon() { vm.tr.stop("new element"); return }
+                let at = vm.rec_find(r, kr, k)
+                let _ = vm.tr.emit(IR_THERE, 0, at, 0, 0)
+                let _ = vm.tr.emit(IR_STORE, 0, at, x, 0)
+                return
+            }
             // Without a metatable, there may be nil. Having a look at what is there is faster, though: it gets the memory sooner.
             let none = vm.t.v[t.bits].at(k.bits - 1).is_nil()
             if none && vm.t.v[t.bits].meta != 0 { vm.tr.stop("new element"); return }
@@ -2035,7 +2062,11 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
                 let c = vm.libm[c_name(id)]
                 if c > 1 { let y = vm.rec_float(args[0]); v = vm.tr.emit(IR_CMATH, FLT, y, 0, c) }
             } else if id == N_ABS && !(vm.mode.old && x.tag == INT && x.as_int() == -9007199254740992) { v = vm.tr.emit(IR_ABS, x.tag, args[0], 0, 0) }
-            else if (id == N_MAX || id == N_MIN) && n == 2 && vm.at(abs + a + 2).tag == x.tag { v = vm.tr.emit(if id == N_MAX { IR_MAX } else { IR_MIN }, x.tag, args[0], args[1], if vm.mode.binary { 1 } else { 0 }) }
+            else if id == N_MAX || id == N_MIN {
+                let same = true
+                for y in 1..n { if vm.at(abs + a + 1 + y).tag != x.tag { same = false } }
+                if same { v = args[0]; for y in 1..n { v = vm.tr.emit(if id == N_MAX { IR_MAX } else { IR_MIN }, x.tag, v, args[y], if vm.mode.binary { 1 } else { 0 }) } }
+            }
         }
         // `assert`: that the first one is true is known from its type.
         if id == 0 && n >= 1 && x.tag > FALSE {

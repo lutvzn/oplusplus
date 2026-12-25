@@ -821,3 +821,25 @@ do -- Loops through functions with `...`: more arguments than parameters move th
   local function rec(n, ...) if n < 1 then return ... end return rec(n - 1, ...) end for i = 1, 200 do local a, b, c = rec(i % 5, i, 2, 3) r = r + a + b + c end print(r)
   local list = {} for i = 1, 6 do list[i] = function(...) r = r + select("#", ...) * i return i, ... end end for i = 1, 200 do for k = 1, #list do local a, b = list[k](i, k) r = r + a + b end end print(r)
 end
+do -- Lists with something in the hash part too: an entry at 0, a gap, fields; `math.min` with several arguments.
+  local min, max = math.min, math.max
+  local function show(t) local n, s = 0, 0 for k, v in pairs(t) do n = n + 1 s = s + (type(k) == "number" and k or 100) * (type(v) == "number" and v or 1) end return n .. ":" .. s .. ":" .. #t end
+  local function fill(n, from, more) local t = { [0] = 5, name = "x" } if more then t[more] = 7 end for i = from, n do t[i] = i * 2 end return t end
+  for r = 1, 150 do local t = fill(r % 40, 1) if r > 146 then print(show(t), t[0]) end end
+  for r = 1, 150 do local t = fill(20, 0, 5 + r % 20) if r > 140 then print(show(t), t[0], t[5 + r % 20]) end end -- what is already there further up
+  for r = 1, 150 do local t = fill(12, 1, 14) t[13] = 1 if r > 148 then print(show(t), #t, t[14]) end end
+  local s = 0 for r = 1, 200 do local t = fill(30, 0) for i = 0, 30 do s = s + t[i] t[i] = t[i] + i end for i = 1, 30 do t[i] = t[i - 1] + 1 end s = s + t[30] end print(s)
+  -- A gap: elements that only the hash part has, read, written, taken away, and an `__index` and `__newindex` for what is missing.
+  local g = {} for i = 1, 400, 4 do g[i * 1000] = i end s = 0 for r = 1, 5 do for i = 1, 400, 4 do s = s + g[i * 1000] g[i * 1000] = g[i * 1000] + 1 end end print(s, show(g))
+  local seen = 0 local m = setmetatable({ [0] = 1 }, { __index = function(_, k) return k end, __newindex = function(t, k, v) seen = seen + 1 rawset(t, k, v) end })
+  for i = 1, 200 do s = s + m[i % 90 - 1] m[i % 70] = i end print(s, seen, show(m))
+  for r = 1, 100 do local t = { [0] = 1 } for i = 1, 30 do t[i] = i if i == r % 40 then t[i + 2] = "far" end end if r % 33 == 0 then print(show(t), t[r % 40 + 2]) end end
+  -- Two names for one list, and its entry at 0 written through one and read through the other.
+  local function alias(a, b) local x = 0 for i = 1, 100 do a[i - i] = i x = x + b[0] b[0] = b[0] + 1 x = x + a[i * 0] end return x end local z = { [0] = 0 } print(alias(z, z), alias(z, { [0] = 3 }), z[0])
+  local w = { [0] = 1 } for i = 1, 100 do w[0] = i % 50 == 0 and "text" or i s = s + (type(w[0]) == "number" and w[0] or 1000) end print(s)
+  local neg = { [-1] = 4, [0] = 2 } for i = 1, 200 do neg[-1] = neg[-1] + neg[0] neg[0] = i % 3 end print(neg[-1], neg[0])
+  -- Several numbers, of one type or of two, NaN and zeros in each place.
+  local nan, r = 0 / 0, {} local vs = { 1, 2.5, 9, 11, 4, -3, 2 ^ 50, 7, 1e30, -1e30 }
+  for i = 1, 300 do local a, b, c, d = vs[i % 10 + 1], vs[i % 7 + 1], vs[i % 9 + 1], vs[i % 4 + 1] local x, y = min(a, b, c), max(a, b, c, d) if x == x and y == y then s = (s + x % 1000 + y % 1000) % 1e6 end if i > 292 then r[#r + 1] = ("%.6g %.6g"):format(x, y):gsub("%-nan", "nan") end end print(("%.6g"):format(s), table.concat(r, " "))
+  local a, b = 0, 0 for i = 1, 300 do a = a + min(i, 150, 300 - i) + max(i) + min(i) b = b + max(i + 0.5, 20.5, 90.25, 7.5) - min(i + 0.5, 3.5, 9.5) end print(a, b)
+end
