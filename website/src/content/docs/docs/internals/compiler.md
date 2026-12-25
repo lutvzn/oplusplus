@@ -29,6 +29,10 @@ These exits are where mistakes would hide, so the tests run many random programs
 
 Memory for machine code is never writable and executable at the same time.
 
+## Functions that call themselves
+
+A recursive function can skip most of what a call needs: O++ checks once that the name still means the same function, and then jumps straight to the start of its own code.
+
 ## Where to look
 
-[`lua/jit.blood`](https://github.com/lutvzn/oplusplus/blob/main/lua/jit.blood) compiles functions, [`lua/trace.blood`](https://github.com/lutvzn/oplusplus/blob/main/lua/trace.blood) records loops and [`lua/tcode.blood`](https://github.com/lutvzn/oplusplus/blob/main/lua/tcode.blood) turns recordings into code.
+[`lua/jit.blood`](https://github.com/lutvzn/oplusplus/blob/main/lua/jit.blood) compiles functions, [`lua/trace.blood`](https://github.com/lutvzn/oplusplus/blob/main/lua/trace.blood) records loops and [`lua/tcode.blood`](https://github.com/lutvzn/oplusplus/blob/main/lua/tcode.blood) turns recordings into code. The rules for changing them are in [the loop compiler](/docs/dev/loop-compiler/).

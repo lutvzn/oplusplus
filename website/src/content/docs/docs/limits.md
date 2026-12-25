@@ -9,4 +9,13 @@ description: What O++ does not do, or does differently from standard Lua.
 - **Address space:** each interpreter reserves about 240 MB of addresses, which is not memory in use. It does not start under a lower `ulimit -v`, unless you [change that](/docs/command-line/#reserve-addresses).
 - **`os.date`:** `%Z` prints an offset instead of a name.
 
+## Mistakes in release 0.3
+
+These are fixed in the source code, and will be in the next release:
+
+- **`nan` in loops:** in some compiled loops, `x ~= x` doesn't notice that `x` has become `nan`.
+- **`pairs`:** in rare cases, a loop over a table with whole-number keys skips entries.
+- **Endless compiling:** O++ can hang on a function that ends with nested calls to itself, such as `return f(f(x - 1))`.
+- **Lists in Lua 5.1 mode:** [two mistakes](/docs/dev/8-byte-lists/#mistakes-it-uncovered) with pointers and with `#`.
+
 Found something else? [Open an issue](https://github.com/lutvzn/oplusplus/issues).

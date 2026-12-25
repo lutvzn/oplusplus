@@ -8,7 +8,9 @@ This section is for people who work on O++, or want to know why it is the way it
 
 ## Next
 
-- **[Windows and Intel Macs](/docs/dev/platforms/):** the code is there. It still needs tests on real machines, and downloads.
+- **Release 0.4**, with [LuaJIT mode](/docs/guides/lua-51/#what-luajit-mode-adds), fixes for [mistakes in 0.3](/docs/limits/#mistakes-in-release-03), and the first downloads for [Windows and Intel Macs](/docs/dev/platforms/).
+- **Loops that read a file line by line.** The code inside `for line in io.lines()` and `for word in s:gmatch()` isn't compiled as a loop yet, because the built-in function that delivers the next line stops the recording.
+- **LuaJIT's own benchmarks** where O++ needs about twice as long: `md5`, `recursive-ack`, `sum-file`, `coroutine-ring` and `revcomp`.
 - **Random tests for speed.** They run the same random program under different compiler settings and report those that are unexpectedly slow. The idea is from the paper on [Jittery](https://arxiv.org/html/2603.06551v1).
 - **Leaving compiled code at random points**, to test the way back to the interpreter more often than normal programs do.
 
@@ -31,6 +33,10 @@ This section is for people who work on O++, or want to know why it is the way it
 ## Language modes
 
 Lua 5.5, Lua 5.1 and LuaJIT share one engine. `lua/mode.blood` has a `Mode` for each: a short list of the rules in which they differ, which the parser, the library and the machine code ask for. Library functions that only some modes have are in Lua, in the same file. A new version of Lua would get its own `Mode` there.
+
+## Working on the code
+
+How loops are compiled, and the rules for changing that, is in [the loop compiler](/docs/dev/loop-compiler/). Shorter notes on testing, measuring, releasing and what was tried without gain are in the [`notes` folder](https://github.com/lutvzn/oplusplus/tree/main/notes) of the source.
 
 ## Adding a page
 

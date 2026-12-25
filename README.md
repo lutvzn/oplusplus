@@ -113,20 +113,22 @@ This compares O++ with that Lua in five ways, checks Lua 5.1 mode, then tests bo
 
 Each part runs on the normal build and on one that compiles everything the first time it runs, which finds mistakes in the machine code sooner. GitHub runs all of it on every push, and weekly.
 
+[`notes`](notes) has what is good to know before changing something.
+
 ## Speed
 
 There are 53 benchmarks: 24 of this project, and 29 that LuaJIT's author collected for LuaJIT. O++ was tuned on the first 24 only, so the others say more about code it has not seen.
 
 | Typical speed (median) | vs PUC Lua | vs LuaJIT |
 |:--|--:|--:|
-| O++'s own 24 | **11.5×** | **1.29×**: ahead in 14, level in 5, behind in 5 |
-| LuaJIT's 29 | **4.2×** | **0.85×**: ahead in 4, behind in 25 |
+| O++'s own 24 | **11.6×** | **1.29×**: ahead in 14, level in 5, behind in 5 |
+| LuaJIT's 29 | **4.5×** | **0.88×**: ahead in 5, level in 2, behind in 22 |
 
 O++ is faster than PUC Lua in 52 of the 53. The largest numbers come from loops whose work mostly disappears: O++ and LuaJIT do once what stays the same in every round, and don't create objects that nothing needs. Larger programs gain less.
 
-![Bar chart of O++ speed compared with PUC Lua on 53 benchmarks: from 272× for meta down to 0.89× for revcomp.](assets/speed-dark.svg)
+![Bar chart of O++ speed compared with PUC Lua on 53 benchmarks: from 268× for meta down to 0.89× for revcomp.](assets/speed-dark.svg)
 
-![Bar chart of O++ speed compared with LuaJIT on the same benchmarks: from 47.2× for meta down to 0.13× for ray.](assets/speed-luajit-dark.svg)
+![Bar chart of O++ speed compared with LuaJIT on the same benchmarks: from 47.5× for meta down to 0.49× for sum-file.](assets/speed-luajit-dark.svg)
 
 The values are the CPU cycles used by PUC Lua 5.5.1 (`-O2`) or LuaJIT 2.1 divided by those used by O++, the median of 3 runs on an Intel Core i7-13620H. This is the current source code, which is newer than release 0.3. Next to LuaJIT, O++ runs in LuaJIT mode. A few lines of three of our benchmarks are adapted there, and for Lua 5.5 a small file adds what LuaJIT's benchmarks need, such as the `bit` library.
 
@@ -137,59 +139,59 @@ The values are the CPU cycles used by PUC Lua 5.5.1 (`-O2`) or LuaJIT 2.1 divide
 
 | Benchmark | From | vs PUC Lua | vs LuaJIT |
 |:--|:--|--:|--:|
-| meta | O++ | 272× | 47.2× |
-| inherit | O++ | 238× | 1.51× |
-| oop | O++ | 77.4× | 1.23× |
-| strops | O++ | 74.8× | 0.82× |
-| pcall | O++ | 32.0× | 2.12× |
-| pairs | O++ | 26.4× | 1.95× |
-| nbody | O++ | 26.1× | 1.75× |
+| meta | O++ | 268× | 47.5× |
+| inherit | O++ | 237× | 1.50× |
+| oop | O++ | 79.0× | 1.26× |
+| strops | O++ | 75.0× | 0.81× |
+| pcall | O++ | 30.8× | 2.09× |
+| pairs | O++ | 27.1× | 1.97× |
+| nbody | O++ | 25.8× | 1.76× |
 | spectral | O++ | 24.7× | 0.88× |
-| gc | O++ | 22.2× | 0.95× |
-| loop | O++ | 17.3× | 1.85× |
+| gc | O++ | 18.9× | 0.83× |
+| loop | O++ | 17.4× | 1.84× |
 | mathy | O++ | 13.7× | 0.99× |
-| mandel | O++ | 12.2× | 0.89× |
-| matmul | O++ | 10.7× | 1.00× |
-| fib | O++ | 9.98× | 1.00× |
-| insert | O++ | 5.23× | 3.60× |
-| vararg | O++ | 5.04× | 1.57× |
-| coro | O++ | 4.93× | 1.00× |
-| queens | O++ | 4.17× | 0.86× |
-| closures | O++ | 3.79× | 2.21× |
-| sort | O++ | 2.92× | 3.21× |
-| sieve | O++ | 2.89× | 0.99× |
-| trees | O++ | 2.46× | 1.06× |
-| strbuild | O++ | 2.21× | 1.34× |
+| mandel | O++ | 12.4× | 0.90× |
+| matmul | O++ | 10.9× | 1.01× |
+| fib | O++ | 9.92× | 1.00× |
+| vararg | O++ | 5.09× | 1.59× |
+| insert | O++ | 5.02× | 3.54× |
+| coro | O++ | 4.84× | 1.00× |
+| queens | O++ | 4.13× | 0.84× |
+| closures | O++ | 3.82× | 2.22× |
+| sort | O++ | 2.89× | 3.16× |
+| sieve | O++ | 2.87× | 1.01× |
+| trees | O++ | 2.43× | 1.05× |
 | strings | O++ | 2.18× | 1.43× |
-| spectral-norm | LuaJIT | 30.6× | 0.96× |
-| array3d | LuaJIT | 28.6× | 0.73× |
-| nbody | LuaJIT | 24.5× | 1.66× |
-| scimark-lu | LuaJIT | 11.4× | 0.88× |
-| recursive-fib | LuaJIT | 9.61× | 0.71× |
-| nsieve-bit-fp | LuaJIT | 7.46× | 0.95× |
-| scimark-sor | LuaJIT | 7.30× | 0.62× |
-| partialsums | LuaJIT | 5.77× | 0.86× |
-| euler14-bit | LuaJIT | 4.64× | 1.04× |
-| scimark-sparse | LuaJIT | 4.55× | 1.04× |
-| nsieve-bit | LuaJIT | 4.42× | 0.85× |
-| chameneos | LuaJIT | 4.39× | 0.92× |
-| fannkuch | LuaJIT | 4.37× | 0.94× |
-| mandelbrot | LuaJIT | 4.34× | 0.46× |
-| scimark-fft | LuaJIT | 4.24× | 0.25× |
-| mandelbrot-bit | LuaJIT | 4.12× | 0.92× |
-| md5 | LuaJIT | 3.21× | 0.49× |
-| nsieve | LuaJIT | 2.80× | 0.84× |
-| binary-trees | LuaJIT | 2.61× | 0.92× |
-| recursive-ack | LuaJIT | 2.37× | 0.30× |
-| pidigits-nogmp | LuaJIT | 2.29× | 0.67× |
-| fasta | LuaJIT | 2.21× | 0.87× |
+| strbuild | O++ | 2.14× | 1.33× |
+| array3d | LuaJIT | 31.1× | 0.76× |
+| spectral-norm | LuaJIT | 30.3× | 0.96× |
+| nbody | LuaJIT | 25.7× | 1.66× |
+| scimark-fft | LuaJIT | 11.4× | 0.67× |
+| scimark-lu | LuaJIT | 11.4× | 0.91× |
+| recursive-fib | LuaJIT | 9.74× | 0.68× |
+| mandelbrot | LuaJIT | 9.52× | 1.00× |
+| ray | LuaJIT | 8.08× | 0.53× |
+| scimark-sor | LuaJIT | 7.42× | 0.62× |
+| nsieve-bit-fp | LuaJIT | 6.71× | 1.05× |
+| partialsums | LuaJIT | 5.82× | 0.85× |
+| fannkuch | LuaJIT | 4.84× | 1.03× |
+| euler14-bit | LuaJIT | 4.64× | 1.20× |
+| scimark-sparse | LuaJIT | 4.54× | 1.04× |
+| chameneos | LuaJIT | 4.48× | 0.93× |
+| nsieve-bit | LuaJIT | 4.42× | 0.90× |
+| recursive-ack | LuaJIT | 4.15× | 0.55× |
+| mandelbrot-bit | LuaJIT | 4.11× | 0.92× |
+| md5 | LuaJIT | 3.23× | 0.55× |
+| nsieve | LuaJIT | 2.76× | 0.83× |
+| k-nucleotide | LuaJIT | 2.66× | 0.72× |
+| binary-trees | LuaJIT | 2.64× | 0.93× |
+| pidigits-nogmp | LuaJIT | 2.28× | 0.68× |
+| fasta | LuaJIT | 2.20× | 0.88× |
 | series | LuaJIT | 2.00× | 0.90× |
-| coroutine-ring | LuaJIT | 1.95× | 0.57× |
-| ray | LuaJIT | 1.92× | 0.13× |
-| meteor | LuaJIT | 1.34× | 1.25× |
-| sum-file | LuaJIT | 1.06× | 0.38× |
-| k-nucleotide | LuaJIT | 1.05× | 0.29× |
-| revcomp | LuaJIT | 0.89× | 0.53× |
+| coroutine-ring | LuaJIT | 1.99× | 0.56× |
+| sum-file | LuaJIT | 1.35× | 0.49× |
+| meteor | LuaJIT | 1.35× | 1.26× |
+| revcomp | LuaJIT | 0.89× | 0.54× |
 
 </details>
 

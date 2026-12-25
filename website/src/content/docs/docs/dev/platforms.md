@@ -3,13 +3,13 @@ title: Windows and Intel Macs
 description: How far O++ is on Windows and on Macs with Intel processors, how it is built for them, and what differs from Linux.
 ---
 
-O++ makes machine code for x86-64 processors on Linux, Windows and Intel Macs. Only Linux has downloads so far.
+O++ makes machine code for x86-64 processors on Linux, Windows and Intel Macs. Only Linux has downloads so far. The next release is meant to have them for all three.
 
 | System | State |
 |---|---|
 | **Linux** | the full test suite runs for every change |
-| **Windows 10 or newer** | passes Lua's own tests and our benchmarks under Wine; not run on real Windows yet |
-| **macOS 15 or newer, Intel** | compiles; not run yet |
+| **Windows 10 or newer** | Lua's own tests and our benchmarks run on Windows Server 2025 for every change |
+| **macOS 15 or newer, Intel** | the same, on macOS 15 |
 
 The processor needs SSE4.2 and POPCNT, as on Linux. Nearly all since 2011 have them.
 
