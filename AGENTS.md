@@ -161,6 +161,16 @@ is not in user cycles.
 - **scimark-sor (0.94x):** not rechecked. Cross-iteration forwarding closed
   most of the gap.
 
+**Programs that nothing was tuned for** (`bench/programs.sh`, 2026-12-25, `7aa6d27` against `main`
+`c66ef67`, both tuned builds, elapsed time, medians of 12): 12 that use the
+libraries in `out/real` and 8 ordinary ones. The branch is 1.12x as fast on the
+29 benchmarks, but 0.98x (Lua 5.5 mode) and 0.99x (`--luajit`) on these. Only
+moses (1.21x) and a CSV reader (1.07x) gained; most lost 2 to 6%. In a check of
+nine of them the loss was there with `6c95c7f`, the interpreter commit, and the
+JIT commits after it changed little. Against LuaJIT they are at 0.61x, or 0.78x
+without middleclass (0.005x: LuaJIT compiles all of it). Much of their time is
+in `Vm.run`, `Vm.native`, `Strs.intern` and `Match.go`, not in machine code.
+
 Next, if continuing: look first at how much time is outside machine code
 (`perf report -s sym`), and at whether a hot loop is left every round; that is
 how coroutine-ring and md5 were found. `ray` is about 95% machine code. Sharing snapshots inside loops is not tried yet. Keep LuaJIT-specific number/bit rules guarded by mode.
