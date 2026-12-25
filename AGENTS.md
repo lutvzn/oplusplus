@@ -70,9 +70,13 @@ is not in user cycles.
   (`straight` in `paste_call`), and calls of itself return without a jump in
   between. Before that: returns to the same function jump straight back
   (`Gen.selfs`, `Gen.hand_back`), and frames are written 16 bytes at a time
-  (`Gen.put_wide`). None of the new ones helped ack, which compares with
-  `== 0` and ends in tail calls; it was not looked at again. Left in fib: real
-  calls and returns, sums that are checked for 2^53, and mispredicted jumps.
+  (`Gen.put_wide`). Left in fib: real calls and returns, sums that are checked
+  for 2^53, and mispredicted jumps. In ack, a return looked at three fields of
+  the frames and then at the types of the caller's registers. Now a call by
+  machine code leaves a number in the new frame's `cdst` (`Gen.passes`), and
+  that alone tells where to go on, past the checks. `debug.setlocal` clears
+  these numbers. Left in ack: checks of the arguments' types on entry, of what
+  function the tail call has, and of `- 1` for 2^53.
 - **ray (0.79x, was 0.57x):** 96% machine code. Before returns were
   recorded it had 1.8 times LuaJIT's instructions and 6 times its stores. Traces no longer load the record of a
   function that they know: its number is not given to another one
@@ -170,6 +174,12 @@ nine of them the loss was there with `6c95c7f`, the interpreter commit, and the
 JIT commits after it changed little. Against LuaJIT they are at 0.61x, or 0.78x
 without middleclass (0.005x: LuaJIT compiles all of it). Much of their time is
 in `Vm.run`, `Vm.native`, `Strs.intern` and `Match.go`, not in machine code.
+
+The loss had two causes: `Vm.in_place` was tried for every call of a built-in
+function (now only for those that it knows, `in_place_id`), and tuned builds
+trained as much on the interpreter alone as on the usual mix (now 1 to 20 in
+`bench/pgo.sh`). About 2% is left, no more than between two tuned builds of the
+same code, which differ by 1 to 3%, and by 25% for lib_json.
 
 Next, if continuing: look first at how much time is outside machine code
 (`perf report -s sym`), and at whether a hot loop is left every round; that is

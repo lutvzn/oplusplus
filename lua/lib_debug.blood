@@ -272,6 +272,9 @@ pub fn Vm.debug(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails { Throw
             for u in 0..vm.ups.len() { if vm.ups[u].fixed && vm.ups[u].thr == thr && vm.ups[u].idx.to_u64() == l.1 { vm.unfix(u.to_u32()) } }
             vm.shade(v)
             if thr == vm.cur { vm.put(l.1, v) } else { vm.thrs[thr].x.stk[l.1] = v }
+            // Calls in machine code may not count on types any more, see `Gen.passes`.
+            if thr == vm.cur { for k in 0..vm.x.frames.len() { if vm.x.frames[k].cont == C_CALL { vm.x.frames[k].cdst = 0 } } }
+            else { for k in 0..vm.thrs[thr].x.frames.len() { if vm.thrs[thr].x.frames[k].cont == C_CALL { vm.thrs[thr].x.frames[k].cdst = 0 } } }
             vm.ret(a, Value.string(l.0))
         }
         13 => {

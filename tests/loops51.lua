@@ -733,3 +733,46 @@ do -- Inlined calls: results that go to the caller at once, values kept over jum
   local function deep(n) if n < 1 then error("end") end return 1 + deep(n - 1) end
   print((pcall(deep, 30))) print(select("#", fib(3)), (fib(3)))
 end
+do -- Returns of a function to itself do not look at the caller's types again: whatever could change them has to be noticed.
+  local poke, at, thr = nil, 0, nil
+  local function f(a, b) -- `b` is a whole number until somebody else says so
+    if a == 0 then
+      if poke ~= nil then for l = 3, 40 do local i = debug.getinfo(l, "f") if not i or i.func ~= at then break end if l % 3 == 0 then debug.setlocal(l, 2, poke) end end end
+      return b
+    end
+    local r = f(a - 1, b + 1)
+    return r + b
+  end
+  local function g(a, b) if a == 0 then return poke and poke(a, b) or b end local r = g(a - 1, b + 1) return r + b end
+  for i = 1, 300 do f(12, i) g(12, i) end
+  print(f(12, 5), g(12, 5))
+  poke = function() for l = 3, 14 do if l % 4 == 0 then assert(debug.setlocal(l, 2, l + 0.5)) end end return 7 end
+  print(("%.1f"):format(g(12, 5)))
+  poke = function() assert(debug.setlocal(5, 2, "11")) return 7 end print(("%.1f"):format(g(12, 5)))
+  poke = function() assert(debug.setlocal(6, 2, {})) return 7 end print((pcall(g, 12, 5)))
+  poke = nil at = f print(f(12, 5), g(12, 5))
+  -- From outside, while a coroutine waits in the middle.
+  local function h(a, b) if a == 0 then return coroutine.yield(b) or b end local r = h(a - 1, b + 1) return r + b end
+  local function run(change, v) local co = coroutine.create(h) assert(coroutine.resume(co, 12, 5)) if change then assert(debug.setlocal(co, 5, 2, change)) end local ok, x = coroutine.resume(co, v) return ok, type(x) == "number" and ("%.1f"):format(x) end
+  for i = 1, 100 do run() end
+  print(run()) print(run(0.25)) print(run("3")) print(run(nil, 2.5)) print(run(nil, "4")) print((run({}))) print((run(nil, {})))
+end
+do -- Results of another type than the calls before gave, and of none.
+  local kind
+  local function w(n) if n < 1 then if kind == 1 then return 0.5 elseif kind == 2 then return "6" elseif kind == 3 then return nil elseif kind == 4 then return end return 1 end local a = w(n - 1) local b = w(n - 2) return a + b end
+  for i = 1, 200 do w(8) end
+  for k = 0, 4 do kind = k local ok, x = pcall(w, 9) print(ok, ok and ("%.1f"):format(x)) end kind = nil print(w(9))
+  -- Two closures of one function that call each other, and themselves.
+  local function make(k) local me, other me = function(n) if n < 1 then return k end local a = me(n - 2) local b = other(n - 1) return (a * 3 + b + k) % 1000 end return me, function(o) other = o end end
+  local p, sp = make(1) local q, sq = make(20) sp(q) sq(p) for i = 1, 100 do p(8) q(7) end print(p(12), q(12), p(3), q(3))
+  local s, ss = make(5) ss(s) for i = 1, 100 do s(8) end print(s(12)) ss(q) print(s(12))
+  -- The function is replaced on the way, or changes the caller's variables as upvalues.
+  local count = 0 local t function t(n) if n < 1 then count = count + 1 if count == 700 then t = function() return 1000 end end return 1 end local a = t(n - 1) return a + t(n - 2) end
+  print(t(9), t(9), t(9), t(9), t(9), t(9))
+  local function v(n, set) if set then set() end if n < 1 then return 1 end local x = 1 local a = v(n - 1, function() x = x + 0.5 end) return a + x end
+  for i = 1, 100 do v(6) end print(("%.1f"):format(v(20)))
+  local function two(n) if n < 1 then return 1, 2.5 end local a, b = two(n - 1) return b, a end for i = 1, 100 do two(9) end print(two(9)) print(two(10))
+  local function none(n) if n < 1 then count = count + 1 return end none(n - 1) none(n - 1) end for i = 1, 60 do none(6) end print(count)
+  local function deep(n) if n == 0 then return 0 end return (deep(n - 1)) + 1 end print(deep(15000))
+  local function gc(n) if n < 1 then collectgarbage() return {} end local k, a = { n }, gc(n - 1) a[#a + 1] = k[1] return a end for i = 1, 20 do gc(12) end print(table.concat(gc(12), " "))
+end

@@ -170,6 +170,8 @@ pub struct Jit {
     pub tausworthe: u64
     /// The program turned the compiler off; all code is to go.
     pub paused: bool
+    /// The last number in `Gen.passes`.
+    pub passes: u32
     pub stale: bool
     /// Switches to a suspended coroutine, and back to the thread that resumed the current one.
     pub resume_co: u64
@@ -193,7 +195,7 @@ pub struct Jit {
     pub t_flt: u64
 }
 
-pub fn Jit.new() -> Jit { Jit { off: false, used: 0, base: 0, heat: JIT_HEAT, enter: 0, exit: 0, chain: 0, place: 0, done: 0, chain_from: 0, resume: 0, special: 0, close: 0, capture: 0, next: 0, random: 0, tausworthe: 0, paused: false, stale: false, resume_co: 0, packed: false, unpack: 0, pack: 0, modulo: 0, newer: false, loose: false, yield_co: 0, tested: 0, oper: 0, object: 0, t_int: 0, t_flt: 0 } }
+pub fn Jit.new() -> Jit { Jit { off: false, used: 0, base: 0, heat: JIT_HEAT, enter: 0, exit: 0, chain: 0, place: 0, done: 0, chain_from: 0, resume: 0, special: 0, close: 0, capture: 0, next: 0, random: 0, tausworthe: 0, paused: false, passes: 0, stale: false, resume_co: 0, packed: false, unpack: 0, pack: 0, modulo: 0, newer: false, loose: false, yield_co: 0, tested: 0, oper: 0, object: 0, t_int: 0, t_flt: 0 } }
 
 /// Whether machine code has to follow Windows' rules for calls.
 priv fn win64() -> bool { std.os.target() is .Windows }
@@ -1394,6 +1396,9 @@ priv struct Gen {
     /// Where it calls itself: the place in `Vm.code` after that, the call's register `a` and how many results it wants, and
     /// the label of a jump that goes on there.
     selfs: Vec<(u64, u64, i64, u32)>
+    /// For each of `selfs`, what a call from there leaves in the new frame's `cdst`, where the call is in `code`, and the
+    /// label for coming back. With that number there the call was made by this very code, so the types are as it left them.
+    passes: Vec<(u32, u64, u32)>
     /// For each instruction, whether it surely calls the running function again, and register `a` needs no look.
     mine: Vec<bool>
     /// For each instruction, whether it is in no loop; and the registers that whole numbers are added to somewhere.
@@ -1989,7 +1994,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         old: h.flags & F_OLD != 0,
         tausworthe: vm.mode.binary,
         j: Asm.new((vm.jit.used + 63) & ~63u64), g: vm.jit
-        code: [], ks: [], first: h.code.to_u64(), pc: 0, regs, orig: [], way_in: [], call: [], inl: [], was: [], temps: regs, odd: [], stubs: [], deep: [], via: [], proto: p, redone: [], place: [], mm: vm.mm, traced: [], counts: [], own: false, entry: 0, begin: 0, kb: h.k.to_i64(), selfs: [], mine: [], once: [], summed: [], pool: [], held: (0, NONE.to_u64(), 0), joins: [], wants: [], brings: [], floors: []
+        code: [], ks: [], first: h.code.to_u64(), pc: 0, regs, orig: [], way_in: [], call: [], inl: [], was: [], temps: regs, odd: [], stubs: [], deep: [], via: [], proto: p, redone: [], place: [], mm: vm.mm, traced: [], counts: [], own: false, entry: 0, begin: 0, kb: h.k.to_i64(), selfs: [], passes: [], mine: [], once: [], summed: [], pool: [], held: (0, NONE.to_u64(), 0), joins: [], wants: [], brings: [], floors: []
         facts: [], shared: Vec.filled<bool>(256, false), seen: [], upvals: [], names: [], count: NONE.to_u64()
         params: h.params.to_u64(), flags: h.flags
         body: [], out: [], nups: vm.protos[p].nups.to_u64(), kids: [], bad: false
@@ -2117,10 +2122,15 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         let way = gen.j.here()
         if !cont { ins[i] = way }
         // Calls of itself come back right here.
+        let back: u64 = 0
         for k in 0..met.len() {
             let (pc, _, _, l) = gen.selfs[k]
-            if !cont && !met[k] && gen.way_in[i] && gen.first + gen.orig[i] == pc { gen.j.bind(l); met[k] = true }
+            if !cont && !met[k] && gen.way_in[i] && gen.first + gen.orig[i] == pc { gen.j.bind(l); met[k] = true; back |= 1 << k }
         }
+        // Known values are looked at again in any case.
+        let spanned = false
+        for k in 0..gen.spans.len() { if i > gen.spans[k].0 && i <= gen.spans[k].1 { spanned = true } }
+        for k in 0..met.len() { if back & (1 << k) != 0 && spanned { let l = gen.passes[k].2; gen.j.bind(l) } }
         // What is in memory stays there when these checks fail.
         let out = gen.out[i]
         gen.out[i] = UNSET
@@ -2139,6 +2149,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
             if t < ANY { gen.j.mi(false, X_CMP, RBP, rt(r), t.to_i64()); gen.leave(CC_NE) }
         }
         if !cont { let from_outside = gen.lead[i]; gen.j.bind(from_outside) }
+        for k in 0..met.len() { if !cont && back & (1 << k) != 0 && !spanned { let l = gen.passes[k].2; gen.j.bind(l) } }
         gen.load_homes()
         if gen.wants[i] != 0 { gen.j.ld(RAX, RBP, rb(gen.wants[i] - 1)) }
         let l = if cont { conts[e - n].1 } else { gen.body[i] }
@@ -2147,7 +2158,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         if gen.out[i] != UNSET { gen.raw.push((gen.out[i], i)) }
         gen.out[i] = out
     }
-    for k in 0..met.len() { if !met[k] { gen.j.bind(gen.selfs[k].3) } }
+    for k in 0..met.len() { if !met[k] { let l = gen.selfs[k].3; gen.j.bind(l); let l = gen.passes[k].2; gen.j.bind(l) } }
     gen.early = true
     gen.check_code()
     gen.early = false
@@ -2250,7 +2261,11 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         if Native.install(vm.jc[0], from, j.buf) == 0 { vm.jit.off = true; return }
     }
     for (pc, _, _, l) in gen.selfs { vm.backs.push((pc, at + gen.j.labels[l].to_u64())) }
+    for k in 0..gen.passes.len() { vm.backs.push((gen.selfs[k].0, at + gen.j.labels[gen.passes[k].2].to_u64())) }
 }
+
+/// More than any stack slot, which `cdst` has otherwise.
+priv const PASS: u32 = 0xe0000000
 
 /// Fills `Gen.selfs`, as far as the interpreter may come in after those calls. Two are enough for a return to look for.
 priv fn Vm.find_selfs(mut vm: Vm, mut s: Gen) {
@@ -2270,6 +2285,9 @@ priv fn Vm.find_selfs(mut vm: Vm, mut s: Gen) {
             if s.orig[to] != k + 1 || s.call[to] != 0 || !s.way_in[to] || s.facts[to * s.regs] == UNSEEN { continue }
             let l = s.j.label()
             s.selfs.push((s.first + k + 1, i_a(i).to_u64(), i_c(i).to_i64() - 1, l))
+            let l = s.j.label()
+            vm.jit.passes = (vm.jit.passes + 1) & 0xffffff
+            s.passes.push((PASS | vm.jit.passes, to, l))
             break
         }
     }
@@ -2583,6 +2601,14 @@ priv fn Gen.stub(mut s: Gen, f: u64, deep: bool) {
         s.j.stwi(R14, F_WANT, s.inl[x].want)
         for at in [F_CDST, F_SAVED, F_NRET] { s.j.stw(R14, at, RDX) }
         s.j.stwi(R14, F_KIND, K_LUA.to_i64() | C_CALL.to_i64() << 8 | (if s.inl[x].tail { FL_TAIL.to_i64() << 16 } else { 0 }))
+        let pass = if deep { s.pass_of(x, f) } else { 0 }
+        if pass != 0 {
+            // Another closure of the same function may be running this.
+            let other = s.j.label()
+            if s.inl[x].up == 0 { s.j.mi(false, X_CMP, R14, F_CL - FRAME_SIZE, s.inl[0].cl.to_i64()); s.j.jcc(CC_NE, other) }
+            s.j.stwi(R14, F_CDST, pass.to_i32().to_i64())
+            s.j.bind(other)
+        }
     }
     if deep { s.j.stw(R14, F_PC, RAX); s.j.far(0xe9, s.g.resume); return }
     s.j.far(0xe9, s.g.exit)
@@ -3319,11 +3345,20 @@ priv fn Gen.put_wide(mut s: Gen, base: u8, d: i64, x: u64, y: u64) {
 
 /// If the function returns the value just computed, which is in machine register `reg`, or else is `k`, and to a call
 /// in itself: does that, without storing it here first. Goes on for everything else.
-priv fn Gen.hand_back(mut s: Gen, a: u64, reg: u8, t: u32, k: u64) {
+priv fn Gen.hand_back(mut s: Gen, a: u64, reg: u8, t: u32, v: u64) {
     let next = s.pc + 1
     if s.selfs.len() == 0 || !s.once[s.pc] || s.call[s.pc] != 0 || next >= s.code.len() || s.call[next] != 0 { return }
     if i_op(s.code[next]) != OP_RETURN1 || i_a(s.code[next]).to_u64() != a { return }
     let slow = s.j.label()
+    for k in 0..s.selfs.len() {
+        if s.selfs[k].2 != 1 || !s.takes(k, t) { continue }
+        let other = s.j.label()
+        s.j.mi(false, X_CMP, R14, F_CDST, s.passes[k].0.to_i32().to_i64())
+        s.j.jcc(CC_NE, other)
+        s.give(reg, t, v)
+        s.drop(s.selfs[k].1, s.passes[k].2)
+        s.j.bind(other)
+    }
     s.j.m(0, false, 0x80, X_CMP, R14, F_CONT); s.j.b(C_CALL)
     s.j.jcc(CC_NE, slow)
     s.j.ldw(RCX, R14, F_CL)
@@ -3334,16 +3369,23 @@ priv fn Gen.hand_back(mut s: Gen, a: u64, reg: u8, t: u32, k: u64) {
         let other = s.j.label()
         s.j.mi(false, X_CMP, R14, F_PC - FRAME_SIZE, pc.to_i64())
         s.j.jcc(CC_NE, other)
-        if reg == NO_MACH { s.put_wide(RBP, rb(0) - 16, k, t.to_u64()) } else {
-            if t == INT { s.j.st(RBP, rb(0) - 16, reg) } else { s.j.m(0xf2, false, 0x0f11, reg, RBP, rb(0) - 16) }
-            s.j.stwi(RBP, rt(0) - 16, t.to_i64())
-        }
-        s.j.lea(R14, R14, -FRAME_SIZE)
-        s.j.lea(RBP, RBP, -(at.to_i64() + 1) * 16)
-        s.j.jmp(to)
+        s.give(reg, t, v)
+        s.drop(at, to)
         s.j.bind(other)
     }
     s.j.bind(slow)
+}
+/// Stores the only result for the caller.
+priv fn Gen.give(mut s: Gen, reg: u8, t: u32, v: u64) {
+    if reg == NO_MACH { s.put_wide(RBP, rb(0) - 16, v, t.to_u64()); return }
+    if t == INT { s.j.st(RBP, rb(0) - 16, reg) } else { s.j.m(0xf2, false, 0x0f11, reg, RBP, rb(0) - 16) }
+    s.j.stwi(RBP, rt(0) - 16, t.to_i64())
+}
+/// Back to the frame below, whose call was in register `at`, at `to`.
+priv fn Gen.drop(mut s: Gen, at: u64, to: u32) {
+    s.j.lea(R14, R14, -FRAME_SIZE)
+    s.j.lea(RBP, RBP, -(at.to_i64() + 1) * 16)
+    s.j.jmp(to)
 }
 priv const NO_MACH: u8 = 255
 
@@ -4285,6 +4327,39 @@ priv fn Gen.tail_call(mut s: Gen, i: u64, a: u64) {
 }
 
 /// A call of the running function itself: all about it is known.
+/// The same for the frame of pasted function `x`, when `f` makes a real call: if where `x` returns to expects no more
+/// of the registers below its call than is known there.
+priv fn Gen.pass_of(s: Gen, x: u64, f: u64) -> u32 {
+    let up = s.inl[x].up
+    if s.inl[x].tail || s.inl[x].proto != s.proto || s.inl[up].proto != s.proto || s.inl[x].cl != s.inl[0].cl || s.inl[up].cl != s.inl[0].cl { return 0 }
+    let base = if up == 0 { 0 } else { s.inl[up].a + 1 }
+    for k in 0..s.selfs.len() {
+        let (pc, at, want, _) = s.selfs[k]
+        if pc != s.inl[x].at + 1 || want != s.inl[x].want || base + at != s.inl[x].a { continue }
+        let to = s.passes[k].1
+        for i in 0..s.code.len() {
+            if s.call[i] != f || i_op(s.code[i]) != OP_CALL || !i_k(s.code[i]) || s.facts[i * s.regs] == UNSEEN { continue }
+            for r in 0..s.regs {
+                let t = s.facts[to * s.regs + r]
+                // What is in register `at` then is up to `Gen.takes`.
+                if t < ANY && r != at && (r > at || s.facts[i * s.regs + base + r] != t) { return 0 }
+            }
+        }
+        return s.passes[k].0
+    }
+    0
+}
+/// Whether the code after call `k` of `selfs` expects a result that may be of type `t`.
+priv fn Gen.takes(s: Gen, k: u64, t: u32) -> bool {
+    let f = s.facts[s.passes[k].1 * s.regs + s.selfs[k].1]
+    f == ANY || f.to_u32() == t
+}
+
+/// The number for the call at `pc`, if what comes after it is where `selfs` comes back to.
+priv fn Gen.pass(s: Gen) -> u32 {
+    if s.call[s.pc] == 0 { for (pass, to, _) in s.passes { if to == s.pc + 1 { return pass } } }
+    0
+}
 priv fn Gen.itself(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
     if !s.own || b == 0 { return }
     let mine = s.mine[s.pc]
@@ -4317,7 +4392,7 @@ priv fn Gen.itself(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.j.b(0x4c); s.j.b(0x03); s.j.b(0x0d); s.j.fix(l)
             s.j.st(RDI, 0, R9)
             s.put_wide(RDI, F_PC, s.inl[0].cl << 32, s.kb.to_u64() | n.to_u64() << 32)
-            s.put_wide(RDI, F_WANT, want.to_u64(), 0)
+            s.put_wide(RDI, F_WANT, want.to_u64() | s.pass().to_u64() << 32, 0)
             s.j.stwi(RDI, F_KIND, 0)
             s.j.mov(R14, RDI)
             s.j.mov(RBP, RSI)
@@ -4333,6 +4408,8 @@ priv fn Gen.itself(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
         s.j.stwi(RDI, F_NVAR, n)
         s.j.stwi(RDI, F_WANT, want)
         s.j.call_fields(RDI, C_CALL)
+        let pass = s.pass()
+        if pass != 0 { s.j.stwi(RDI, F_CDST, pass.to_i32().to_i64()) }
         s.j.mov(R14, RDI)
         s.j.mov(RBP, RSI)
     }
@@ -5403,6 +5480,15 @@ priv fn Gen.ret(mut s: Gen, a: u64, n: u64) {
     // Without extra arguments the function is right below its frame.
     let below = s.flags & F_VARARG == 0
     if below {
+        for i in 0..s.selfs.len() {
+            if s.selfs[i].2 != n.to_i64() || s.call[s.pc] != 0 || (n > 0 && !s.takes(i, s.fact(a))) { continue }
+            let next = s.j.label()
+            s.j.mi(false, X_CMP, R14, F_CDST, s.passes[i].0.to_i32().to_i64())
+            s.j.jcc(CC_NE, next)
+            for k in 0..n { s.put_val(.Reg(a + k), RBP, rb(k) - 16, rt(k) - 16) }
+            s.drop(s.selfs[i].1, s.passes[i].2)
+            s.j.bind(next)
+        }
         // The usual case: back to a call that wants just these.
         s.j.m(0, false, 0x80, X_CMP, R14, F_CONT); s.j.b(C_CALL)
         s.j.jcc(CC_NE, call)
