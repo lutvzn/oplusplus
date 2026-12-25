@@ -6,11 +6,13 @@ flags="-O2 -march=x86-64-v2 -std=gnu11 -Wall"; c="native/sys.c native/capi.c nat
 case $(uname) in
   Darwin) libs="-lm"; lua="-DLUA_USE_POSIX -DLUA_USE_DLOPEN" ;;
   *) os=windows; exe=.exe; skip='/closing a file while using it/,/^end/{/^end/!d}'; lua=; null='"NUL"'
-     libs="-fms-runtime-lib=dll -fuse-ld=lld -Wl,/STACK:8388608 -lkernel32 -lsynchronization -lbcrypt -lws2_32 -llegacy_stdio_definitions" ;;
+     # Microsoft's part of the C library goes into the program, as not every PC has it; the rest is in Windows itself.
+     libs="-fms-runtime-lib=static -fuse-ld=lld -Wl,/STACK:8388608,/NODEFAULTLIB:msvcrt.lib,/NODEFAULTLIB:libucrt.lib,/DEFAULTLIB:ucrt.lib -lkernel32 -lsynchronization -lbcrypt -lws2_32 -llegacy_stdio_definitions" ;;
 esac
 for b in opp opp-eager; do clang $flags out/cross/$os-$b.o $c -o out/$b$exe $libs || exit 1; done
 cp -r "$src" "$W/lua"; (cd "$W/lua" && clang -O2 -std=gnu99 $lua $(ls ./*.c | grep -vE '/(onelua|ltests)\.c$') -o "$root/out/lua$exe" $([ $os = macos ] && echo -lm)) || exit 1
 fail() { echo "FAIL $*"; bad=1; }
+[ $os = macos ] || ! grep -aqi 'vcruntime140' out/opp.exe || fail "opp.exe needs vcruntime140.dll"
 
 (cd "$src/testes" && cp -r . "$W/src"); (cd "$W/src" && for f in *.lua; do
   # Not all of them are UTF-8, neither system has /dev/full, and Windows no /dev/zero.

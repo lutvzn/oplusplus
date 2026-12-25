@@ -66,3 +66,10 @@ jobs:
       - name: Get Lua
         run: git clone -q https://github.com/lua/lua ../lua && git -C ../lua checkout -q febad3d2
       - run: tests/port.sh ../lua
+      # What a release has for this system.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opp-${{ matrix.os }}
+          path: |
+            out/opp
+            out/opp.exe
