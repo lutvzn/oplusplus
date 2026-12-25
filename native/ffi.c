@@ -115,8 +115,31 @@ static void loop_text(uint64_t *c) {
   }
   c[0] = id;
 }
+/* The number that the `c[2]` bytes at `c[1]` say: a float if `c[3]`, else an integer. NaN or INT64_MIN if they are not simply that.
+   Up to 15 digits and a division are exact enough to give the nearest float. */
+static void loop_num(uint64_t *c) {
+  static const double ten[] = { 1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15 };
+  const uint8_t *p = (const uint8_t *)(uintptr_t)c[1], *e = p + c[2];
+  int64_t m = 0; uint32_t digits = 0, part = 0, dot = 0, neg = 0;
+  c[0] = c[3] ? 0x7ff8000000000000u : (uint64_t)1 << 63;
+#define SPACE(x) ((x) == ' ' || ((x) >= 9 && (x) <= 13))
+  while (p < e && SPACE(*p)) p++;
+  while (p < e && SPACE(e[-1])) e--;
+#undef SPACE
+  if (p < e && (*p == '-' || *p == '+')) neg = *p++ == '-';
+  for (; p < e; p++) {
+    if (*p == '.' && !dot) { dot = 1; continue; }
+    if (*p < '0' || *p > '9' || ++digits > 15) return;
+    m = m * 10 + (*p - '0'); part += dot;
+  }
+  if (!digits || dot != c[3]) return;
+  if (!dot) { c[0] = (uint64_t)(neg ? -m : m); return; }
+  double v = (double)m / ten[part];
+  if (neg) v = -v;
+  memcpy(c, &v, 8);
+}
 uint64_t opp_b_at(uint32_t which) {
-  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text };
+  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text, loop_num };
   return (uint64_t)(uintptr_t)all[which];
 }
 

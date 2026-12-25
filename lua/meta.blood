@@ -244,6 +244,14 @@ pub fn Vm.arith(mut vm: Vm, op: u8, a: Value, b: Value, dst: u64, oa: i64, ob: i
         return
     }
     if (if vm.mode.old && vm.old_here() { old_arith(op, a, b) } else { raw_arith(op, a, b) }) is .Some(v) { vm.put(dst, v); return }
+    if (a.tag == STR || b.tag == STR) && (op <= MUL || op == DIV) && (a.tag == STR || a.is_num()) && (b.tag == STR || b.is_num()) {
+        // What the strings' own metamethod does, without a call.
+        let m = vm.metamethod(if a.tag == STR { a } else { b }, M_ARITH + op.to_u64())
+        if m.tag == NAT && m.bits == (N_ARITH + op.to_u32()).to_u64() {
+            let (x, y) = (vm.to_num(a), vm.to_num(b))
+            if (if vm.mode.old { old_arith(op, x, y) } else { raw_arith(op, x, y) }) is .Some(v) { vm.put(dst, v); return }
+        }
+    }
     if vm.c_arith(op, a, b, dst)? { return }
     let m = vm.metamethod(a, M_ARITH + op.to_u64())
     if m.is_nil() { m = vm.metamethod(b, M_ARITH + op.to_u64()) }

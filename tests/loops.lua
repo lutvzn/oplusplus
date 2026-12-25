@@ -825,3 +825,268 @@ do -- ways through a loop that begin inside functions which it calls, some of th
   for y = 1, 200 do for x = 1, 40 do for i = 1, 30 do n = n + 1 if y < 60 and i > x % 2 then break end end end end
   print(n)
 end
+-- Leaving a loop inside a function that it called, now and then: on in that function's own code.
+do
+    local out = {}
+    local function log(x) out[#out + 1] = tostring(x):gsub("[^%s:]*:%d+: ?", "") end
+    local mt = {}
+    mt.__index = function(t, k) if k % 97 == 0 then return -k end return k + t.x end
+    mt.__add = function(a, b) if b % 101 == 0 then return a.x end return a.x + b end
+    mt.__lt = function(a, b) if b.x % 89 == 0 then return true end return a.x < b.x end
+    mt.__le = function(a, b) if b.x % 83 == 0 then return false end return a.x <= b.x end
+    mt.__eq = function(a, b) if b.x % 79 == 0 then return true end return a.x == b.x end
+    mt.__call = function(self, a, b) if a % 73 == 0 then return b, a end return a, b end
+    mt.__newindex = function(t, k, v) if k % 71 == 0 then t.x = v % 5 end end
+    local o, p = setmetatable({ x = 5 }, mt), setmetatable({ x = 0 }, mt)
+    local s, n = 0, 0
+    for i = 1, 3000 do
+        s = s + o[i] + (o + i)
+        p.x = i % 10 + (i % 5) * 89
+        if o < p then n = n + 1 end
+        if o <= p then n = n + 2 end
+        if not (o == p) then n = n + 4 end
+        local a, b, c = o(i, 1)
+        s = s + a * 2 + b + (c == nil and 1 or 0)
+        o[-i] = i
+    end
+    log(s) log(n) log(o.x)
+
+    local function inner(i, ...) if i % 61 == 0 then return select("#", ...), ... end return i end
+    local function tail(i, a, b) if i % 59 == 0 then a = a + b end return inner(i, a, b) end
+    local function outer(i) local x, y, z = tail(i, 1.5, i) if i % 53 == 0 then return z, y end return x, y, z end
+    s = 0
+    for i = 1, 4000 do local x, y, z = outer(i) s = s + (x or 1) + (y or 2) * 2 + (z or 3) * 3 end
+    log(s)
+
+    local function many(i) if i % 67 == 0 then return i, i, i end return i end
+    n = 0
+    for i = 1, 3000 do local t = { many(i) } n = n + #t end
+    log(n)
+
+    -- Errors and what a traceback shows from there.
+    local function bad(i) if i % 700 == 699 then error("at " .. i) end return i end
+    local function mid(i) local v = bad(i) return v + 1 end
+    local function run(from) local q = 0 for i = from, 3000 do q = q + mid(i) end return q end
+    for from = 1, 2101, 700 do
+        log(select(2, pcall(run, from)))
+        local _, tb = xpcall(run, function(m) return m .. debug.traceback("", 2):gsub("^%s*stack traceback:", ""):match("^[^\n]*\n[^\n]*\n[^\n]*\n") end, from)
+        log(tb:gsub("[^%s:]*:%d+: ?", ""):match("^[^\n]*\n%s*%S+ %S+ %S+"))
+    end
+
+    -- A deeper stack than there is room for, and collections in between.
+    local function deep(i, k) if k == 0 then return { i } end local t = deep(i, k - 1) return t end
+    local function go(i) if i % 500 == 0 then return deep(i, 3000)[1] end return i end
+    s = 0
+    for i = 1, 2500 do s = s + go(i) end
+    log(s)
+    local function over(k) return 1 + over(k + 1) end
+    local function maybe(i) if i == 900 then return over(1) end return i end
+    local ok, e = pcall(function() for i = 1, 1000 do s = s + maybe(i) end end)
+    log(ok) log(e:match("stack overflow"))
+
+    -- In a coroutine, which waits in the middle of such a function.
+    local function w(i) if i % 43 == 0 then return coroutine.yield(i) end return i end
+    local co = coroutine.wrap(function() local q = 0 for i = 1, 3000 do q = q + w(i) end return "end", q end)
+    n = 0
+    while true do local v, q = co(2) if v == "end" then log(q) break end n = n + v end
+    log(n)
+    print("framed", table.concat(out, " "))
+end
+-- NaN that turns up while a loop runs is still not equal to itself.
+do
+    local function bad(n, d)
+        local a, b, c, e = 0, 0, 0, 0
+        for i = 1, n do
+            local x = (d - i) - i
+            if x ~= x then a = a + 1 end
+            if x == x then b = b + 1 end
+            if not (x <= x) then c = c + 1 end
+            if x >= x then e = e + 1 end
+            d = d * 1e10
+            if i % 60 == 0 then d = d - d end
+        end
+        return a .. " " .. b .. " " .. c .. " " .. e
+    end
+    local function isnan(x) return x ~= x end
+    local function same(x) if x == x then return x end return "none" end
+    local function calls(n, d)
+        local k, m = 0, 0
+        for i = 1, n do
+            local t = { d - i }
+            if isnan(t[1]) then k = k + 1 end
+            if same(t[1]) == "none" then m = m + 1 end
+            d = d * 1e10
+            if i % 60 == 0 then d = d - d end
+        end
+        return k .. " " .. m
+    end
+    print("nan", bad(300, 3), bad(300, 2 ^ 53), bad(50, 1), calls(300, 3), calls(300, 5))
+end
+
+-- Text used as numbers in loops, whole ones and decimals, and some that are not so simple.
+do
+    local function show(x) return x == nil and "nil" or type(x) == "number" and string.format("%.17g", x) or tostring(x) end
+    local kinds = {
+        { "1", "22", "-333", " 4444 ", "\t+5\n", "000123", "123456789012345", "-0" },
+        { "1.5", ".25", "-3.", "+0.1", " 2.675 ", "123456.789012345", "-0.0", "00.10", "9.999999999999" },
+        { "7", "1.25", "0x10", "1e3", "12345678901234567890", "9007199254740993", "-1e-3", "3.14159265358979312" },
+    }
+    for which, list in ipairs(kinds) do
+        local a, b, c, d, e = 0, 0, 0, 0, 0
+        for i = 1, 600 do
+            local s = list[i % #list + 1]
+            a = a + s
+            b = b + s * 2 - s / 4
+            c = c + tonumber(s)
+            d = d + (3 - s) * s
+            local part = ("[" .. s .. "]"):sub(2, -2)
+            e = e + part + tonumber(part)
+        end
+        print("texts", which, show(a), show(b), show(c), show(d), show(e))
+    end
+    -- One that is none, late.
+    local list, n = {}, 0
+    for i = 1, 300 do list[i] = i % 100 == 99 and "1x" or tostring(i) end
+    for i = 1, 300 do if tonumber(list[i]) == nil then n = n + i end end
+    print("none", n)
+    print(pcall(function() local x = 0 for i = 1, 300 do x = x + list[i] end end))
+    for _, s in ipairs { "", " ", "-", ".", "+.", "1 2", "1.2.3", "--1", "1_", "\0", "5\0" } do
+        for i = 1, 200 do list[i] = i == 190 and s or "8" end
+        local x, y = 0, 0
+        for i = 1, 200 do local v = tonumber(list[i]) if v then x = x + v else y = y + 1 end end
+        io.write(x, " ", y, " ")
+    end
+    print()
+    local s, words = 0, "12,7.5,100,3,44,0.5,"
+    for r = 1, 100 do local at = 1 while true do local to = words:find(",", at, true) if not to then break end s = s + words:sub(at, to - 1) at = to + 1 end end
+    print("split", s)
+end
+
+-- The strings' own operators can be changed while a loop runs.
+do
+    local mt = getmetatable("")
+    local add = mt.__add
+    local list, x = {}, 0
+    for i = 1, 400 do list[i] = tostring(i) end
+    for i = 1, 400 do
+        if i == 300 then mt.__add = function(a, b) return 1 end end
+        x = x + list[i]
+    end
+    mt.__add = add
+    print("own operators", x)
+    for i = 1, 400 do if i == 350 then mt.__add = nil end if i < 350 then x = x + list[i] end end
+    print(x, pcall(function() return 1 + "1" end))
+    mt.__add = add
+end
+
+-- Functions that call themselves, also at the end and with fewer or more arguments than they have.
+do
+    local function ack(m, n)
+        if m == 0 then return n + 1 end
+        if n == 0 then return ack(m - 1, 1) end
+        return ack(m - 1, (ack(m, n - 1)))
+    end
+    local function few(n, a, b, c)
+        if n == 0 then return tostring(a) .. tostring(b) .. tostring(c) end
+        if n % 3 == 0 then return few(n - 1, n) end
+        if n % 3 == 1 then return few(n - 1, a, n, n, n, n) end
+        local x, y = few(n - 1, a, b)
+        return x, y
+    end
+    local function sum(n) if n == 0 then return 0, "end" end local s, e = sum(n - 1) return s + n, e end
+    print("itself", ack(2, 60), few(50), few(51), few(52), sum(150))
+    -- The same function made twice, with other upvalues.
+    local function make(k)
+        local other
+        local function f(n, g) if n <= 0 then return k end if n % 2 == 0 then return f(n - 1, g) + k end return g(n - 1, f) + 1 end
+        return f
+    end
+    local f, g = make(2), make(5)
+    for i = 1, 60 do f(i, g) end
+    print(f(41, g), g(41, f), f(40, f), g(3, g))
+    -- The name gets another function on the way.
+    local h
+    h = function(n) if n == 5 then h = function(m) return m * 1000 end end if n == 0 then return 0 end return 1 + h(n - 1) end
+    local keep = h
+    for i = 1, 100 do h = keep h(4) end
+    h = keep print(h(9))
+    local d = 0
+    local function deep(n) d = d + 1 return 1 + deep(n + 1) end
+    for i = 1, 2 do d = 0 local ok, e = pcall(deep, 1) print(ok, (tostring(e):find("stack overflow", 1, true)) ~= nil, d > 1000) end
+    local function wrong(n) if n == 0 then return nil + 1 end return 1 + wrong(n - 1) end
+    for i = 1, 60 do pcall(wrong, 3) end
+    print((select(2, pcall(wrong, 3)):gsub("^[^:]*:%d+: ", "")))
+end
+
+-- Sums and products that stay small for sure, or only seem to.
+do
+    local function show(...) local t = { ... } for i = 1, #t do t[i] = string.format("%.17g", t[i]) end return table.concat(t, " ") end
+    local function f(n, a, b)
+        local c, d, e, g, h = 1, 1, 0, a % 8, 0
+        for i = 1, n do
+            c = c % 1024 + 1
+            d = c * 3 + d % 7
+            e = e + d * 1000003
+            g = g % 1000 * 1000000007 + 5
+            h = h % 9007199254740991 * 3 + b
+            if g % 2 == 0 then a = a + g * 100000 else a = a - g * 90000 end
+        end
+        return show(a, c, d, e, g, h)
+    end
+    print("bounds", f(100, 3, 1)) print(f(2000, 4, 7)) print(f(300, 2 ^ 52, 2 ^ 52)) print(f(300, -5, -2 ^ 51))
+    local function long(n, x)
+        local a, b, c, d = x, x, x, x
+        for i = 1, n do
+            a = a % 65536 + b % 65536 + c % 65536 + d % 65536 + a % 7 + b % 7 + c % 7 + d % 7 + a % 9 + b % 9 + c % 9 + d % 9
+                + a % 11 + b % 11 + c % 11 + d % 11 + a % 13 + b % 13 + c % 13 + d % 13 + i % 5 + i % 6 + i % 8 + i % 10
+            b = a * 65536 % 1000003 * 1000003 % 998244353
+            c = b * 4194304 + a
+            d = c % 100 * c % 1000003
+        end
+        return show(a, b, c, d)
+    end
+    print(long(200, 1)) print(long(500, 2 ^ 40)) print(long(500, 12345678901))
+    local t = {}
+    for i = 1, 300 do t[i] = (i % 7) * 10000000000000 end
+    for i = 1, 300 do t[i] = t[i] + (i % 9) * 8796093022207 end
+    local s = 0
+    for i = 1, 300 do s = s + t[i] end
+    print(show(s, t[1], t[62], t[125], t[299]))
+end
+
+-- Sums that stay below 2^46 while a loop is compiled and grow beyond it later, in the loop and on ways out of it.
+do
+    local function doubling(m, len)
+        local p, cm = {}, math.ceil(m / 50)
+        for i = 0, cm do p[i] = (2 ^ 50) - 1 end
+        local count, idx, bit = 0, 2, 2
+        for i = 2, m do
+            local r = p[idx] / bit
+            if r - math.floor(r) >= 0.5 then
+                local kidx, kbit = idx, bit
+                for k = i + i, m, i do
+                    kidx = kidx + i
+                    while kidx >= cm do kidx = kidx - cm; kbit = kbit + kbit end
+                    local x = p[kidx]
+                    local r = x / kbit
+                    if r - math.floor(r) >= 0.5 then p[kidx] = x - kbit * 0.5 end
+                end
+                count = count + 1
+            end
+            idx = idx + 1
+            if idx >= cm then idx = 0; bit = bit + bit end
+        end
+        return count
+    end
+    print("tighter", doubling(640, 1), doubling(20000, 1), doubling(160000, 1), doubling(80000, 1))
+    local function grow(n, x, step)
+        local a, b, odd = x, 1, 0
+        for i = 1, n do
+            a = a + b * 3 + step
+            if a % 2 == 1 then odd = odd + a; b = b + step else b = b + 1 end
+            if i % 5 == 0 then odd = odd % 1000003 end
+        end
+        return string.format("%.17g %.17g %.17g", a, b, odd)
+    end
+    print(grow(1000, 1, 3), grow(5000, 5, 2 ^ 30 + 1), grow(300, 2 ^ 45, 2 ^ 38 + 1), grow(400, 2 ^ 46 - 2 ^ 12, 7))
+end

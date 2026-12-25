@@ -198,9 +198,13 @@ pub struct Trace {
     pub unit: u64
     /// In the old modes, the slots with the index of a loop around it: see `small_loop`.
     pub index: Vec<u64>
+    /// What `most` has found out so far.
+    pub bounds: Vec<u64>
+    /// Whether a sum or product was beyond 2^46.
+    pub big: bool
 }
 
-pub fn Trace.new() -> Trace { Trace { on: false, head: 0, base: 0, depth: 0, ir: [], last: [], prev: [], snaps: [], now: [], levels: [], pc: 0, open: 0, wait: 0, want: 0, why: "", loop_at: 0, from: 0, own: true, protos: [], inner: [], sure: [], ahead: (0, 0), floats: [], lost: NONE.to_u64(), old: false, mixed: false, nested: false, rounds: [], choice: 0, fixed: [], unit: 16, index: [] } }
+pub fn Trace.new() -> Trace { Trace { on: false, head: 0, base: 0, depth: 0, ir: [], last: [], prev: [], snaps: [], now: [], levels: [], pc: 0, open: 0, wait: 0, want: 0, why: "", loop_at: 0, from: 0, own: true, protos: [], inner: [], sure: [], ahead: (0, 0), floats: [], lost: NONE.to_u64(), old: false, mixed: false, nested: false, rounds: [], choice: 0, fixed: [], unit: 16, index: [], bounds: [], big: false } }
 
 priv fn guards(op: u8) -> bool { op == IR_QUIET || op == IR_GONE || op == IR_CDATA || op == IR_TRUNC || op == IR_FITS || op == IR_SLOT || (op >= IR_LT && op <= IR_META) || op == IR_LOAD || op == IR_UP || op == IR_PROTO || op == IR_LOOP || op == IR_LINK || op == IR_PUSH || op == IR_CAP || op == IR_BOUND || op == IR_AMONG || op == IR_OFS || op == IR_THERE || op == IR_NODES || op == IR_WITHIN || op == IR_BASE || op == IR_DEPTH || op == IR_LEN || op == IR_SETUP || op == IR_FLOOR || op == IR_CEIL || op == IR_FIND || (op >= IR_STEP && op <= IR_KEY) }
 
@@ -224,7 +228,11 @@ fn Trace.raw(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
 }
 
 /// Function `op` of the `bit` library, for whole numbers; 0 if there are too few.
-fn Trace.bit(mut t: Trace, op: u32, args: Vec<u32>) -> u32 {
+fn Trace.bit(mut t: Trace, op: u32, given: Vec<u32>) -> u32 {
+    // All of these only look at the lower 32 bits, so what is given need not have been cut to them.
+    let args: Vec<u32> = []
+    for r in given { let y = t.ir[r]; args.push(if y.op == IR_BIT && y.k == 0 { y.a } else { r }) }
+    if op >= 5 && op <= 9 && args.len() > 1 { args[1] = given[1] }
     let x = args[0]
     if op == 1 { let ones = t.k(Value.int(-1)); x = t.emit(IR_XOR, INT, x, ones, 0) }
     if op >= 2 && op <= 4 { for i in 1..args.len() { x = t.emit(if op == 2 { IR_AND } else if op == 3 { IR_OR } else { IR_XOR }, INT, x, args[i], 0) } }
@@ -330,7 +338,7 @@ fn Trace.emit(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
         IR_SLEN if x.op == IR_SNEW => return t.ir[x.b].b,
         // A new table is not any that was there before.
         IR_NE if ty == 0 && a != b && (x.op == IR_NEW || y.op == IR_NEW) => return 0,
-        IR_EQ if a == b => return 0,
+        IR_EQ if a == b && ty != FLT => return 0,
         IR_EQ | IR_PROTO if op == IR_EQ && x.op == IR_K && y.op == IR_K => { t.stop("never equal"); return 0 }
         IR_NODE | IR_LACKS if x.op == IR_NEW => {
             let i = t.ir.len()
@@ -467,7 +475,7 @@ fn Vm.rec_fits(mut vm: Vm, x: u32, v: Value) {
     if !small(v.bits) { vm.tr.stop("too big for a list"); return }
     let y = vm.tr.ir[x]
     // What comes from a list fits.
-    if y.op != IR_K && y.op != IR_BYTE && !(y.op == IR_LOAD && vm.tr.ir[y.a].op == IR_ELEM) { let _ = vm.tr.emit(IR_FITS, 0, x, 0, 0) }
+    if y.op != IR_K && vm.tr.most(x, 0) >= 1 << 46 && !(y.op == IR_LOAD && vm.tr.ir[y.a].op == IR_ELEM) { let _ = vm.tr.emit(IR_FITS, 0, x, 0, 0) }
 }
 
 fn Trace.get(mut t: Trace, slot: u64, v: Value) -> u32 {
@@ -570,31 +578,40 @@ fn Vm.rec_own(mut vm: Vm, r: u32, id: u64, key: u64) -> u32 {
     vm.tr.emit(IR_LOAD, v.tag, n, 0, 0)
 }
 
-/// How many bits a whole number can have, without the sign: 53 for one that was looked at.
+/// Whole numbers in the old modes are no larger than this; no smaller bound is known for one that was looked at.
+pub const ANY_INT: u64 = 1 << 53
+/// The largest that whole number `r` can be, without the sign. What holds for the first round of a loop holds for all: it
+/// starts from any numbers, and the others do the same with what it leaves.
 @overflow(wrap)
-fn Trace.size(t: Trace, r: u32, depth: u64) -> u64 {
+pub fn Trace.most(mut t: Trace, r: u32, depth: u64) -> u64 {
+    while t.bounds.len() < t.ir.len() { t.bounds.push(NONE.to_u64()) }
+    if t.bounds[r] != NONE.to_u64() { return t.bounds[r] }
+    if depth > 20 { return ANY_INT }
     let x = t.ir[r]
-    if x.op == IR_K { return 64 - (if x.k.to_i64() < 0 { 0 - x.k } else { x.k }).leading_zeros() }
-    if depth > 4 { return 53 }
-    match x.op {
-        IR_SLEN | IR_LEN | IR_ALEN => 40,
-        IR_SLOT => { for s in t.index { if s == x.k { return 50 } }; 53 }
-        IR_BIT => 32,
+    let m = match x.op {
+        IR_K => std.num.min(if x.k.to_i64() < 0 { 0 - x.k } else { x.k }, 1 << 62),
+        IR_SLEN | IR_LEN | IR_ALEN => 1u64 << 40,
+        IR_SLOT => { let m = ANY_INT; for s in t.index { if s == x.k { m = 1 << 50 } }; m }
+        IR_BIT => 1u64 << 32,
         // Larger ones are floats in a list, see `Value.pack`.
-        IR_LOAD if t.unit == 8 && t.ir[x.a].op == IR_ELEM => 46,
-        IR_BYTE => 8,
-        IR_AND if t.byte_like(x.a) || t.byte_like(x.b) => 31,
-        IR_MOD if t.ir[x.b].op == IR_K => t.size(x.b, depth),
-        IR_IDIV => t.size(x.a, depth + 1),
-        IR_ADD | IR_SUB | IR_MUL if x.t.to_u32() == INT => std.num.min(53, t.sized(x.op, x.a, x.b, depth + 1)),
-        _ => 53,
+        IR_LOAD if t.unit == 8 && t.ir[x.a].op == IR_ELEM => 1u64 << 46,
+        IR_BYTE => 255u64,
+        IR_AND if t.byte_like(x.b) => t.ir[x.b].k,
+        IR_AND if t.byte_like(x.a) => t.ir[x.a].k,
+        IR_MOD if x.t.to_u32() == INT && t.ir[x.b].op == IR_K => t.most(x.b, depth + 1),
+        IR_IDIV => t.most(x.a, depth + 1),
+        IR_ADD | IR_SUB | IR_MUL if x.t.to_u32() == INT => std.num.min(ANY_INT, t.reach(x.op, x.a, x.b, depth + 1)),
+        _ => ANY_INT,
     }
+    t.bounds[r] = m
+    m
 }
-/// The same for the sum, difference or product of two. More than 53 also stands for a product that may be -0.
-fn Trace.sized(t: Trace, op: u8, a: u32, b: u32, depth: u64) -> u64 {
-    let (m, n) = (t.size(a, depth), t.size(b, depth))
-    if op != IR_MUL { return std.num.max(m, n) + 1 }
-    if (t.ir[a].op == IR_K && t.ir[a].k.to_i64() > 0) || (t.ir[b].op == IR_K && t.ir[b].k.to_i64() > 0) { m + n } else { 64 }
+/// The same for the sum, difference or product of two. More than `ANY_INT` also stands for a product that may be -0.
+pub fn Trace.reach(mut t: Trace, op: u8, a: u32, b: u32, depth: u64) -> u64 {
+    let (m, n) = (t.most(a, depth), t.most(b, depth))
+    if op != IR_MUL { return m + n }
+    if !((t.ir[a].op == IR_K && t.ir[a].k.to_i64() > 0) || (t.ir[b].op == IR_K && t.ir[b].k.to_i64() > 0)) { return ANY_INT + 1 }
+    if m != 0 && n > ANY_INT / m { ANY_INT + 1 } else { m * n }
 }
 fn Vm.rec_arith(mut vm: Vm, op: u8, x0: u32, y0: u32) -> u32 {
     let x = x0; let y = y0
@@ -602,7 +619,7 @@ fn Vm.rec_arith(mut vm: Vm, op: u8, x0: u32, y0: u32) -> u32 {
     if (tx != INT && tx != FLT) || (ty != INT && ty != FLT) { vm.tr.stop("operator on something else"); return 0 }
     if tx == INT && ty == INT && op != IR_DIV {
         // `k` = 1: leaves where `old_arith` gives a float.
-        let check = vm.mode.old && vm.old_here() && (op == IR_ADD || op == IR_SUB || op == IR_MUL) && vm.tr.sized(op, x, y, 0) > 53
+        let check = vm.mode.old && vm.old_here() && (op == IR_ADD || op == IR_SUB || op == IR_MUL) && vm.tr.reach(op, x, y, 0) > ANY_INT
         return vm.tr.emit(op, INT, x, y, if check { 1 } else { 0 })
     }
     if tx == INT { x = vm.tr.emit(IR_FLOAT, FLT, x, 0, 0) }
@@ -623,7 +640,8 @@ fn Vm.rec_cmp(mut vm: Vm, op0: u8, x0: u32, y0: u32, yes: bool) {
     }
     // `b` = 1: the opposite of the comparison, which for NaN is not another comparison.
     let op = if yes { op0 } else { match op0 { IR_LT => IR_GE, IR_LE => IR_GT, IR_GT => IR_LE, IR_GE => IR_LT, IR_EQ => IR_NE, _ => IR_EQ } }
-    if op == IR_EQ && x == y { return }
+    // NaN is not equal to itself.
+    if op == IR_EQ && x == y && (t == INT || vm.tr.ir[x].op == IR_FLOAT) { return }
     let _ = vm.tr.emit(op, t, x, y, if yes { 0 } else { 1 })
 }
 
@@ -1073,7 +1091,7 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
             else if mixed { rx = vm.rec_float(rx); rn = vm.rec_float(rn); rs = vm.rec_float(rs) }
             if vm.mode.old && vm.old_here() && x.tag == INT {
                 if !small_loop(x.as_int(), n.as_int(), 3) { vm.tr.stop("loop over large numbers"); return }
-                for r in [rx, rn] { if vm.tr.size(r, 0) > 46 { let _ = vm.tr.emit(IR_FITS, 0, r, 0, 0) } }
+                for r in [rx, rn] { if vm.tr.most(r, 0) >= 1 << 46 { let _ = vm.tr.emit(IR_FITS, 0, r, 0, 0) } }
             }
             // A step that is no constant still has to go the same way.
             let fixed = x.tag == FLT || step.bits.to_i64() < 0 || vm.tr.ir[rs].op == IR_K
@@ -1379,7 +1397,7 @@ fn Vm.rec_event(mut vm: Vm, ev: u64, f: Frame, o: u64, x: Value, rx: u32, y: Val
     true
 }
 /// The same for an instruction that calculates; false if it is one with numbers.
-fn Vm.rec_operator(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) -> bool {
+fn Vm.rec_operator(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) -> bool needs { Native } {
     let op = i_op(i)
     let b = i_rb(i).to_u64(); let c = i_rc(i).to_u64()
     let own = op >= OP_ADD
@@ -1387,10 +1405,26 @@ fn Vm.rec_operator(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) -> bool {
     let x = vm.at(abs + b)
     let y = if own { vm.at(abs + c) } else if op == OP_ADDI { Value.int(if how == SUB { 0 - i_sc(i) } else { i_sc(i) }) } else { vm.k[f.kb.to_u64() + i_c(i)] }
     let wide = x.tag == UDATA || y.tag == UDATA
-    if x.tag != TAB && y.tag != TAB && !wide { return false }
+    let texts = !wide && x.tag != TAB && y.tag != TAB
+    if texts && x.tag != STR && y.tag != STR { return false }
     let rx = vm.tr.get(o + b, x)
     let ry = if own { vm.tr.get(o + c, y) } else { vm.tr.k(y) }
     if !own && i_x(i) & 0x80 != 0 { let z = x; x = y; y = z; let rz = rx; rx = ry; ry = rz }
+    if texts {
+        let op = if how == ADD { IR_ADD } else if how == SUB { IR_SUB } else if how == MUL { IR_MUL } else if how == DIV { IR_DIV } else { 0u8 }
+        let (nx, ny) = (vm.to_num(x), vm.to_num(y))
+        if op == 0 || nx.is_nil() || ny.is_nil() { vm.tr.stop("operator on a string"); return true }
+        let (m, rm) = vm.rec_method(if x.tag == STR { x } else { y }, if x.tag == STR { rx } else { ry }, M_ARITH + how.to_u64())
+        if m.tag != NAT || m.bits != (N_ARITH + how.to_u32()).to_u64() { vm.tr.stop("operator on a string"); return true }
+        let km = vm.tr.k(m)
+        let _ = vm.tr.emit(IR_EQ, 0, rm, km, 0)
+        rx = vm.rec_number(x, rx)
+        ry = vm.rec_number(y, ry)
+        if !vm.tr.on { return true }
+        let r = vm.rec_nums(op, nx, rx, ny, ry)
+        vm.tr.set(o + i_a(i).to_u64(), r)
+        return true
+    }
     if wide && vm.wide_of(x, y) == 0 && (vm.steps(x) == 0 || !y.is_num()) {
         if !vm.rec_event(M_ARITH + how.to_u64(), f, o, x, rx, y, ry, C_STORE, (o + i_a(i).to_u64()).to_u32()) { vm.tr.stop("operator on C data") }
         return true
@@ -1407,13 +1441,49 @@ fn Vm.rec_num(mut vm: Vm, op: u8, i: u64, o: u64, abs: u64, k: Value) {
     let x = vm.tr.get(o + i_rb(i).to_u64(), v)
     let y = if k.is_nil() { vm.tr.now[o + i_rc(i).to_u64()] } else { vm.tr.k(k) }
     let w = if k.is_nil() { vm.at(abs + i_rc(i).to_u64()) } else { k }
+    // `2 * x` was compiled as `x * 2`.
+    let r = if !k.is_nil() && i_op(i) != OP_ADDI && i_x(i) & 0x80 != 0 { vm.rec_nums(op, w, y, v, x) } else { vm.rec_nums(op, v, x, w, y) }
+    vm.tr.set(o + i_a(i).to_u64(), r)
+}
+/// `v op w` for two numbers, which are `x0` and `y0`.
+fn Vm.rec_nums(mut vm: Vm, op: u8, v: Value, x0: u32, w: Value, y0: u32) -> u32 {
+    let x = x0; let y = y0
     if vm.mode.old && vm.old_here() && v.tag == INT && w.tag == INT && (op == IR_ADD || op == IR_SUB || op == IR_MUL) {
         let how = if op == IR_ADD { ADD } else if op == IR_SUB { SUB } else { MUL }
-        if old_arith(how, v, w) is .Some(z) && z.tag == FLT { x = vm.rec_float(x); y = vm.rec_float(y) }
+        if old_arith(how, v, w) is .Some(z) {
+            if z.tag == FLT { x = vm.rec_float(x); y = vm.rec_float(y) }
+            if z.tag == FLT || !small(z.bits) { vm.tr.big = true }
+        }
     }
-    // `2 * x` was compiled as `x * 2`.
-    let r = if !k.is_nil() && i_op(i) != OP_ADDI && i_x(i) & 0x80 != 0 { vm.rec_arith(op, y, x) } else { vm.rec_arith(op, x, y) }
-    vm.tr.set(o + i_a(i).to_u64(), r)
+    vm.rec_arith(op, x, y)
+}
+/// The number that `v`, which is `r`, stands for, if it is a string: only one that `loop_num` of native/ffi.c can read.
+fn Vm.rec_number(mut vm: Vm, v: Value, r: u32) -> u32 needs { Native } {
+    if v.tag != STR { return r }
+    let n = vm.to_num(v)
+    let digits: u32 = 0
+    for c in vm.bytes(v) { if is_digit(c) { digits += 1 } else if c != '.' && c != '-' && c != '+' && !is_space(c) { digits = 99 } }
+    if !n.is_num() || digits > 15 { vm.tr.stop("no simple number"); return 0 }
+    if vm.tr.ir[r].op == IR_K { return vm.tr.k(n) }
+    let float = n.tag == FLT
+    let s = vm.tr.ir[r]
+    let text = vm.tr.emit(IR_STEXT, INT, if s.op == IR_SNEW { s.a } else { r }, 0, 0)
+    let len: u32 = 0
+    if s.op == IR_SNEW {
+        // A part of a string need not be made for this.
+        let span = vm.tr.ir[s.b]
+        let less = vm.tr.k(Value.int(-1))
+        let from = vm.tr.emit(IR_ADD, INT, span.a, less, 0)
+        text = vm.tr.emit(IR_ADDR, INT, text, from, 1)
+        len = span.b
+    } else { len = vm.rec_slen(r, v) }
+    let want = vm.tr.k(Value.int(if float { 1 } else { 0 }))
+    let words = [text, len, want]
+    for i in 0..3 { let _ = vm.tr.emit(IR_CARG, 0, words[i], 0, i + 1) }
+    let y = vm.tr.emit(IR_CCALL, n.tag, 0, 0, Native.b_at(5))
+    if !vm.tr.on { return y }
+    if float { let _ = vm.tr.emit(IR_EQ, FLT, y, y, 0) } else { let bad = vm.tr.k(Value.int(std.i64.MIN)); let _ = vm.tr.emit(IR_NE, INT, y, bad, 0) }
+    y
 }
 
 /// Makes sure that `r` has the type of C data `v`.
@@ -1895,6 +1965,11 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
             let many = if want < 0 { n } else { want.to_u64() }
             for y in 0..many { let v = if y < n { args[y] } else { vm.tr.k(VNIL) }; vm.tr.set(o + a + y, v) }
             vm.tr.open = if want < 0 { (o + a + many).to_u32() } else { 0 }
+            return
+        }
+        if id == N_TONUMBER && n == 1 && (x.is_num() || x.tag == STR) {
+            let r = vm.rec_number(x, args[0])
+            if vm.tr.on { vm.rec_result(o + a, want, r) }
             return
         }
         if id == N_TYPE && n >= 1 && x.tag == UDATA && vm.mode.binary { vm.tr.stop("type of C data"); return }

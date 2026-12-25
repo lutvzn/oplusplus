@@ -73,19 +73,19 @@ pub const JC_LIMITS: u64 = 2
 pub const JC_SPLIT: u64 = 7
 pub const VM_SPLIT: i64 = 56
 pub const ODD_ONE: u32 = 0x10000
-priv const F_BASE: i64 = 4
-priv const F_PC: i64 = 8
-priv const F_CL: i64 = 12
-priv const F_KB: i64 = 16
-priv const F_NVAR: i64 = 20
-priv const F_WANT: i64 = 24
-priv const F_CDST: i64 = 28
-priv const F_SAVED: i64 = 32
-priv const F_NRET: i64 = 36
-priv const F_KIND: i64 = 40
-priv const F_CONT: i64 = 41
-priv const F_FLAGS: i64 = 42
-priv const F_EXT: i64 = 43
+pub const F_BASE: i64 = 4
+pub const F_PC: i64 = 8
+pub const F_CL: i64 = 12
+pub const F_KB: i64 = 16
+pub const F_NVAR: i64 = 20
+pub const F_WANT: i64 = 24
+pub const F_CDST: i64 = 28
+pub const F_SAVED: i64 = 32
+pub const F_NRET: i64 = 36
+pub const F_KIND: i64 = 40
+pub const F_CONT: i64 = 41
+pub const F_FLAGS: i64 = 42
+pub const F_EXT: i64 = 43
 pub const FRAME_SIZE: i64 = 44
 
 priv const H_K: i64 = 8
@@ -1249,7 +1249,7 @@ pub fn Asm.load_frame(mut j: Asm) {
     j.lea(RBP, RAX, 128)
     j.load_function()
 }
-priv fn Asm.load_function(mut j: Asm) {
+pub fn Asm.load_function(mut j: Asm) {
     j.ldw(RAX, R14, F_CL)
     j.shift(true, 4, RAX, 5)
     j.rm(true, X_ADD, RAX, RBX, VM_CLOS)
@@ -1368,6 +1368,12 @@ priv struct Gen {
     /// For each instruction, the code of the loop that starts there, 1 if its rounds are to be counted, or 0.
     traced: Vec<u64>
     counts: Vec<(u32, u64)>
+    /// Whether it seems to call itself, by one of its upvalues or a global name.
+    own: bool
+    /// The start of the code, and where it goes on with all parameters there.
+    entry: u32
+    begin: u32
+    kb: i64
 }
 
 /// `OP_CALL a` is about to be replaced by the code of function `inl[bx]`: leaves if register `a` has another one.
@@ -1937,7 +1943,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         old: h.flags & F_OLD != 0,
         tausworthe: vm.mode.binary,
         j: Asm.new((vm.jit.used + 63) & ~63u64), g: vm.jit
-        code: [], ks: [], first: h.code.to_u64(), pc: 0, regs, orig: [], way_in: [], call: [], inl: [], was: [], temps: regs, odd: [], stubs: [], deep: [], via: [], proto: p, redone: [], place: [], mm: vm.mm, traced: [], counts: []
+        code: [], ks: [], first: h.code.to_u64(), pc: 0, regs, orig: [], way_in: [], call: [], inl: [], was: [], temps: regs, odd: [], stubs: [], deep: [], via: [], proto: p, redone: [], place: [], mm: vm.mm, traced: [], counts: [], own: false, entry: 0, begin: 0, kb: h.k.to_i64()
         facts: [], shared: Vec.filled<bool>(256, false), seen: [], upvals: [], names: [], count: NONE.to_u64()
         params: h.params.to_u64(), flags: h.flags
         body: [], out: [], nups: vm.protos[p].nups.to_u64(), kids: [], bad: false
@@ -1952,6 +1958,15 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
     for i in 0..h.nk.to_u64() { gen.ks.push(vm.k[h.k.to_u64() + i]) }
     for i in 0..256 { gen.seen.push(vm.x.stk[base + i]) }
     for i in 0..vm.clos[cl].up.len() { let u = vm.clos[cl].up[i]; gen.upvals.push(vm.get_up(u)) }
+    if h.flags & F_VARARG == 0 {
+        for i in gen.redone {
+            let op = i_op(i)
+            if (op != OP_GETUPVAL && op != OP_GETTABUP) || i_b(i) >= gen.upvals.len() { continue }
+            let v = gen.upvals[i_b(i)]
+            if op == OP_GETTABUP { v = if v.tag == TAB && i_c(i) < gen.ks.len() { vm.t.chain(v.bits, gen.ks[i_c(i)].bits) } else { VNIL } }
+            if v.tag == FN && v.bits == cl { gen.own = true }
+        }
+    }
     let ties = vm.ties_of(p)
     vm.ties[ties].pasted = []
     vm.keep_traced(p)
@@ -1993,6 +2008,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
     for i in 0..n { gen.body[i] = gen.j.label(); let l = gen.j.label(); gen.lead.push(l) }
     for _i in 0..gen.inl.len() { let l = gen.j.label(); gen.stubs.push(l); let m = gen.j.label(); gen.deep.push(m) }
     let entry = gen.j.here()
+    gen.entry = entry
     let conts: Vec<(u64, u32)> = []
     gen.pc = 0
     gen.prologue(h.params.to_u64())
@@ -3924,6 +3940,7 @@ priv fn Gen.put_elem(mut s: Gen, v: Src, base: u8) {
 /// Where calls from machine code start: missing arguments become nil.
 priv fn Gen.prologue(mut s: Gen, params: u64) {
     let l = s.to(0)
+    s.begin = l
     if params == 0 { s.j.jmp(l); return }
     s.j.ldw(RCX, R14, F_NVAR)
     let again = s.j.here()
@@ -3965,6 +3982,7 @@ priv fn Gen.tail_call(mut s: Gen, i: u64, a: u64) {
     s.poll()
     if i_k(i) { s.close(0) }
     s.natives(a, b, 1, true)
+    s.itself(a, b, 0, true)
     let native = s.way_out()
     s.callee(a, a, native)
     s.j.ldw(RDI, R14, 0)
@@ -3985,11 +4003,51 @@ priv fn Gen.tail_call(mut s: Gen, i: u64, a: u64) {
     s.j.r(0, false, 0xff, 4, RCX)
 }
 
+/// A call of the running function itself: all about it is known.
+priv fn Gen.itself(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
+    if !s.own || b == 0 { return }
+    let other = s.j.label()
+    s.get(R8, a)
+    s.j.rm(false, X_CMP, R8, R14, F_CL)
+    s.j.jcc(CC_NE, other)
+    let n = b.to_i64() - 1
+    if tail {
+        s.j.stwi(R14, F_NVAR, n)
+        s.j.m(0, false, 0xc6, 0, R14, F_FLAGS); s.j.b(FL_TAIL)
+        s.j.m(0, false, 0xc6, 0, R14, F_EXT); s.j.b(0)
+        for k in 1..b { s.put_val(.Reg(a + k), RBP, rb(k - 1), rt(k - 1)) }
+    } else {
+        s.j.lea(RSI, RBP, a.to_i64() * 16 + 16)
+        s.j.rm(true, X_CMP, RSI, RBX, VM_STACK_LIMIT)
+        s.leave(CC_A)
+        s.j.lea(RDI, R14, FRAME_SIZE)
+        s.j.rm(true, X_CMP, RDI, RBX, VM_FRAME_LIMIT)
+        s.leave(CC_AE)
+        s.j.ldw(R9, R14, F_BASE)
+        s.j.ri(false, X_ADD, R9, a.to_i64())
+        s.j.stwi(R14, F_PC, (s.first + s.orig[s.pc] + 1).to_i64())
+        s.j.stw(RDI, 0, R9)
+        s.j.ri(false, X_ADD, R9, 1)
+        s.j.stw(RDI, F_BASE, R9)
+        s.j.stw(RDI, F_CL, R8)
+        s.j.stwi(RDI, F_KB, s.kb)
+        s.j.stwi(RDI, F_NVAR, n)
+        s.j.stwi(RDI, F_WANT, want)
+        s.j.movi(R9, 0)
+        for at in [F_CDST, F_SAVED, F_NRET] { s.j.stw(RDI, at, R9) }
+        s.j.stwi(RDI, F_KIND, K_LUA.to_i64() | C_CALL.to_i64() << 8)
+        s.j.mov(R14, RDI)
+        s.j.mov(RBP, RSI)
+    }
+    s.j.jmp(if b > s.params { s.begin } else { s.entry })
+    s.j.bind(other)
+}
 priv fn Gen.call(mut s: Gen, i: u64, a: u64) {
     let b = i_b(i)
     let want = i_c(i).to_i64() - 1
     s.natives(a, b, want, false)
     if s.sure[s.pc] != NONE || is_lone(i) { return }
+    s.itself(a, b, want, false)
     let native = s.j.label()
     s.callee(a, a, native)
     s.j.lea(RDI, R14, FRAME_SIZE)
@@ -5412,6 +5470,15 @@ priv fn Gen.one(mut s: Gen, i: u64) {
         OP_CLOSE => { s.close(a); s.j.m(0, false, 0x80, X_AND, R14, F_FLAGS); s.j.b(~FL_REDO) }
         OP_CLOSURE => s.closure(a, i_bx(i)),
         OP_SETLIST => s.set_list(a, i_b(i), i_c32(i)),
+        OP_TFORPREP => {
+            if a + 4 >= 256 { s.stop(); return }
+            s.j.mi(false, X_CMP, RBP, rt(a + 3), FALSE.to_i64())
+            s.leave(CC_A)
+            s.j.ld(R8, RBP, rb(a + 3)); s.j.ldw(R9, RBP, rt(a + 3))
+            s.put_val(.Reg(a + 2), RBP, rb(a + 3), rt(a + 3))
+            s.j.st(RBP, rb(a + 2), R8); s.j.stw(RBP, rt(a + 2), R9)
+            s.goto((s.pc.to_i64() + 1 + i_sbx(i)).to_u64())
+        }
         OP_TFORCALL => s.iterate(i, a),
         OP_VARARG => s.varargs(i, a),
         OP_VARARGPREP => s.vararg_prep(),

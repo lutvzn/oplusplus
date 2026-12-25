@@ -769,8 +769,10 @@ pub fn Vm.machine(mut vm: Vm, at: u64) -> u32 needs { Sys } {
     let top = vm.x.frames.len() - 1
     if out >> 40 == 3 {
         let i = vm.traces[(out & 0xffffffff) >> 16].hits + (out & 0xffff).to_u32()
+        let n = vm.traces.len()
         vm.trace_exit(out & 0xffffffff)
-        vm.trace_side(i, top)
+        // Unless the old loops had to go.
+        if vm.traces.len() >= n { vm.trace_side(i, top) }
         return 2
     }
     if out >> 40 == 1 { vm.trace_start(out & 0xffffffff, top) } else { vm.trace_side((out & 0xffffffff).to_u32(), top) }
