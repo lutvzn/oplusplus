@@ -115,45 +115,81 @@ Each part runs on the normal build and on one that compiles everything the first
 
 ## Speed
 
-O++ is faster than PUC Lua in all 24 benchmarks, from **1.99×** to **270×**, with a median of about **12×**. Compared with LuaJIT it is ahead in 15, level in 6 (within 3%) and behind in 3.
+There are 53 benchmarks: 24 of this project, and 29 that LuaJIT's author collected for LuaJIT. O++ was tuned on the first 24 only, so the others say more about code it has not seen.
 
-The largest numbers come from loops whose work mostly disappears: O++ and LuaJIT do once what stays the same in every round, and don't create objects that nothing needs. Larger programs gain less.
+| Typical speed (median) | vs PUC Lua | vs LuaJIT |
+|:--|--:|--:|
+| O++'s own 24 | **11.5×** | **1.29×**: ahead in 14, level in 5, behind in 5 |
+| LuaJIT's 29 | **4.2×** | **0.85×**: ahead in 4, behind in 25 |
 
-![Bar chart of O++ speed compared with PUC Lua on 24 benchmarks: from 270× for meta down to 1.99× for trees.](assets/speed-dark.svg)
+O++ is faster than PUC Lua in 52 of the 53. The largest numbers come from loops whose work mostly disappears: O++ and LuaJIT do once what stays the same in every round, and don't create objects that nothing needs. Larger programs gain less.
 
-![Bar chart of O++ speed compared with LuaJIT on the same benchmarks: from 56.2× for meta down to 0.80× for sieve.](assets/speed-luajit-dark.svg)
+![Bar chart of O++ speed compared with PUC Lua on 53 benchmarks: from 272× for meta down to 0.89× for revcomp.](assets/speed-dark.svg)
 
-The values are the CPU cycles used by PUC Lua 5.5.1 (`-O2`) or LuaJIT 2.1 divided by those used by O++ 0.3, the median of 3 runs on an Intel Core i7-13620H. The build was tuned on the same benchmarks. For LuaJIT, a few lines are adapted where it lacks an operator or handles large numbers differently. [`bench/run.sh`](bench/run.sh) measures wall time, and `bench/chart.py` draws the charts from this table.
+![Bar chart of O++ speed compared with LuaJIT on the same benchmarks: from 47.2× for meta down to 0.13× for ray.](assets/speed-luajit-dark.svg)
+
+The values are the CPU cycles used by PUC Lua 5.5.1 (`-O2`) or LuaJIT 2.1 divided by those used by O++, the median of 3 runs on an Intel Core i7-13620H. This is the current source code, which is newer than release 0.3. Next to LuaJIT, O++ runs in LuaJIT mode. A few lines of three of our benchmarks are adapted there, and for Lua 5.5 a small file adds what LuaJIT's benchmarks need, such as the `bit` library.
+
+[`bench/run.sh`](bench/run.sh) and [`bench/luajit.sh`](bench/luajit.sh) measure wall time. The second one downloads LuaJIT's benchmarks, because the licence of some of them is not clear. `bench/chart.py` draws the charts from this table.
 
 <details>
 <summary>Benchmark values</summary>
 
-| Benchmark | vs PUC Lua | vs LuaJIT |
-|:--|--:|--:|
-| meta | 270× | 56.2× |
-| inherit | 239× | 1.63× |
-| oop | 74.8× | 1.19× |
-| strops | 74.2× | 1.02× |
-| pcall | 31.3× | 2.51× |
-| nbody | 27.1× | 1.76× |
-| pairs | 25.7× | 2.06× |
-| spectral | 24.7× | 0.98× |
-| gc | 23.7× | 1.03× |
-| loop | 17.3× | 1.99× |
-| mathy | 13.2× | 0.98× |
-| mandel | 12.5× | 0.91× |
-| matmul | 10.6× | 0.98× |
-| fib | 10.0× | 1.09× |
-| vararg | 5.32× | 1.69× |
-| insert | 5.12× | 3.68× |
-| coro | 5.03× | 1.08× |
-| queens | 4.24× | 0.92× |
-| closures | 3.80× | 2.23× |
-| sort | 3.02× | 3.32× |
-| strbuild | 2.63× | 1.42× |
-| strings | 2.34× | 1.58× |
-| sieve | 2.11× | 0.80× |
-| trees | 1.99× | 0.98× |
+| Benchmark | From | vs PUC Lua | vs LuaJIT |
+|:--|:--|--:|--:|
+| meta | O++ | 272× | 47.2× |
+| inherit | O++ | 238× | 1.51× |
+| oop | O++ | 77.4× | 1.23× |
+| strops | O++ | 74.8× | 0.82× |
+| pcall | O++ | 32.0× | 2.12× |
+| pairs | O++ | 26.4× | 1.95× |
+| nbody | O++ | 26.1× | 1.75× |
+| spectral | O++ | 24.7× | 0.88× |
+| gc | O++ | 22.2× | 0.95× |
+| loop | O++ | 17.3× | 1.85× |
+| mathy | O++ | 13.7× | 0.99× |
+| mandel | O++ | 12.2× | 0.89× |
+| matmul | O++ | 10.7× | 1.00× |
+| fib | O++ | 9.98× | 1.00× |
+| insert | O++ | 5.23× | 3.60× |
+| vararg | O++ | 5.04× | 1.57× |
+| coro | O++ | 4.93× | 1.00× |
+| queens | O++ | 4.17× | 0.86× |
+| closures | O++ | 3.79× | 2.21× |
+| sort | O++ | 2.92× | 3.21× |
+| sieve | O++ | 2.89× | 0.99× |
+| trees | O++ | 2.46× | 1.06× |
+| strbuild | O++ | 2.21× | 1.34× |
+| strings | O++ | 2.18× | 1.43× |
+| spectral-norm | LuaJIT | 30.6× | 0.96× |
+| array3d | LuaJIT | 28.6× | 0.73× |
+| nbody | LuaJIT | 24.5× | 1.66× |
+| scimark-lu | LuaJIT | 11.4× | 0.88× |
+| recursive-fib | LuaJIT | 9.61× | 0.71× |
+| nsieve-bit-fp | LuaJIT | 7.46× | 0.95× |
+| scimark-sor | LuaJIT | 7.30× | 0.62× |
+| partialsums | LuaJIT | 5.77× | 0.86× |
+| euler14-bit | LuaJIT | 4.64× | 1.04× |
+| scimark-sparse | LuaJIT | 4.55× | 1.04× |
+| nsieve-bit | LuaJIT | 4.42× | 0.85× |
+| chameneos | LuaJIT | 4.39× | 0.92× |
+| fannkuch | LuaJIT | 4.37× | 0.94× |
+| mandelbrot | LuaJIT | 4.34× | 0.46× |
+| scimark-fft | LuaJIT | 4.24× | 0.25× |
+| mandelbrot-bit | LuaJIT | 4.12× | 0.92× |
+| md5 | LuaJIT | 3.21× | 0.49× |
+| nsieve | LuaJIT | 2.80× | 0.84× |
+| binary-trees | LuaJIT | 2.61× | 0.92× |
+| recursive-ack | LuaJIT | 2.37× | 0.30× |
+| pidigits-nogmp | LuaJIT | 2.29× | 0.67× |
+| fasta | LuaJIT | 2.21× | 0.87× |
+| series | LuaJIT | 2.00× | 0.90× |
+| coroutine-ring | LuaJIT | 1.95× | 0.57× |
+| ray | LuaJIT | 1.92× | 0.13× |
+| meteor | LuaJIT | 1.34× | 1.25× |
+| sum-file | LuaJIT | 1.06× | 0.38× |
+| k-nucleotide | LuaJIT | 1.05× | 0.29× |
+| revcomp | LuaJIT | 0.89× | 0.53× |
 
 </details>
 
