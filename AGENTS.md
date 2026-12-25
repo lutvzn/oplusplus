@@ -69,9 +69,14 @@ By benchmark:
   not shown to matter. Stops seen: "a long loop inside", "never equal",
   "return". LuaJIT also stitches through `string.char`/`io.write`, which
   `rec_string` does not record.
-- **md5 (0.59x):** nothing stopped as "too long", so the 2000-instruction cap
-  is not shown to matter. One recording stopped with "no room", one at a
-  built-in function. Weaker low-32 folding is a guess.
+- **md5 (0.86x, was 0.59x):** three causes. The byte loop was recorded while
+  its list was being filled, so later rounds, which overwrite, left it each
+  time; `Vm.usual` now records it anew (also nsieve, 0.83x to 0.93x). Every
+  guard kept its own snapshot, which kept values alive and 64 bits wide; in
+  side traces, guards that rarely fail now share one (`Trace.share`). And
+  overflow checks look at the one operand that can be large (`k` = 5). Left:
+  6% hashes the long string, which LuaJIT samples, and tables' packed
+  integers are unpacked for each load.
 - **coroutine-ring (1.13x, was 0.58x):** it was not the switches. `token == n`
   compares an integer with a float, and `==` had no machine code for that, so
   each round went through the interpreter.
@@ -82,9 +87,9 @@ By benchmark:
   most of the gap.
 
 Next, if continuing: look first at how much time is outside machine code
-(`perf report -s sym`); that is how coroutine-ring was found. `md5`, `ray` and
-`pidigits-nogmp` are 70 to 95% machine code, so there the code itself has to
-get better. `k-nucleotide` spends 40% in `loop_text`, mostly on cache misses in
+(`perf report -s sym`), and at whether a hot loop is left every round; that is
+how coroutine-ring and md5 were found. `ray` and `pidigits-nogmp` are about 95%
+machine code. Sharing snapshots inside loops is not tried yet. `k-nucleotide` spends 40% in `loop_text`, mostly on cache misses in
 the string table. Keep LuaJIT-specific number/bit rules guarded by mode.
 
 ## Goal and working tree

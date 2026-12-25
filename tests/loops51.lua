@@ -547,3 +547,34 @@ do
     assert(a == -2147483345 and x == -2147483347)
   end
 end
+-- A way through a loop whose checks go back to where it starts: sums of bit results with numbers that turn out huge, floats or
+-- strings late in it.
+do
+  local bit = bit or require("bit")
+  local bxor, band, rol, tobit = bit.bxor, bit.band, bit.rol, bit.tobit
+  local function mix(a, b, c, x) return rol(bxor(c, band(a, bxor(b, c))) + a + x, 7) + b end
+  local function run(n, odd, a1)
+    local x, a, b, c, calls, log = { 1, 2, 3, 4 }, 1, 2, 3, 0, 0
+    for i = 1, n do
+      if i % 3 == 0 then
+        if i == n - n % 3 - 30 then x[4] = odd end
+        local p, q, r = a, b, c
+        a = mix(a, b, c, x[1] + 0x7fffffff)
+        b = mix(b, c, a, x[2] + 0xd76aa478)
+        calls = calls + 1
+        c = mix(c, a, b, x[3])
+        a = mix(a, b, c, x[4])
+        log = tobit(log + a)
+        a, b, c = tobit(a + (i > n - 20 and a1 or p)), tobit(b + q), tobit(c + r)
+      else
+        log = bxor(log, i)
+      end
+    end
+    return a, b, c, calls, log
+  end
+  local odds = { 4, 2^40, "12" }
+  local firsts = { 7, 0.5, 2^45, 2^46, 2^46 + 1, -2^46 - 1 }
+  for _, odd in ipairs(odds) do
+    for _, a1 in ipairs(firsts) do print(run(900, odd, a1)) end
+  end
+end

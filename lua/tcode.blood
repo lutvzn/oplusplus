@@ -181,6 +181,13 @@ fn Trace.tighten(mut t: Trace) {
         let x = t.ir[i]
         if x.k == 1 && x.t.to_u32() == INT && (x.op == IR_ADD || x.op == IR_SUB || x.op == IR_MUL) {
             if t.reach(x.op, x.a, x.b, 0) <= ANY_INT { t.ir[i].k = 0; t.ir[i].snap = NONE }
+            // Only one of the two can be large: a look at that one, `k` = 5, and the other may be cut to 32 bits.
+            else if t.from != 0 && t.loop_at == 0 && x.op != IR_MUL && (t.most(x.a, 0) <= 1 << 50 || (x.op == IR_ADD && t.most(x.b, 0) <= 1 << 50)) {
+                if t.most(x.a, 0) > 1 << 50 { t.ir[i].a = x.b; t.ir[i].b = x.a }
+                t.ir[i].k = 5
+                t.bounds[t.ir[i].b] = 1 << 46
+                t.bounds[i] = t.most(t.ir[i].a, 0) + (1 << 46)
+            }
             else if x.op != IR_MUL && t.ir[x.a].op != IR_MUL && t.ir[x.b].op != IR_MUL {
                 t.ir[i].k = 4
                 let _ = t.most(i.to_u32(), 0)
@@ -190,12 +197,41 @@ fn Trace.tighten(mut t: Trace) {
         let _ = t.most(i.to_u32(), 0)
     }
 }
+/// Guards that hardly ever fail go back to where the first of them is, if all that is done again then is without effect: what
+/// comes between is not kept for them. Comparisons go on from where they are. Not in loops, which would keep two of what goes round.
+/// Loads of other types than whole numbers fail more often: `ray` got slower with those.
+fn Trace.share(mut t: Trace) {
+    if t.from == 0 || t.loop_at != 0 { return }
+    let first: u32 = NONE
+    for i in 1..t.ir.len() {
+        let x = t.ir[i]
+        let pure = x.op <= IR_FLOAT || x.op == IR_NODE || x.op == IR_ELEM || (x.op >= IR_SQRT && x.op <= IR_IDIV) || x.op == IR_ARR || x.op == IR_ALEN ||
+            (x.op >= IR_NODES && x.op <= IR_BYTE) || x.op == IR_BIT
+        let rare = x.op == IR_CAP || x.op == IR_PROTO || x.op == IR_META || x.op == IR_UP || x.op == IR_NODE || x.op == IR_NODES || x.op == IR_BOUND ||
+            x.op == IR_WITHIN || x.op == IR_AMONG || x.op == IR_THERE || x.op == IR_BASE || x.op == IR_FITS || x.op == IR_OFS || x.op == IR_LEN ||
+            (x.op == IR_LOAD && x.t.to_u32() == INT) || x.op == IR_ADD || x.op == IR_SUB || x.op == IR_MUL
+        if x.snap == NONE { if !pure && !rare { first = NONE } }
+        else if !rare { if x.op != IR_SLOT { first = NONE } }
+        else if first == NONE { first = x.snap }
+        else { t.ir[i].snap = first }
+    }
+}
+/// Where only the second operand is not needed any more, the result can take its place.
+fn Trace.swap(mut t: Trace, last: Vec<u32>) {
+    let goes = Vec.filled<bool>(t.ir.len(), false)
+    for x in t.ir { if x.op == IR_PHI { goes[x.a] = true } }
+    for i in 1..t.ir.len() {
+        let x = t.ir[i]
+        let either = x.op == IR_AND || x.op == IR_OR || x.op == IR_XOR || (x.op == IR_ADD && x.t.to_u32() == INT && x.snap == NONE)
+        if either && x.a != 0 && x.b != 0 && t.ir[x.b].op != IR_K && last[x.b] == i.to_u32() && last[x.a] != i.to_u32() && !goes[x.a] && !goes[x.b] { t.ir[i].a = x.b; t.ir[i].b = x.a }
+    }
+}
 /// Whether snapshot `s` is for what `Trace.sums` or `Trace.tighten` takes for granted in a loop. What comes after a way out goes on
 /// from there like from any other: it can't be made anew, as it starts with values in registers.
 fn Done.hoped(d: Done, s: u64) -> bool {
     let at = d.snaps[s].at.to_u64()
     let x = d.ir[at]
-    (x.op == IR_LOOP && x.snap.to_u64() != s) || ((x.op == IR_ADD || x.op == IR_SUB) && x.t.to_u32() == INT && x.k >= 2 && (x.k != 4 || d.root))
+    (x.op == IR_LOOP && x.snap.to_u64() != s) || ((x.op == IR_ADD || x.op == IR_SUB) && x.t.to_u32() == INT && x.k >= 2 && x.k != 5 && (x.k != 4 || d.root))
 }
 fn Vm.go_wide(mut vm: Vm, id: u64, fi: u64) needs { Native } {
     let head = vm.traces[id].head
@@ -309,11 +345,11 @@ priv fn Trace.lives(t: Trace, mut last: Vec<u32>, mut full: Vec<bool>) -> str {
         let at = if x.op == IR_PHI { end } else { i.to_u32() }
         // Bit library calls only read the low 32 bits. Unchecked integer sums and
         // bitwise operations propagate that demand; exits need the entire value.
-        let low = x.op == IR_BIT || (!full[i] && x.snap == NONE && x.t.to_u32() == INT &&
+        let low = x.op == IR_BIT || (!full[i] && (x.snap == NONE || x.k == 5) && x.t.to_u32() == INT &&
             (x.op == IR_ADD || x.op == IR_SUB || x.op == IR_MUL || x.op == IR_AND || x.op == IR_OR || x.op == IR_XOR))
         for r in t.reads(x) {
             if r == 0 { continue }
-            if !low { full[r] = true }
+            if !low || (x.k == 5 && x.op != IR_BIT && r == x.b) { full[r] = true }
             if t.ir[r].op == IR_NEW && x.op != IR_NEWKEY && x.op != IR_SETMETA && x.op != IR_PHI { return "a table is needed" }
             if last[r] < at { last[r] = at }
         }
@@ -387,7 +423,7 @@ priv fn Trace.places(t: Trace, last: Vec<u32>, given: Vec<u8>) -> Option<Vec<u8>
         if x.op == IR_PHI { continue }
         // The operand's place will do for the result, unless a guard would still need it.
         let bits = x.op == IR_BIT || x.op == IR_AND || x.op == IR_OR || x.op == IR_XOR
-        let own = has_place(x) && last[i] > 0 && (x.snap == NONE || ((x.k == 2 || x.k == 3) && x.t.to_u32() == INT && (x.op == IR_ADD || x.op == IR_SUB))) && (x.op <= IR_FLOAT || bits)
+        let own = has_place(x) && last[i] > 0 && (x.snap == NONE || ((x.k == 2 || x.k == 3 || x.k == 5) && x.t.to_u32() == INT && (x.op == IR_ADD || x.op == IR_SUB))) && (x.op <= IR_FLOAT || bits)
         let early = own && x.a != 0 && x.a != x.b && at[x.a] != 0 && last[x.a] == i.to_u32()
         if early { taken[at[x.a]] = false }
         if has_place(x) && last[i] > 0 {
@@ -741,8 +777,8 @@ priv fn Out.one(mut o: Out, i: u64) {
         }
         IR_ADD | IR_SUB | IR_MUL if int => {
             if o.at[i] == 0 { return }
-            if x.k == 2 || x.k == 3 {
-                let b = o.gpr(if x.k == 2 { x.b } else { x.a }, RAX)
+            if x.k == 2 || x.k == 3 || x.k == 5 {
+                let b = o.gpr(if x.k != 3 { x.b } else { x.a }, RAX)
                 o.j.wider(RAX, b, 46)
                 o.leave(CC_O, x.snap)
             }
@@ -757,7 +793,7 @@ priv fn Out.one(mut o: Out, i: u64) {
             let a = o.gpr(x.a, RAX)
             let y = o.ir[x.b]
             // Modulo 2^32 even a large unsigned constant fits an immediate.
-            let wide = o.full[i] || x.snap != NONE
+            let wide = o.full[i] || (x.snap != NONE && x.k != 5)
             let imm = if wide { y.k.to_i64() } else { (y.k << 32).to_i64() >> 32 }
             if x.op == IR_ADD && d != a && y.op == IR_K && fits32(imm) { o.j.lea(d, a, imm); o.keep(i, d, false); return }
             if x.op == IR_ADD && d != a && y.op != IR_K && a != R12 && a != R13 { let b = o.gpr(x.b, RCX); if b != 4 { o.j.mx(0, true, 0x8d, d, a, b, 0); o.keep(i, d, false); return } }
@@ -1554,7 +1590,8 @@ fn Vm.usual(vm: Vm) -> bool {
     for k in 1..at { if vm.traces[t].ir[k].op == IR_LOOP { return false } }
     let x = vm.traces[t].ir[at]
     let ty = x.t.to_u32()
-    (x.op == IR_LOAD && (ty == NIL || ty == TRUE || ty == FALSE)) || (x.op >= IR_LT && x.op <= IR_NE && ty != 0)
+    // A list that was filled when the loop was recorded, and gets new values in the same places since then.
+    x.op == IR_PUSH || (x.op == IR_LOAD && (ty == NIL || ty == TRUE || ty == FALSE)) || (x.op >= IR_LT && x.op <= IR_NE && ty != 0)
 }
 /// Load `s` of `traces[t]` found another kind of number, or something else. Whether that is news: from now on it, and those that are
 /// only wanted as floats, take whole numbers as such.
@@ -1762,10 +1799,12 @@ pub fn Vm.trace_compile(mut vm: Vm) needs { Native } {
         vm.tr.snaps.push(move copy)
     }
     let given = vm.given(parent)
+    vm.tr.share()
     let last: Vec<u32> = []
     let full = Vec.filled<bool>(vm.tr.ir.len(), false)
     let why = vm.tr.lives(mut last, mut full)
     if why != "" { vm.tr.why = why; return }
+    vm.tr.swap(last)
     // Without a way out it could only be a loop that does nothing.
     let ways: u64 = 0
     for i in vm.tr.loop_at.to_u64() + 1..vm.tr.ir.len() { if vm.tr.ir[i].snap != NONE { ways += 1 } }
