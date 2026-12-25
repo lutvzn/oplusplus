@@ -814,7 +814,7 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     }
                     // Right after machine code the code view is empty, and has to stay so.
                     let seen = code.len()
-                    if !hk && f.tag == NAT && !vm.tr.on && vm.in_place(f.bits.to_u32(), func, n, want) {
+                    if !hk && f.tag == NAT && !vm.tr.on && in_place_id(f.bits.to_u32()) && vm.in_place(f.bits.to_u32(), func, n, want) {
                         if vm.t.fresh > vm.t.limit {
                             vm.collect_at(func + 1)?
                             break

@@ -89,6 +89,11 @@ priv fn whole(x: f64) -> Value { if float_to_int(x) is .Some(i) { Value.int(i) }
 
 fn Vm.one(mut vm: Vm, a: Args, x: f64) -> u64 { vm.ret(a, Value.float(x)) }
 
+/// Whether `Vm.in_place` knows the built-in function `id`: a cheap test, as most calls are of others.
+@inline(always) pub fn in_place_id(id: u32) -> bool {
+    match id { N_INSERT | N_REMOVE | N_SELECT | N_MAX | N_MIN | N_ABS | N_FLOOR | N_CEIL | N_SQRT | N_SIN | N_COS => true, _ => false }
+}
+
 /// The built-in function `id` done where the interpreter calls it, with the `n` arguments above slot `func` and one
 /// result wanted, or none. False, with nothing done, for whatever is not the plain case: the usual call then does it.
 @overflow(wrap)
