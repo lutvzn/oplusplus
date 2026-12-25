@@ -1442,7 +1442,7 @@ priv fn Vm.pastes(vm: Vm, p: u64) -> bool {
         let fine = match i_op(c) {
             OP_JMP => i_sbx(c) >= 0,
             OP_RETURN0 | OP_RETURN1 | OP_SETUPVAL | OP_SETTABUP | OP_SETTABLE | OP_SETI | OP_SETFIELD => true,
-            OP_CALL | OP_TAILCALL => i_b(c) != 0 && !i_k(c),
+            OP_CALL | OP_TAILCALL => !i_k(c) && (i_b(c) != 0 || (i > 0 && i_op(vm.code[h.code.to_u64() + i - 1]) == OP_CALL)),
             // Only after a tail call, which has already returned.
             OP_RETURN => i > 0 && i_op(vm.code[h.code.to_u64() + i - 1]) == OP_TAILCALL,
             _ => stays(i_op(c)),
@@ -1506,12 +1506,41 @@ priv fn Vm.follow(vm: Vm, mut now: Vec<Value>, i: u64, base: u64, ks: Vec<Value>
     for r in a..last + 1 { now[r] = seen[r] }
 }
 
+/// Marks a call that was compiled as giving one result, where the bytecode has as many as there are: the interpreter,
+/// which may go on after it, has to find that number.
+priv const LONE: u64 = 1 << 56
+priv fn is_lone(i: u64) -> bool { i_op(i) == OP_CALL && i & LONE != 0 }
+/// Whether built-in function `id` with so many arguments, less 1 as in OP_CALL, has one result and code in `natives`.
+priv fn single(id: u32, b: u64) -> bool {
+    if is_bit(id) { return bit_fits(id, b) }
+    match id {
+        N_SQRT | N_FLOOR | N_CEIL | N_SIN | N_COS | N_TAN | N_ASIN | N_ACOS | N_EXP | N_LOG | N_TOINT => b == 2,
+        N_BYTE => b == 2 || b == 3,
+        N_FMOD => b == 3,
+        _ => false,
+    }
+}
+/// Instruction `i` with the number of its arguments, if the call before it gives the last one, in register `open` - 1;
+/// and the same for the next one, or 0. `f` is what `i` calls, from register `a`.
+priv fn closed(i: u64, f: Value, a: u64, open: u64) -> (u64, u64) {
+    let op = i_op(i)
+    let x = i
+    if open > a && i_b(i) == 0 {
+        if op == OP_CALL || op == OP_TAILCALL { x = set_b(x, (open - a).to_i64()) }
+        if op == OP_RETURN { x = set_b(x, (open - a).to_i64() + 1) }
+    }
+    if op == OP_CALL && i_c(i) == 0 && i_b(x) != 0 && f.tag == NAT && single(f.bits.to_u32(), i_b(x)) { return (set_c(x, 2) | LONE, a + 1) }
+    (x, 0)
+}
+
 /// Whether machine code can call built-in function `id` in the way of `i`, and that enters no other frame.
 priv fn plain_call(id: u32, i: u64) -> bool {
     let b = i_b(i)
     let one = i_op(i) == OP_TAILCALL || i_c(i) == 2
     match id {
         N_SETMETATABLE => b == 3 && one,
+        N_PAIRS | N_EACH => b >= 2 && i_op(i) == OP_CALL && i_c(i) >= 2 && i_c(i) <= 5,
+        N_ASSERT => b >= 2 && i_op(i) == OP_CALL && (i_c(i) == 1 || i_c(i) == 2),
         N_BYTE => (b == 2 || b == 3) && one,
         N_INSERT => b == 3 && i_op(i) == OP_CALL && i_c(i) == 1,
         N_REMOVE => b == 2 && (one || i_c(i) == 1),
@@ -1576,12 +1605,17 @@ priv fn Vm.paste_call(mut vm: Vm, mut s: Gen, mut d: Draft, f: Value, c: u64, a:
     let jumps: Vec<(u64, u64)> = []
     let ends: Vec<u64> = []
     let fine = true
+    let open: u64 = 0
     let k: u64 = 0
     while fine && k < h.ncode.to_u64() {
         at.push(d.code.len())
         let i = vm.code[h.code.to_u64() + k]
         let op = i_op(i)
         let ra = base + i_a(i).to_u64()
+        let shut = closed(i, now[ra & 255], ra, open)
+        i = shut.0
+        open = shut.1
+        if (op == OP_CALL || op == OP_TAILCALL) && i_b(i) == 0 { fine = false; continue }
         let i2 = moved(i, base.to_i64(), nk.to_i64())
         let was = [now[ra & 255], now[(base + i_rb(i).to_u64()) & 255], now[(base + i_rc(i).to_u64()) & 255]]
         match op {
@@ -1638,10 +1672,19 @@ priv fn Vm.paste(mut vm: Vm, mut s: Gen) {
     let from: Vec<u64> = []
     let own: Vec<bool> = []
     let now = s.seen.clone()
+    let open: u64 = 0
+    let changed = false
     for i in 0..n {
         from.push(d.code.len())
         let c = s.code[i]
         let a = i_a(c).to_u64()
+        let had = i_b(c)
+        let shut = closed(c, now[a], a, open)
+        c = shut.0
+        open = shut.1
+        // The interpreter does not know the number that this instruction has now, so it can't go on here.
+        let known = i_b(c) != had
+        if known || open != 0 { changed = true }
         let was = now.clone()
         if i_op(c) == OP_CALL && i_b(c) != 0 && (i_c(c) == 1 || i_c(c) == 2) && vm.paste_call(mut s, mut d, now[a], c, a, 0, i, mut now) {
             while own.len() < d.code.len() { own.push(false) }
@@ -1650,11 +1693,11 @@ priv fn Vm.paste(mut vm: Vm, mut s: Gen) {
             continue
         }
         now = move was
-        d.push(c, i, true, 0, aim_of(c, i), NO_VALUES)
+        d.push(c, i, !known, 0, aim_of(c, i), NO_VALUES)
         own.push(true)
         vm.follow(mut now, c, 0, s.ks, s.upvals, s.seen)
     }
-    if d.code.len() == n { return }
+    if d.code.len() == n && !changed { return }
     s.guessed = true
     for i in 0..d.code.len() { if own[i] && d.aim[i] != no { if d.aim[i] >= n { return }; d.aim[i] = from[d.aim[i]] } }
     s.redo(mut d)
@@ -2120,6 +2163,7 @@ priv fn inline_id(name: [u8]) -> u32 {
     else if name == b"sin" { N_SIN } else if name == b"cos" { N_COS } else if name == b"tan" { N_TAN } else if name == b"asin" { N_ASIN }
     else if name == b"acos" { N_ACOS } else if name == b"atan" { N_ATAN } else if name == b"exp" { N_EXP } else if name == b"log" { N_LOG }
     else if name == b"random" { N_RANDOM } else if name == b"fmod" { N_FMOD } else if name == b"tointeger" { N_TOINT } else if name == b"yield" { N_YIELD } else if name == b"resume" { N_RESUME }
+    else if name == b"pairs" { N_PAIRS } else if name == b"ipairs" { N_EACH } else if name == b"assert" { N_ASSERT }
     else { NONE }
 }
 
@@ -2173,6 +2217,7 @@ priv fn Gen.call_type(mut s: Gen, i: u64, a: u64, t: Vec<u8>) -> u8 {
         }
         N_FMOD => if i_b(i) == 3 { arith_type(t[a + 1], t[a + 2]) } else { ANY },
         N_BYTE => if i_b(i) == 2 || i_b(i) == 3 { INT.to_u8() } else { ANY },
+        id if id != NONE && is_bit(id) => if bit_fits(id, i_b(i)) { INT.to_u8() } else { ANY },
         _ => ANY,
     }
     if r != ANY { s.guessed = true }
@@ -2295,7 +2340,7 @@ pub fn reads(i: u64) -> [u64; 3] {
     let no: u64 = 256
     match i_op(i) {
         OP_MOVE | OP_ADDI | OP_ADDK | OP_SUBK | OP_MULK | OP_MODK | OP_IDIVK | OP_DIVK | OP_POWK | OP_BANDK | OP_BORK | OP_BXORK | OP_SHLI | OP_SHRI | OP_BNOT | OP_UNM => [b, no, no],
-        OP_ADD | OP_SUB | OP_MUL | OP_MOD | OP_IDIV | OP_DIV | OP_BAND | OP_BOR | OP_BXOR | OP_SHL | OP_SHR => [b, c, no],
+        OP_ADD | OP_SUB | OP_MUL | OP_MOD | OP_POW | OP_IDIV | OP_DIV | OP_BAND | OP_BOR | OP_BXOR | OP_SHL | OP_SHR => [b, c, no],
         OP_EQ | OP_LT | OP_LE => [a, b, no],
         OP_EQK | OP_EQI | OP_LTI | OP_LEI | OP_GTI | OP_GEI | OP_SETUPVAL => [a, no, no],
         OP_GETTABLE => [c, no, no],
@@ -2562,7 +2607,10 @@ priv fn Gen.fixed(s: Gen, r: u64, from: u64, to: u64) -> bool {
 /// Built-in functions that `natives` has code for, which runs no other function.
 priv fn inlined(id: u32) -> bool { is_math(id) || id == N_RANDOM || id == N_BYTE || id == N_INSERT || id == N_REMOVE || id == N_SELECT || id == N_SETMETATABLE }
 /// The ones that at most call a C function, and use no other machine registers than rax, rcx and rdx.
-priv fn is_math(id: u32) -> bool { id >= N_ABS && id <= N_MTYPE }
+priv fn is_math(id: u32) -> bool { (id >= N_ABS && id <= N_MTYPE) || is_bit(id) }
+priv fn is_bit(id: u32) -> bool { id >= N_BIT && id < N_BIT + 11 }
+/// Whether `natives` has code for that function of `bit` with so many arguments, less 1 as in OP_CALL.
+priv fn bit_fits(id: u32, b: u64) -> bool { let f = id - N_BIT; if f < 2 || f == 10 { b == 2 } else if f < 5 { b >= 3 && b <= 9 } else { b == 3 } }
 priv fn calls_c(id: u32) -> bool { id == N_SIN || id == N_COS || id == N_TAN || id == N_ASIN || id == N_ACOS || id == N_ATAN || id == N_EXP || id == N_LOG }
 priv fn enters(id: u32) -> bool { id == N_PCALL || id == N_YIELD || id == N_RESUME }
 
@@ -3159,7 +3207,8 @@ priv fn Gen.arith(mut s: Gen, op: u8, a: u64, b: u64, c: Src) {
         s.j.jmp(done)
         s.j.bind(l)
     }
-    if guess && tc != FLT && s.fact(b) != FLT {
+    // In the old modes two whole numbers give the same as floats.
+    if guess && !s.old && tc != FLT && s.fact(b) != FLT {
         // Not two integers.
         let mix = s.j.label()
         if c is .Reg(r) { s.guard(b, INT, mix); s.need(r, FLT) } else { s.need(b, FLT) }
@@ -3583,16 +3632,24 @@ priv fn Gen.upval(mut s: Gen, u: u64) {
 }
 /// `rax` = where upvalue `u`'s value is, open or closed.
 priv fn Gen.upval_at(mut s: Gen, u: u64) {
-    let closed = s.j.label()
+    let closed = s.j.label(); let mine = s.j.label(); let have = s.j.label()
     s.upval(u)
     s.j.ldw(RCX, RAX, 20)
     s.j.ri(false, X_CMP, RCX, -1)
     s.j.jcc(CC_E, closed)
     s.j.rm(false, X_CMP, RCX, RBX, VM_CUR)
-    s.leave(CC_NE)
+    s.j.jcc(CC_E, mine)
+    // On the stack of another coroutine.
+    s.j.r(0, true, 0x69, RCX, RCX); s.j.i32(TH_SIZE)
+    s.j.rm(true, X_ADD, RCX, RBX, VM_THRS)
+    s.j.ld(RCX, RCX, 0)
+    s.j.jmp(have)
+    s.j.bind(mine)
+    s.j.ld(RCX, RBX, VM_STK)
+    s.j.bind(have)
     s.j.ldw(RAX, RAX, 16)
     s.j.shift(true, 4, RAX, 4)
-    s.j.rm(true, X_ADD, RAX, RBX, VM_STK)
+    s.j.rr(true, X_ADD, RAX, RCX)
     s.j.bind(closed)
 }
 
@@ -3697,6 +3754,17 @@ priv fn Gen.set_field(mut s: Gen, key: i64, v: Src) {
     s.put_node(v)
 }
 
+/// `rcx` = the list slot for the whole number that is a float in register `r`; goes to `odd` for anything else.
+priv fn Gen.whole_key(mut s: Gen, r: u64, odd: u32) {
+    s.guard(r, FLT, odd)
+    s.float_op(0xf2, 0x0f10, 0, r)
+    s.j.r(0xf2, true, 0x0f2c, RCX, 0)
+    s.j.r(0xf2, true, 0x0f2a, 1, RCX)
+    s.j.r(0x66, false, 0x0f2e, 0, 1)
+    s.j.jcc(CC_P, odd)
+    s.j.jcc(CC_NE, odd)
+    s.j.ri(true, X_SUB, RCX, 1)
+}
 /// `rsi`, `r9d` and `edi` = the key in register `r`, its tag and its hash. Leaves for floats and nil.
 priv fn Gen.any_key(mut s: Gen, r: u64) {
     s.load_tag(R9, r)
@@ -3874,7 +3942,7 @@ priv fn Gen.prologue(mut s: Gen, params: u64) {
 /// For the Lua function in register `a`: r8 = its number, rax = its closure, rdx = its `Hot`, ecx = its
 /// code, rsi = `rbp` for a frame right above it. Leaves if it has no code or the stack no room;
 /// goes to `native` for a built-in function.
-priv fn Gen.callee(mut s: Gen, a: u64, native: u32) {
+priv fn Gen.callee(mut s: Gen, a: u64, to: u64, native: u32) {
     s.closure_at(a)
     // A native with upvalues has the top bit set.
     s.j.ldw(RDX, RAX, 24)
@@ -3885,7 +3953,7 @@ priv fn Gen.callee(mut s: Gen, a: u64, native: u32) {
     s.j.ldw(RCX, RDX, H_ENTRY)
     s.j.test(false, RCX)
     s.leave(CC_E)
-    s.j.lea(RSI, RBP, a.to_i64() * 16 + 16)
+    s.j.lea(RSI, RBP, to.to_i64() * 16 + 16)
     s.j.rm(true, X_CMP, RSI, RBX, VM_STACK_LIMIT)
     s.leave(CC_A)
 }
@@ -3898,7 +3966,7 @@ priv fn Gen.tail_call(mut s: Gen, i: u64, a: u64) {
     if i_k(i) { s.close(0) }
     s.natives(a, b, 1, true)
     let native = s.way_out()
-    s.callee(a, native)
+    s.callee(a, a, native)
     s.j.ldw(RDI, R14, 0)
     s.j.lea(R9, RDI, 1)
     s.j.stw(R14, F_BASE, R9)
@@ -3921,9 +3989,9 @@ priv fn Gen.call(mut s: Gen, i: u64, a: u64) {
     let b = i_b(i)
     let want = i_c(i).to_i64() - 1
     s.natives(a, b, want, false)
-    if s.sure[s.pc] != NONE { return }
+    if s.sure[s.pc] != NONE || is_lone(i) { return }
     let native = s.j.label()
-    s.callee(a, native)
+    s.callee(a, a, native)
     s.j.lea(RDI, R14, FRAME_SIZE)
     s.j.rm(true, X_CMP, RDI, RBX, VM_FRAME_LIMIT)
     s.leave(CC_AE)
@@ -3980,14 +4048,18 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
         N_TOINT => b == 2 && want == 1,
         N_MTYPE => b == 2 && want == 1 && sure,
         N_SETMETATABLE => b == 3 && want == 1,
-        N_BYTE => (b == 2 || b == 3) && want == 1,
+        N_PAIRS | N_EACH => b >= 2 && want >= 1 && want <= 4 && !tail,
+        N_ASSERT => b >= 2 && (want == 0 || want == 1) && !tail,
+        N_BYTE => ((b == 2 || b == 3) && want == 1) || (b == 4 && want > 1 && want <= 8 && !tail && a + 8 < 256),
         N_INSERT => b == 3 && want == 0,
         N_REMOVE => b == 2 && (want == 0 || want == 1),
         N_SELECT => b != 1 && want == 1 && !tail,
         N_PCALL => b >= 2 && !tail,
+        k if is_bit(k) => want == 1 && bit_fits(k, b) && s.saw(a + 1).tag != UDATA,
         _ => false,
     }
-    if !fits || a + 4 >= 256 { if sure { s.stop() } else { s.need(a, FN) }; return }
+    let lone = is_lone(s.code[s.pc])
+    if !fits || a + 4 >= 256 { if sure || lone { s.stop() } else { s.need(a, FN) }; return }
     let lua = s.j.label()
     if !sure {
         s.guard(a, NAT, lua)
@@ -4094,6 +4166,20 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.j.bind(done)
             s.put_int(a, RAX)
         }
+        f if is_bit(f) => {
+            // As `Trace.bit` and IR_BIT.
+            let f = f - N_BIT
+            for r in a + 1..a + b { s.need(r, INT) }
+            s.get(RAX, a + 1)
+            if f == 1 { s.j.r(0, false, 0xf7, 2, RAX) }
+            else if f == 10 { s.j.b(0x0f); s.j.b(0xc8) }
+            else if f >= 5 {
+                s.get(RCX, a + 2)
+                s.j.r(0, false, 0xd3, match f { 5 => 4, 6 => 5, 7 => 7, 8 => 0, _ => 1 }, RAX)
+            } else if f >= 2 { for r in a + 2..a + b { s.int_rm(if f == 2 { X_AND } else if f == 3 { X_OR } else { X_XOR }, RAX, r) } }
+            s.j.r(0, true, 0x63, RAX, RAX)
+            s.put_int(a, RAX)
+        }
         N_ABS => {
             let float = s.j.label(); let done = s.j.label()
             s.guard(a + 1, INT, float)
@@ -4138,8 +4224,9 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
                 s.exact(1, a + 2)
                 s.get(RCX, a + 1)
                 s.load_tag(RDX, a + 1)
-                if id == N_MAX { s.j.r(0x66, false, 0x0f2e, 1, 0) } else { s.j.r(0x66, false, 0x0f2e, 0, 1) }
-                s.j.jcc(CC_BE, keep)
+                // `tausworthe`: as LuaJIT, which takes the second unless the first is really more, or less.
+                if (id == N_MAX) != s.tausworthe { s.j.r(0x66, false, 0x0f2e, 1, 0) } else { s.j.r(0x66, false, 0x0f2e, 0, 1) }
+                s.j.jcc(if s.tausworthe { CC_A } else { CC_BE }, keep)
                 s.get(RCX, a + 2)
                 s.load_tag(RDX, a + 2)
                 s.j.bind(keep)
@@ -4150,8 +4237,9 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             for r in a + 1..a + b { s.guard(r, FLT, mixed) }
             s.float_op(0xf2, 0x0f10, 0, a + 1)
             for r in a + 2..a + b {
-                let first = s.j.label()
                 s.float_op(0xf2, 0x0f10, 1, r)
+                if s.tausworthe { s.j.r(0xf2, false, if id == N_MAX { 0x0f5f } else { 0x0f5d }, 0, 1); continue }
+                let first = s.j.label()
                 if id == N_MAX { s.j.r(0x66, false, 0x0f2e, 1, 0) } else { s.j.r(0x66, false, 0x0f2e, 0, 1) }
                 s.j.jcc(CC_BE, first)
                 s.j.r(0, false, 0x0f28, 0, 1)
@@ -4225,6 +4313,23 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.j.movi(RDX, STR.to_u64())
             s.got(a)
         }
+        N_ASSERT => {
+            s.j.mi(false, X_CMP, RBP, rt(a + 1), FALSE.to_i64())
+            s.leave(CC_BE)
+            if want == 1 { s.get(RCX, a + 1); s.load_tag(RDX, a + 1); s.got(a) }
+        }
+        N_PAIRS | N_EACH => {
+            s.table_of(a + 1)
+            if id == N_PAIRS {
+                // It may have `__pairs`.
+                s.j.mi(false, X_CMP, RAX, T_META, 0)
+                s.leave(CC_NE)
+            }
+            if want > 1 { s.get(RDX, a + 1); s.j.st(RBP, rb(a + 1), RDX); s.tag(a + 1, TAB) }
+            s.put_const(a, Value.obj(NAT, if id == N_PAIRS { N_NEXT } else { N_IPAIRS }))
+            if want > 2 { s.put_const(a + 2, if id == N_PAIRS { VNIL } else { Value.int(0) }) }
+            if want > 3 { s.put_const(a + 3, VNIL) }
+        }
         N_SETMETATABLE => {
             // Only when the table has no metatable yet, and the new one is known to have no `__gc`.
             s.table_of(a + 1)
@@ -4240,6 +4345,24 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.get(RDX, a + 1)
             s.j.st(RBP, rb(a), RDX)
             s.tag(a, TAB)
+        }
+        N_BYTE if b == 4 => {
+            s.need(a + 1, STR); s.need(a + 2, INT); s.need(a + 3, INT)
+            s.string_of(a + 1)
+            s.get(RDX, a + 2)
+            s.j.ri(true, X_SUB, RDX, 1)
+            s.leave(CC_S)
+            s.get(RAX, a + 3)
+            s.j.rr(true, X_SUB, RAX, RDX)
+            // Just as many as are wanted, all of them in the string.
+            s.j.ri(true, X_CMP, RAX, want)
+            s.leave(CC_NE)
+            s.j.ldw(RAX, RCX, 8)
+            s.int_rm(X_CMP, RAX, a + 3)
+            s.leave(CC_L)
+            s.j.rm(true, X_ADD, RDX, RCX, 0)
+            s.j.rm(true, X_ADD, RDX, RBX, VM_BLOB)
+            for k in 0..want.to_u64() { s.j.m(0, false, 0x0fb6, RAX, RDX, k.to_i64()); s.put_int(a + k, RAX) }
         }
         N_BYTE => {
             s.need(a + 1, STR)
@@ -4334,7 +4457,7 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             // `pcall` gets a frame of its own, and the function one above it.
             s.need(a + 1, FN)
             let native = s.way_out()
-            s.callee(a + 1, native)
+            s.callee(a + 1, a + 1, native)
             s.j.lea(RDI, R14, 2 * FRAME_SIZE)
             s.j.rm(true, X_CMP, RDI, RBX, VM_FRAME_LIMIT)
             s.leave(CC_AE)
@@ -4374,7 +4497,18 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
         s.pc += 1
         s.ret(a, 1)
         s.pc -= 1
-    } else if sure { return } else { let next = s.to(s.pc + 1); s.j.jmp(next) }
+    } else if sure || lone {
+        if lone {
+            s.j.ldw(RAX, R14, F_BASE)
+            s.j.ri(false, X_ADD, RAX, a.to_i64() + 1)
+            s.j.st(RBX, VM_TOP, RAX)
+        }
+        if sure { return }
+        let next = s.to(s.pc + 1); s.j.jmp(next)
+        s.j.bind(lua)
+        s.stop()
+        return
+    } else { let next = s.to(s.pc + 1); s.j.jmp(next) }
     s.j.bind(lua)
     s.need(a, FN)
 }
@@ -4732,7 +4866,19 @@ priv fn Gen.iterate(mut s: Gen, i: u64, a: u64) {
     s.j.st(RBP, rb(a + 4), RAX); s.j.stw(RBP, rt(a + 4), RCX)
     s.j.ld(RAX, RBP, rb(a + 3)); s.j.ldw(RCX, RBP, rt(a + 3))
     s.j.st(RBP, rb(a + 5), RAX); s.j.stw(RBP, rt(a + 5), RCX)
-    s.closure_at(a)
+    let wrapped = s.j.label()
+    s.callee(a, a + 3, wrapped)
+    s.j.lea(RDI, R14, FRAME_SIZE)
+    s.j.rm(true, X_CMP, RDI, RBX, VM_FRAME_LIMIT)
+    s.leave(CC_AE)
+    s.j.st(RBP, rb(a + 3), R8)
+    s.j.stwi(RBP, rt(a + 3), FN.to_i64())
+    s.j.ldw(R9, R14, F_BASE)
+    s.j.ri(false, X_ADD, R9, a.to_i64() + 3)
+    s.j.stwi(RDI, F_NVAR, 2)
+    s.j.stwi(R14, F_PC, (s.first + s.orig[s.pc] + 1).to_i64())
+    s.enter(want.to_i64(), C_CALL)
+    s.j.bind(wrapped)
     s.wrapped(a + 3, a + 4, 2, want.to_i64())
     s.j.bind(built_in)
     s.table_of(a + 1)
@@ -4742,18 +4888,27 @@ priv fn Gen.iterate(mut s: Gen, i: u64, a: u64) {
     s.j.mi(true, X_CMP, RBP, rb(a), N_IPAIRS.to_i64())
     s.leave(CC_NE)
     s.need(a + 3, INT)
+    let past = s.j.label(); let gone = s.j.label()
     s.j.slots(s.g.packed, RSI, RDX)
-    s.leave(CC_AE)
+    s.j.jcc(CC_AE, past)
     s.j.mov(RCX, RSI)
     s.j.slot(s.g.packed, RCX)
     s.j.is_nil(s.g.packed, RCX, 0)
-    s.leave(CC_E)
+    s.j.jcc(CC_E, gone)
     if !s.g.packed { s.j.ldw(R8, RCX, 8) }
     s.j.ld(RCX, RCX, 0)
     if s.g.packed { s.j.far(0xe8, s.g.unpack); s.j.movw(R8, RDX) }
     s.j.ri(true, X_ADD, RSI, 1)
     s.j.movi(R9, INT.to_u64())
     s.j.jmp(store)
+    // Nothing there: the end, unless the key can be elsewhere.
+    s.j.bind(past)
+    s.j.mi(true, X_CMP, RAX, T_NLEN, 0)
+    s.leave(CC_NE)
+    s.j.bind(gone)
+    s.j.mi(false, X_CMP, RAX, T_META, 0)
+    s.leave(CC_NE)
+    s.j.jmp(end)
     s.j.bind(pairs)
     s.j.ldw(R9, RBP, rt(a + 3))
     // The place in the table is kept in the nil that is the loop's closing value.
@@ -5039,6 +5194,13 @@ priv fn Gen.one(mut s: Gen, i: u64) {
                 s.leave(CC_NE)
             }
             s.j.bind(other)
+            if s.may(c, FLT) {
+                let odd = s.j.label()
+                s.whole_key(c, odd)
+                s.slot(a, odd)
+                s.j.jmp(next)
+                s.j.bind(odd)
+            }
             s.any_key(c)
             s.shared_call(s.g.chain)
             s.j.ri(false, X_CMP, RDX, -1)
@@ -5058,6 +5220,14 @@ priv fn Gen.one(mut s: Gen, i: u64) {
                 s.j.jmp(next)
             }
             s.j.bind(other)
+            if s.may(b, FLT) {
+                let odd = s.j.label()
+                s.whole_key(b, odd)
+                s.set_slot(v)
+                let next = s.to(s.pc + 1)
+                s.j.jmp(next)
+                s.j.bind(odd)
+            }
             s.wrote(RAX)
             s.any_key(b)
             s.j.ri(false, X_CMP, R9, INT.to_i64())

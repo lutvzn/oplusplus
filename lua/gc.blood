@@ -636,7 +636,7 @@ fn Vm.sweep(mut vm: Vm, most: u64) -> bool {
                     vm.ups[u].v = vm.thrs[i].x.stk[vm.ups[u].idx]
                     vm.ups[u].thr = NONE
                 }
-                vm.thrs[i] = Thread { x: Exec.new(0), status: T_DEAD, from: 0, err: VNIL, mark: 0, live: false, idle: false, at: 0, base: 0, epoch: 0, limits: [0; 2] }
+                vm.thrs[i] = Thread { x: Exec.new(0), status: T_DEAD, from: 0, err: VNIL, mark: 0, live: false, idle: false, lends: 0, at: 0, base: 0, epoch: 0, limits: [0; 2] }
                 vm.free_thrs.push(i.to_u32())
             },
             3 => for i in from..to {

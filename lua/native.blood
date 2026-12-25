@@ -220,6 +220,9 @@ priv const DEBUG: str = "debug getuservalue gethook getinfo getlocal getregistry
 priv const PACKAGE: str = "loadlib searchpath"
 priv const ARITH: str = "__add __sub __mul __mod __pow __div __idiv __unm"
 
+/// The function `ipairs`; `N_IPAIRS` is the iterator that it returns.
+pub const N_EACH: u32 = 5
+pub const N_ASSERT: u32 = 0
 pub const N_NEXT: u32 = 8
 pub const N_PAIRS: u32 = 9
 pub const N_PCALL: u32 = 10

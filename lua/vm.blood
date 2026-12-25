@@ -250,9 +250,9 @@ pub const T_DEAD: u8 = 4
 /// Dead by an error, which is in `err`.
 pub const T_FAILED: u8 = 5
 
-/// `idle`: not used since the collector last looked at it. The last four: see `switch_code`.
+/// `idle`: not used since the collector last looked at it. `lends`: how often it had to get a whole stack. The last four: see `switch_code`.
 @repr(C)
-pub struct Thread { pub x: Exec, pub status: u8, pub from: u32, pub err: Value, pub mark: u8, pub live: bool, pub idle: bool, pub at: u64, pub base: u64, pub epoch: u64, pub limits: [u64; 2] }
+pub struct Thread { pub x: Exec, pub status: u8, pub from: u32, pub err: Value, pub mark: u8, pub live: bool, pub idle: bool, pub lends: u8, pub at: u64, pub base: u64, pub epoch: u64, pub limits: [u64; 2] }
 
 @repr(C)
 pub struct Closure { pub up: Vec<u32>, pub proto: u32, pub mark: u8, pub live: bool }
@@ -327,7 +327,8 @@ pub struct Vm {
     pub free_uds: Vec<u32>
     pub free_thrs: Vec<u32>
     /// The last coroutines that got a whole stack; the next one takes that of the first of them. `lender` is its place.
-    pub lent: [u32; 64]
+    /// There are more of these for coroutines that go on often.
+    pub lent: Vec<u32>
     pub lender: u64
     pub free_protos: Vec<u32>
     pub free_code: Vec<(u32, u32)>
@@ -351,6 +352,8 @@ pub struct Vm {
     pub tried: Vec<(u32, u32)>
     /// The loops whose sums get too big for `Trace.sums`.
     pub wide: Vec<u32>
+    /// In the old modes: loops, by their heads, and slots that become floats in them. Whole numbers there count as floats.
+    pub floats: Vec<(u32, u64)>
 }
 
 // Metamethod numbers; the first six can be known absent (`Table.absent`).
@@ -379,6 +382,8 @@ priv const MM_NAMES: str = "__index __newindex __gc __mode __len __eq __add __su
 pub const SLACK: u64 = 600
 /// How long a coroutine's stack is while it runs, at least. Most of those that wait have only what they need.
 const WHOLE: u64 = SLACK * 2
+/// 20 MB of stacks.
+const MAX_LENT: u64 = 1024
 priv const MAX_STACK: u64 = 1000000
 pub const MAX_DEPTH_CALLS: u32 = 200
 
@@ -405,11 +410,11 @@ pub fn Vm.blank(stack: u64) -> Vm {
         basemeta: [0; 12]
         buf: std.bytes.Bytes.new()
         protos: [], thrs: [], uds: []
-        free_clos: [], free_ups: [], free_uds: [], free_thrs: [], lent: [0; 64], lender: 0, free_protos: [], free_code: [], free_k: [], free_info: [], info: [], ties: [], free_ties: []
+        free_clos: [], free_ups: [], free_uds: [], free_thrs: [], lent: Vec.filled<u32>(64, 0), lender: 0, free_protos: [], free_code: [], free_k: [], free_info: [], info: [], ties: [], free_ties: []
         globals: 0, registry: 0, loaded: 0
         gc: Gc.new()
         lib: Lib.new()
-        hosts: 0, mode: LUA55, capi: Capi.new(), tr: Trace.new(), traces: [], tried: [], wide: []
+        hosts: 0, mode: LUA55, capi: Capi.new(), tr: Trace.new(), traces: [], tried: [], wide: [], floats: []
     }
 }
 
@@ -453,7 +458,7 @@ pub fn Vm.with_reserve(total: u64) -> Vm {
         i += 1
     }
     vm.t.ix = vm.mm[M_INDEX]
-    vm.thrs.push(Thread { x: Exec.new(0), status: T_RUNNING, from: 0, err: VNIL, mark: 0, live: true, idle: false, at: 0, base: 0, epoch: 0, limits: [0; 2] })
+    vm.thrs.push(Thread { x: Exec.new(0), status: T_RUNNING, from: 0, err: VNIL, mark: 0, live: true, idle: false, lends: 0, at: 0, base: 0, epoch: 0, limits: [0; 2] })
     // The main thread never yields.
     vm.x.nested = 1
     vm.x.top = 1
@@ -1089,7 +1094,7 @@ pub fn Vm.new_thread(mut vm: Vm, f: Value) -> u32 {
     x.hcount = vm.x.hcount
     x.hleft = vm.x.hcount
     vm.t.fresh += 1000
-    let th = Thread { x: move x, status: T_NEW, from: 0, err: VNIL, mark: vm.t.born, live: true, idle: false, at: 0, base: 0, epoch: 0, limits: [0; 2] }
+    let th = Thread { x: move x, status: T_NEW, from: 0, err: VNIL, mark: vm.t.born, live: true, idle: false, lends: 0, at: 0, base: 0, epoch: 0, limits: [0; 2] }
     let n = vm.free_thrs.len()
     if n > 0 {
         let id = vm.free_thrs[n - 1]
@@ -1141,13 +1146,18 @@ fn Vm.room(mut vm: Vm, co: u32, n: u64) {
     if size >= top + SLACK + 256 { return }
     if top + SLACK + 256 <= WHOLE {
         // Best that of the last one, if it is done already.
+        if vm.thrs[co].lends < 8 { vm.thrs[co].lends += 1 }
+        let more = vm.thrs[co].lends == 8 && vm.lent.len() < MAX_LENT
+        if more { vm.thrs[co].lends = 0; vm.lent.push(co) }
         let last = (vm.lender + vm.lent.len() - 1) % vm.lent.len()
         let old = vm.lent[last].to_u64()
-        if old < vm.thrs.len() && vm.thrs[old].status == T_DEAD && vm.has_spare(old) { vm.lent[last] = co; vm.trade(old, co.to_u64()); return }
-        old = vm.lent[vm.lender].to_u64()
-        vm.lent[vm.lender] = co
-        vm.lender = (vm.lender + 1) % vm.lent.len()
-        if vm.has_spare(old) { vm.trade(old, co.to_u64()); return }
+        if !more && old < vm.thrs.len() && vm.thrs[old].status == T_DEAD && vm.has_spare(old) { vm.lent[last] = co; vm.trade(old, co.to_u64()); return }
+        if !more {
+            old = vm.lent[vm.lender].to_u64()
+            vm.lent[vm.lender] = co
+            vm.lender = (vm.lender + 1) % vm.lent.len()
+            if vm.has_spare(old) { vm.trade(old, co.to_u64()); return }
+        }
     }
     let stk = Vec.filled<Value>(top + WHOLE, VNIL)
     vm.t.fresh += (top + WHOLE) * VAL_COST

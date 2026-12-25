@@ -30,10 +30,12 @@ tests/ready.sh | cmp - lua/ready.blood && echo "the compiled library code is up 
 for b in out/opp out/opp-eager; do timeout 60 $b --lua51 tests/bit.lua 2>&1 | cmp - tests/bit.txt && echo "bit is as in LuaJIT" || { echo "FAIL bit.lua with $b"; bad=1; }; done
 # What LuaJIT 2.1 prints for each is in a .txt file.
 ln -s "$root/out/opp" "$W/luajit"
-for b in "out/opp --luajit" "out/opp-eager --luajit" "$W/luajit"; do for t in luajit bit ffi callbacks buffer syntax rules late late2 old old2; do timeout 60 $b tests/$t.lua 2>&1 | cmp - tests/$t.txt && echo "LuaJIT mode is as LuaJIT" || { echo "FAIL $t.lua with $b"; bad=1; }; done; done
+for b in "out/opp --luajit" "out/opp-eager --luajit" "$W/luajit"; do for t in luajit bit ffi callbacks buffer syntax rules nans late late2 old old2; do timeout 60 $b tests/$t.lua 2>&1 | cmp - tests/$t.txt && echo "LuaJIT mode is as LuaJIT" || { echo "FAIL $t.lua with $b"; bad=1; }; done; done
 for b in out/opp out/opp-eager; do timeout 60 $b --lua51 tests/lists51.lua || { echo "FAIL lists51.lua with $b"; bad=1; }; done
 "$W/ref/lua" tests/loops.lua > "$W/want" 2>&1 || bad=1
 for b in out/opp out/opp-eager; do timeout 60 $b tests/loops.lua 2>&1 | cmp - "$W/want" && echo "hot loops are as in C Lua" || { echo "FAIL loops.lua with $b"; bad=1; }; done
+# What LuaJIT 2.1 prints for it is in loops51.txt.
+for b in out/opp out/opp-eager; do for o in --luajit --lua51; do timeout 60 $b $o tests/loops51.lua 2>&1 | cmp - tests/loops51.txt && echo "hot loops are as in LuaJIT" || { echo "FAIL loops51.lua with $b $o"; bad=1; }; done; done
 "$W/ref/lua" tests/numbers.lua > "$W/want" 2>&1 || bad=1
 for b in out/opp out/opp-eager; do timeout 60 $b tests/numbers.lua 2>&1 | cmp - "$W/want" && echo "numbers are as in C Lua" || { echo "FAIL numbers.lua with $b"; bad=1; }; done
 "$W/ref/lua" tests/text.lua > "$W/want" 2>&1 || bad=1

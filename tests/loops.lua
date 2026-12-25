@@ -561,3 +561,156 @@ do
     assert(count(t) == slow(t))
   end
 end
+
+-- Elements that are not there, until they are.
+do
+  local function count(n, step, first)
+    local t, none, sum = { [first] = first }, 0, 0
+    for i = 1, n do
+      local v = t[i]
+      if v then sum = sum + v else none = none + 1 end
+      if i % step == 0 then t[i + step] = i t[i] = nil end
+      if t[-i] or t[i * 1000003] then sum = sum + 1000 end
+      if i == n // 2 then t[-n] = 5 t[n - 1] = 7 end
+    end
+    return none, sum, #t >= 0
+  end
+  for _, s in ipairs { 1, 2, 3, 7, 50 } do print(count(400, s, 1)) print(count(400, s, 0)) print(count(400, s, 900)) end
+  local t = {}
+  local s = 0
+  for i = 1, 300 do s = s + (t[i] or 0.5) t[i] = i s = s + (t[i] or 1000) + (t[i + 1] or 0.25) end
+  print(s)
+  t = setmetatable({}, { __index = function(_, k) return k end })
+  for i = 1, 300 do s = s + t[i] end
+  print(s)
+  local u, meta = {}, { __index = function(_, k) return k end }
+  for i = 1, 300 do s = s + (u[i] or 0) if i == 200 then setmetatable(u, meta) end end
+  print(s)
+end
+
+-- Powers, also with an exponent that becomes 2.
+do
+  local s = 0
+  for i = 1, 400 do s = s + i ^ (i % 5) - (i / 3) ^ 2 + 2 ^ -i + (i % 7) ^ 0.5 end
+  print(string.format("%.17g", s))
+  local e, x = 1.5, 0
+  for i = 1, 400 do x = x + 1.1 ^ e if i == 200 then e = 2 elseif i == 300 then e = 0 / 0 elseif i == 350 then e, x = 3, 0 end end
+  print(string.format("%.17g", x))
+end
+
+-- `for` with limits and steps of the other kind of number.
+do
+  local function f(a, b, c) local n, l = 0, 0 for i = a, b, c do n = n + 1 l = l + i end return n, l end
+  for _, x in ipairs { { 1, 4.7, 1 }, { 1, -0.5, 1 }, { 5, 1.2, -1 }, { 1, 2, 0.25 }, { 1.5, 4, 1 }, { 1, 1e300, 1 << 61 }, { 3, -math.huge, -(1 << 61) }, { 1, 0 / 0, 1 }, { -3, -1.5, 1 }, { 3, 1.5, -1 } } do
+    local s, m = 0, 0
+    for i = 1, 150 do local n, l = f(x[1], x[2], x[3]) s = s + n m = m + l end
+    print(s, m)
+  end
+  local n, s = 6.9, 0
+  for i = 1, 200 do for j = i % 3, n do s = s + j end if i == 100 then n = 3 elseif i == 150 then n = 0 / 0 end end
+  print(s)
+end
+
+-- `assert`, `and`/`or`, and closing values and closures around loops.
+do
+  local s = 0
+  for i = 1, 300 do
+    local a, b, c = assert(i, "no", 3)
+    local d = i % 3 == 0 and a or i % 5 == 0 and b or nil
+    s = s + (d == "no" and 10 or d or 1) + c + select("#", assert(a, b, c, nil))
+  end
+  print(s, pcall(function() for i = 1, 300 do assert(i < 250, i) end end))
+  local function total(t) local n = 0 for _, v in ipairs(t) do if v < 0 then break end n = n + v end return n end
+  for i = 1, 300 do s = s + total({ 1, 2, i, i % 7 - 3, 5 }) end
+  print(s)
+  local closed = 0
+  local function each(t, close) return next, t, nil, close and setmetatable({}, { __close = function() closed = closed + 1 end }) or nil end
+  local function sum(t, close) local n = 0 for _, v in each(t, close) do if v == 3 then break end n = n + v end return n end
+  for i = 1, 600 do s = s + sum({ 1, 2, 3 }, i > 300 and i % 2 == 0) end
+  print(s, closed)
+  local fs = {}
+  for i = 1, 300 do local j = i while true do j = j + 1 if j % 10 == 0 then local k = j if i % 50 == 0 then fs[#fs + 1] = function() k = k + 1 return k end end break end end end
+  for _, f in ipairs(fs) do s = s + f() + f() end
+  print(s, #fs)
+end
+
+-- Several bytes at once, calls in calls and whole floats as keys.
+do
+  local byte, floor, sqrt, abs, max = string.byte, math.floor, math.sqrt, math.abs, math.max
+  local text = ("abcdefghijklmnopqrstuvwxyz"):rep(20)
+  local function four(s, i, j) local a, b, c, d = byte(s, i, j) return a, b, c, d end
+  local s = 0
+  for i = 1, #text - 3 do local a, b, c, d = byte(text, i, i + 3) s = s + a - b * 2 + c * 3 - d end
+  for i = 1, 600 do local a, b, c, d = four(text, i, i + 3) s = s + (a or 1) + (b or 2) + (c or 3) + (d or 4) end
+  for i = -300, 10 do local a, b, c, d = four(text, i, i + i % 5) s = s + (a or 1) + (b or 2) + (c or 3) + (d or 4) end
+  print(s)
+  local function f(x) return max(abs(x), floor(sqrt(abs(x)))) + floor(sqrt(x * x)) end
+  local function g(x) return floor(sqrt(x)) end
+  local function h(x) return x, floor(sqrt(x)) end
+  for i = 1, 500 do s = s + f(i) + g(i) + select(2, h(i)) + select("#", h(i)) end
+  print(s, pcall(g, "x"))
+  local two = function(x) return x, x end
+  for i = 1, 400 do if i == 300 then sqrt = two floor = select end s = s + (i < 300 and g(i) or select("#", floor(2, sqrt(i)))) end
+  print(s)
+  local t = {}
+  for i = 1, 200 do t[i * 1.0] = i t[i / 2] = i end
+  for i = 1, 400 do s = s + (t[i / 2] or 0.25) + (t[i * 1.0] or 0.5) end
+  t[2 ^ 53] = 1 for i = 1, 200 do s = s + (t[i / (i % 9)] or 1) + (t[2 ^ 53] or 7) + (t[-i / 1] or 3) end
+  print(s, #t)
+end
+
+-- `pairs` and `ipairs` in compiled functions.
+do
+  local M = { __index = function(t, i) if i <= 8 then return i * 100 end end }
+  local function a(t) local s = 0 for i, v in ipairs(t) do s = s + i * v end return s end
+  local function b(t) local s = 0 for k, v in pairs(t) do s = s + v end return s end
+  local function c(t) return (ipairs(t)) == (ipairs(M)), select("#", pairs(t)) end
+  local function d(t) local f, x, y, z = ipairs(t) local g, u, v, w = pairs(t) return x == t, y, z, u == t, v, w end
+  local s, list = 0, {}
+  for i = 1, 600 do
+    if i < 6 then list[i] = i elseif i == 400 then setmetatable(list, M) elseif i == 500 then setmetatable(list, nil) end
+    s = s + a(list) + b(list) + (c(list) and 1 or 0)
+  end
+  print(s, d(list))
+  print(pcall(a, nil), pcall(b, 5))
+  for i = 1, 300 do s = s + a({ i, i + 1 }) + b({ x = i, i }) + a({}) + b({}) end
+  print(s)
+end
+
+-- Iterators written in Lua, `assert`, ends of lists, and variables of another coroutine.
+do
+  local function range(n) return function(n, i) if i < n then return i + 1, i * 2 end end, n, 0 end
+  local function points(w, h)
+    local x, y = -1, 0
+    return function() x = x + 1 if x == w then x, y = 0, y + 1 end if y < h then return x, y, x * y end end
+  end
+  local function a(n) local s = 0 for i, v, none in range(n) do s = s + i * v if none then s = s + 1e9 end end return s end
+  local function b(w, h) local s = 0 for x, y, z in points(w, h) do s = s + x * 3 + y + z end return s end
+  local s = 0
+  for i = 1, 200 do s = s + a(i % 7) + b(i % 5 + 1, i % 3) end
+  print(s, a(1000), b(40, 30))
+  for i, v in range(500) do s = s + v end
+  for x, y, z in points(30, 20) do s = s + x * 3 + y + z if x == 5 and y == 19 then break end end
+  print(s)
+  local function bad(n) for i in function(_, i) i = i and i + 1 or 1 if i == 300 then error("stop " .. i, 0) end return i end do s = s + i end end
+  print(pcall(bad), s)
+  local function check(x, m) assert(x, m) local v = assert(x) local p, q = assert(x, m) return v, p, q end
+  for i = 1, 300 do local v, p, q = check(i, "m") s = s + v + p + #q end
+  print(s, pcall(check, nil, "no"), pcall(check, false), select("#", check(1)))
+  local list, M = { 1, 2, 3, 4 }, { __index = function(_, i) if i < 9 then return i end end }
+  local function each(t) local n = 0 for i, v in ipairs(t) do n = n + v end return n end
+  for i = 1, 300 do s = s + each(list) + each({ 1, nil, 3 }) + each({ i, x = 2 }) end
+  local far = setmetatable({ 1, 2, 3, 4 }, M)
+  print(s, each(far), each(setmetatable({}, M)), each({ 1, [2] = 2, [3] = 3, y = 1 }))
+  local count, seen, text = 0, {}, "a"
+  local function work(n) for i = 1, n do count = count + i seen = { i, seen[1] } text = "t" .. i if i % 50 == 0 then coroutine.yield(count) end end return -1 end
+  local co = {}
+  for i = 1, 4 do co[i] = coroutine.create(function() local mine = i work(200) return function() mine = mine + 1 return mine end end) end
+  for round = 1, 5 do for i = 1, 4 do local _, v = coroutine.resume(co[i], 200) if type(v) == "function" then for _ = 1, 100 do v() end s = s + v() else s = s + (v or 0) end end end
+  print(s, count, seen[1], seen[2], text)
+  collectgarbage()
+  local function owner() local v, t = 0, {} local function set() v = v + 1 t = { v } return v, t[1] end coroutine.yield(set) for i = 1, 500 do v = v + 1 t = { v } end coroutine.yield(v, t[1]) end
+  local c = coroutine.create(owner) local _, set = coroutine.resume(c)
+  for i = 1, 500 do set() if i % 100 == 0 then collectgarbage() end end
+  print(set()) print(coroutine.resume(c)) print(set())
+end
