@@ -920,3 +920,12 @@ do -- Loops that add keys to tables: strings, tables and functions as keys, with
   local keep = {} for i = 1, 20000 do keep["key" .. i] = { i } if i % 500 == 0 then collectgarbage("step", 50) end end local all = 0 for i = 1, 20000 do all = all + keep["key" .. i][1] end print(all)
   local metas = { {}, {}, setmetatable({}, { __metatable = "locked" }), {} } setmetatable(metas[2], { a = 3 }) local m = 0 for i = 1, 400 do local q = getmetatable(metas[i % 4 + 1]) if q == "locked" then m = m + 100 elseif q then m = m + q.a end if i == 300 then setmetatable(metas[1], { a = 7 }) end end print(m)
 end
+do -- `%` of whole numbers by a variable: signs, large ones, 0, and a divisor that changes, also to another type.
+  local h = 0 local function add(x) h = (h * 31 + x % 1009) % 1000003 end
+  local ds = { 1, 2, 3, 7, 128, 1000003, 2147483648, 4294967297, 4503599627370496 } for k = 1, #ds do local d = ds[k] for i = -300, 300 do add(i % d) add((i * 2147483647) % d) add((i * 30000000000001) % d) end end print(("%d"):format(h))
+  for i = 1, 400 do local d = i % 9 - 4 if d ~= 0 then add(i % d) add(-i % d) end end print(("%d"):format(h))
+  local function gcd(a, b) while b ~= 0 do a, b = b, a % b end return a end local g = 0 for i = 1, 300 do g = g + gcd(i * 36, 1000 - i) end print(("%d"):format(g))
+  local W, c = 16, 0 for r = 1, 40 do for i = 1, W do c = c + (i - 2) % W + 1 + i % W * 3 end if r == 30 then W = 23 end end print(("%d"):format(c))
+  local d, s = 5, 0 for i = 1, 400 do if i == 300 then d = 2.5 end s = s + i % d end print(("%.1f"):format(s))
+  local z = {} for i = 1, 300 do local e = i < 250 and 3 or 0 local ok, x = pcall(function() return i % e end) z[ok and x == x and "good" or "bad"] = i end print(z.good, z.bad)
+end

@@ -897,7 +897,22 @@ priv fn Out.one(mut o: Out, i: u64) {
                 if b != RCX { o.j.mov(RCX, b) }
                 let a = o.gpr(x.a, RAX)
                 if a != RAX { o.j.mov(RAX, a) }
+                let done = o.j.label(); let wide = o.j.label()
+                if mod {
+                    // `b` is more than 0. What is less than that already stays; and 32 bits are faster to divide.
+                    o.j.rr(true, X_CMP, RAX, RCX)
+                    o.j.jcc(CC_B, done)
+                    o.j.mov(RDX, RAX)
+                    o.j.rr(true, X_OR, RDX, RCX)
+                    o.j.shift(true, 5, RDX, 32)
+                    o.j.jcc(CC_NE, wide)
+                    o.j.r(0, false, 0xf7, 6, RCX)
+                    o.j.mov(RAX, RDX)
+                    o.j.jmp(done)
+                    o.j.bind(wide)
+                }
                 o.floor_div(0, mod)
+                o.j.bind(done)
                 let d = o.dest(i, RDX)
                 if d != RAX { o.j.mov(d, RAX) }
                 o.keep(i, d, false)

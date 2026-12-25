@@ -734,7 +734,7 @@ pub fn Trace.most(mut t: Trace, r: u32, depth: u64) -> u64 {
         IR_BYTE => 255u64,
         IR_AND if t.byte_like(x.b) => t.ir[x.b].k,
         IR_AND if t.byte_like(x.a) => t.ir[x.a].k,
-        IR_MOD if x.t.to_u32() == INT && t.ir[x.b].op == IR_K => t.most(x.b, depth + 1),
+        IR_MOD if x.t.to_u32() == INT => t.most(x.b, depth + 1),
         IR_IDIV => t.most(x.a, depth + 1),
         IR_ADD | IR_SUB | IR_MUL if x.t.to_u32() == INT => std.num.min(ANY_INT, t.reach(x.op, x.a, x.b, depth + 1)),
         _ => ANY_INT,
@@ -1166,6 +1166,14 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
         OP_MUL => { let v = vm.at(abs + c); let _ = vm.tr.get(o + c, v); vm.rec_num(IR_MUL, i, o, abs, VNIL) }
         OP_DIV => { let v = vm.at(abs + c); let _ = vm.tr.get(o + c, v); vm.rec_num(IR_DIV, i, o, abs, VNIL) }
         OP_MOD if vm.jit.modulo != 0 && (vm.at(abs + b).tag == FLT || vm.at(abs + c).tag == FLT) => { let v = vm.at(abs + c); let _ = vm.tr.get(o + c, v); vm.rec_num(IR_MOD, i, o, abs, VNIL) }
+        OP_MOD | OP_IDIV => {
+            let v = vm.at(abs + c)
+            if vm.at(abs + b).tag != INT || v.tag != INT || v.bits.to_i64() <= 0 { vm.tr.stop("modulo"); return }
+            let r = vm.tr.get(o + c, v)
+            let zero = vm.tr.k(Value.int(0))
+            vm.rec_cmp(IR_GT, r, zero, true)
+            vm.rec_num(if i_op(i) == OP_MOD { IR_MOD } else { IR_IDIV }, i, o, abs, VNIL)
+        }
         OP_LT | OP_LE => {
             let (x, y) = (vm.at(abs + a), vm.at(abs + b))
             let rx = vm.tr.get(o + a, x); let ry = vm.tr.get(o + b, y)

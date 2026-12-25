@@ -228,6 +228,13 @@ adds a key in 25 ns anyway. inspect's `countCycles` stops at other things: it
 calls itself, and its values have several types. How often a reason to stop comes
 up says little about what it costs. Look at where the time goes first.
 
+The game of life (0.49x, now 0.99x) had one: `a % b` of whole numbers was only
+recorded for a constant `b`, and its sizes are variables, so its main loop was
+never compiled. Now also for a variable above 0, and `//` too (`OP_MOD` in
+`Vm.record`). What is less than `b` already is not divided. Writing the sizes as
+constants showed the gain (102 to 48 ms) before any code was written. Not
+recorded: a divisor below 0.
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in
