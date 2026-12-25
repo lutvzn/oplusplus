@@ -843,3 +843,34 @@ do -- Lists with something in the hash part too: an entry at 0, a gap, fields; `
   for i = 1, 300 do local a, b, c, d = vs[i % 10 + 1], vs[i % 7 + 1], vs[i % 9 + 1], vs[i % 4 + 1] local x, y = min(a, b, c), max(a, b, c, d) if x == x and y == y then s = (s + x % 1000 + y % 1000) % 1e6 end if i > 292 then r[#r + 1] = ("%.6g %.6g"):format(x, y):gsub("%-nan", "nan") end end print(("%.6g"):format(s), table.concat(r, " "))
   local a, b = 0, 0 for i = 1, 300 do a = a + min(i, 150, 300 - i) + max(i) + min(i) b = b + max(i + 0.5, 20.5, 90.25, 7.5) - min(i + 0.5, 3.5, 9.5) end print(a, b)
 end
+do -- `__index` functions at the end of a chain of tables, as class libraries have them, and `rawget`.
+  local log, s = 0, 0
+  local base = { hello = 1, area = function(self) return self.w * 2 end }
+  local function chain(f) return setmetatable({}, { __index = setmetatable({}, { __index = setmetatable({}, { __index = f }) }) }) end
+  local a = chain(function(t, k) log = log + #k return base[k] end)
+  for i = 1, 300 do a.w = i s = s + a.hello + a:area() + (a.nope and 1 or 0) end print(s, log)
+  local direct = setmetatable({}, { __index = function(t, k) return k .. "!" end }) local d = "" for i = 1, 200 do d = direct.abc end print(d)
+  -- What it gives changes: another type, nil, more than one value, nothing at all.
+  local mode = 0 local b = chain(function(t, k) if mode == 1 then return "text", 2 elseif mode == 2 then return nil elseif mode == 3 then return end return 5, 6 end)
+  local seen = {} for i = 1, 400 do mode = i > 100 and i % 90 == 0 and i / 90 or 0 local v = b.x if type(v) ~= "number" then seen[#seen + 1] = i .. tostring(v) else s = s + v end end print(s, table.concat(seen, " "))
+  -- The field, the function or the metatable is put in place, changed and taken away on the way.
+  local c = chain(function(t, k) return 1 end) local mt = getmetatable(getmetatable(getmetatable(c).__index).__index) local n = 0
+  for i = 1, 600 do n = n + c.y
+    if i == 200 then mt.__index = function(t, k) return 10 end elseif i == 300 then getmetatable(c).__index.y = 100 elseif i == 350 then getmetatable(c).__index.y = nil
+    elseif i == 400 then c.y = 1000 elseif i == 450 then c.y = nil elseif i == 500 then mt.__index = { y = 7 } elseif i == 550 then setmetatable(c, { __index = function(t, k) return t == c and 3 or 4 end }) end end print(n)
+  -- Which table it is asked about: the last of the chain, and the one itself.
+  local last = {} setmetatable(last, { __index = function(t, k) return t == last and rawequal(t, last) and 1 or 0 end }) local e = setmetatable({}, { __index = last }) n = 0 for i = 1, 200 do n = n + e.z + last.z end print(n)
+  -- Errors in it, with what is on the stack; closures and tables that it makes; collections.
+  local bad = chain(function(t, k) if n > 290 then error("index " .. k, 0) end n = n + 0 return n end) n = 0
+  for i = 1, 300 do n = i local ok, m = pcall(function() return bad.field + 1 end) if not ok then s = s + #m if i == 300 then print(m) end end end print(s)
+  local made = chain(function(t, k) local x = { k } return function() return #x[1] end end) for i = 1, 300 do local f = made.method s = s + f() if i % 70 == 0 then collectgarbage() end end print(s)
+  local va = chain(function(...) local t, k = ... return select("#", ...) + #k end) for i = 1, 200 do s = s + va.abcd end print(s)
+  local deep = chain(function(t, k) return a[k] end) for i = 1, 200 do s = s + deep.hello + (deep.w or 0) end print(s, log)
+  local who = {} local dbg = chain(function(t, k) if n % 100 == 0 then who[#who + 1] = debug.getinfo(2, "l").currentline - debug.getinfo(1, "S").linedefined end return 1 end) for i = 1, 300 do n = i s = s + dbg.q end print(s, table.concat(who, " "))
+  -- Suspended in the middle of it.
+  local co = coroutine.wrap(function() local y = chain(function(t, k) return coroutine.yield(k) end) local r = 0 for i = 1, 200 do r = r + y.part end return r end) local k = co() for i = 1, 200 do k = co(i) end print(k)
+  -- `rawget`: there or not, keys that are the same each time or not, tables with `__index`, strings made in the loop.
+  local r = setmetatable({ one = 1, two = 2 }, { __index = function(t, k) return 50 end }) local keys = { "one", "two", "three", "four" } n = 0
+  for i = 1, 400 do n = n + (rawget(r, "one") or 100) + (rawget(r, "none") or 1000) + (rawget(r, keys[i % 4 + 1]) or 10) + (rawget(r, ("xone"):sub(2, i % 3 + 2)) or 3) + r.other if i == 200 then r.none = 5 elseif i == 300 then r.one = nil r.three = 0.5 end end print(n)
+  for i = 1, 200 do local t = { one = i } n = n + rawget(t, "one") + (rawget(t, i) or 1) t.two = 1 n = n + rawget(t, "two") end print(n) print((pcall(function() for i = 1, 200 do rawget(i > 150 and 1 or r, "one") end end)))
+end

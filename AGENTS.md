@@ -192,6 +192,12 @@ not be recorded in a round that reads entry 0, though: its own code would be for
 that round only (nsieve-bit got 1.8 times as slow). `Vm.too_soon` puts it off.
 Left: small lists that grow leave the loop each time they are full.
 
+The class library (`lib_class`, 0.005x, now level) had one: a field looked for
+through `__index` tables that end at an `__index` function stopped the
+recording, as for every method of a subclass in middleclass. Now that function
+is called in the loop (`Vm.rec_get`), and `rawget` with a string is recorded.
+Not yet: `__index` functions for keys that are no strings, and `__newindex`.
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in

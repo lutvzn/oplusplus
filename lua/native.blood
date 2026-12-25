@@ -226,6 +226,7 @@ pub const N_ASSERT: u32 = 0
 pub const N_NEXT: u32 = 8
 pub const N_PAIRS: u32 = 9
 pub const N_PCALL: u32 = 10
+pub const N_RAWGET: u32 = 15
 pub const N_SELECT: u32 = 17
 pub const N_SETMETATABLE: u32 = 18
 pub const N_TOSTRING: u32 = 20
