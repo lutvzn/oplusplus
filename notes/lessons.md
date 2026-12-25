@@ -29,8 +29,6 @@ Rules for changing the loop compiler are in the documentation: [The loop compile
 
 Short benchmarks such as `queens` and `strops` are behind LuaJIT because of start-up and compile time. That time is spread over many small functions, so there is no single fix.
 
-## Bugs in Blood 0.0.23
+## Bugs in other projects
 
-Not reported yet.
-
-- Its code for Intel Macs doesn't compile in pieces. Joining it into one module first works.
+They are in [upstream.md](upstream.md).

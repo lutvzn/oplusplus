@@ -28,6 +28,12 @@ contains the upstream sources for comparison:
 do not edit them. If a reference checkout does not exist, ask the user
 before cloning or pulling it; do not fetch any of them unprompted.
 
+## Problems in other projects
+
+When something is wrong in LuaJIT, Blood or another project that we use or compare
+with, add it to `notes/upstream.md`, which says what an entry needs. Do not write
+to those projects unless the user asks for it.
+
 ## Cross-mode optimizations
 
 If an optimization can be applied to multiple modes without changing their

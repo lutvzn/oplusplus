@@ -7,6 +7,7 @@ Short notes for whoever works on O++ next, people or Claude. They hold what the 
 | [status.md](status.md) | where the work stands, and what comes next |
 | [workflow.md](workflow.md) | how to build, test, measure and release |
 | [lessons.md](lessons.md) | rules that bugs taught, and what was tried without gain |
+| [upstream.md](upstream.md) | problems found in LuaJIT and Blood, to report or fix there later |
 
 Things that readers of the website may want to know belong in the [documentation](../website/src/content/docs/docs) instead, mostly under `dev`. This folder is public too, so no private paths, names or addresses.
 
