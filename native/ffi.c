@@ -245,8 +245,27 @@ static void loop_num(uint64_t *c) {
   if (neg) v = -v;
   memcpy(c, &v, 8);
 }
+/* `string.upper` if `c[3]`, or else `string.lower`, of string `c[2]`. */
+static void loop_case(uint64_t *c) {
+  Strs *s = (Strs *)((char *)c + (int64_t)c[1]);
+  const Ent *e = s->ents + c[2];
+  uint8_t *to = s->blob + s->end, first = c[3] ? 'a' : 'A';
+  c[0] = 0;
+  if (s->room - s->end < e->len) return;
+  for (uint32_t i = 0; i < e->len; i++) { uint8_t x = s->blob[e->off + i]; to[i] = x ^ (uint8_t)(((uint8_t)(x - first) < 26) << 5); }
+  c[0] = text_id(s, to, e->len);
+}
+/* `tonumber` of the text at `c[1]` with `c[2]` bytes: `c[4]` is the type of a whole number and `c[5]` that of a float. Then
+   `c[4]` is the result's, or 0 if the interpreter has to do it, as for whole floats if `c[6]`. */
+static void loop_tonumber(uint64_t *c) {
+  c[3] = 0; loop_num(c);
+  if (c[0] != (uint64_t)1 << 63) return;
+  c[3] = 1; loop_num(c);
+  double v; memcpy(&v, c, 8);
+  c[4] = v != v || (c[6] && v == (double)(int64_t)v) ? 0 : c[5];
+}
 uint64_t opp_b_at(uint32_t which) {
-  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text, loop_num, loop_join, loop_rep, loop_key };
+  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text, loop_num, loop_join, loop_rep, loop_key, loop_case, loop_tonumber };
   return (uint64_t)(uintptr_t)all[which];
 }
 

@@ -1325,7 +1325,8 @@ priv struct Gen {
     homes: Vec<u8>
     lead: Vec<u32>
     libm: [u64; 12]
-    put_at: u64
+    /// `Native.b_at`
+    helpers: Vec<u64>
     /// For each instruction that looks up a built-in function, or the table with it, what it found when compilation
     /// started, or nil; `known` has those that the loop's check, whose label is in `checks`, makes sure of.
     found: Vec<Value>
@@ -1566,7 +1567,9 @@ priv fn single(id: u32, b: u64) -> bool {
     match id {
         N_SQRT | N_FLOOR | N_CEIL | N_SIN | N_COS | N_TAN | N_ASIN | N_ACOS | N_EXP | N_LOG | N_TOINT => b == 2,
         N_BYTE => b == 2 || b == 3,
-        N_FMOD => b == 3,
+        N_TYPE | N_GETMETATABLE | N_CHAR | N_TOSTRING | N_TONUMBER | N_UPPER | N_LOWER => b == 2,
+        N_FMOD | N_RAWGET | N_REP => b == 3,
+        N_SUB => b == 4,
         _ => false,
     }
 }
@@ -2002,11 +2005,12 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         facts: [], shared: Vec.filled<bool>(256, false), seen: [], upvals: [], names: [], count: NONE.to_u64()
         params: h.params.to_u64(), flags: h.flags
         body: [], out: [], nups: vm.protos[p].nups.to_u64(), kids: [], bad: false
-        guessing: guess, guessed: false, loops: [], homes: [], lead: [], libm: [1; 12], put_at: Native.b_at(0)
+        guessing: guess, guessed: false, loops: [], homes: [], lead: [], libm: [1; 12], helpers: []
         found: [], known: [], checks: [], sure: [], steady: [], env: [], globals: vm.globals.to_i64(), spans: [], ix: vm.t.ix.to_u64()
         lazy: [], made: [], lost: [], final: false, edges: [], raw: [], stops: [], early: false, cold: [], misses: []
     }
     for f in 0..12 { gen.libm[f] = vm.libm_at(f) }
+    for k in 0u32..11 { gen.helpers.push(Native.b_at(k)) }
     for i in 0..n { gen.code.push(vm.code[gen.first + i]); gen.redone.push(vm.code[gen.first + i]); gen.orig.push(i); gen.way_in.push(true); gen.call.push(0); gen.was.push(NO_VALUES) }
     // The function itself.
     gen.inl.push(Inl { up: 0, at: 0, a: 0, n: 0, want: 0, proto: p, first: gen.first, kb: 0, cl, exact: true, ups: [], tail: false, from: 0 })
@@ -2307,7 +2311,9 @@ priv fn inline_id(name: [u8]) -> u32 {
     else if name == b"acos" { N_ACOS } else if name == b"atan" { N_ATAN } else if name == b"exp" { N_EXP } else if name == b"log" { N_LOG }
     else if name == b"random" { N_RANDOM } else if name == b"fmod" { N_FMOD } else if name == b"tointeger" { N_TOINT } else if name == b"yield" { N_YIELD } else if name == b"resume" { N_RESUME }
     else if name == b"pairs" { N_PAIRS } else if name == b"ipairs" { N_EACH } else if name == b"assert" { N_ASSERT } else if name == b"type" { N_TYPE }
-    else if name == b"put" { N_PUT }
+    else if name == b"put" { N_PUT } else if name == b"tostring" { N_TOSTRING } else if name == b"tonumber" { N_TONUMBER }
+    else if name == b"char" { N_CHAR } else if name == b"rep" { N_REP } else if name == b"upper" { N_UPPER } else if name == b"lower" { N_LOWER }
+    else if name == b"getmetatable" { N_GETMETATABLE } else if name == b"rawget" { N_RAWGET }
     else { NONE }
 }
 
@@ -4491,12 +4497,13 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
         N_ASSERT => b >= 2 && (want == 0 || want == 1) && !tail,
         N_BYTE => ((b == 2 || b == 3) && want == 1) || (b == 4 && want > 1 && want <= 8 && !tail && a + 8 < 256),
         N_SUB => b == 4 && want == 1,
-        N_TYPE => b == 2 && want == 1,
+        N_TYPE | N_GETMETATABLE | N_CHAR | N_TOSTRING | N_TONUMBER | N_UPPER | N_LOWER => b == 2 && want == 1,
+        N_RAWGET | N_REP => b == 3 && want == 1,
         N_INSERT => b == 3 && want == 0,
         N_PUT => b == 3 && (want == 0 || want == 1) && !tail,
         N_REMOVE => b == 2 && (want == 0 || want == 1),
         N_SELECT => b != 1 && want == 1 && !tail,
-        N_PCALL => b >= 2 && !tail,
+        N_PCALL => b != 1 && !tail,
         k if is_bit(k) => want == 1 && bit_fits(k, b) && s.saw(a + 1).tag != UDATA,
         _ => false,
     }
@@ -4789,6 +4796,123 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.tag(a, TAB)
         }
         N_SUB => s.short_sub(a),
+        N_CHAR => {
+            s.need(a + 1, INT)
+            s.get(RAX, a + 1)
+            s.j.ri(true, X_CMP, RAX, 255)
+            s.leave(CC_A)
+            let c = VM_AREA + CALL.to_i64() * 8
+            s.pass_r(4, RAX)
+            s.j.mov(RAX, RBX)
+            s.j.ri(true, X_ADD, RAX, c + 32)
+            s.pass_r(1, RAX)
+            s.pass_k(2, 1)
+            s.pass_k(3, VM_ENTS - c)
+            s.helper(4)
+            s.made_text(a)
+        }
+        N_REP | N_UPPER | N_LOWER => {
+            s.need(a + 1, STR)
+            if id == N_REP { s.need(a + 2, INT); s.get(RAX, a + 2); s.pass_r(3, RAX) } else { s.pass_k(3, if id == N_UPPER { 1 } else { 0 }) }
+            s.get(RAX, a + 1)
+            s.pass_r(2, RAX)
+            s.pass_k(1, VM_ENTS - VM_AREA - CALL.to_i64() * 8)
+            s.helper(if id == N_REP { 7 } else { 9 })
+            s.made_text(a)
+        }
+        N_TOSTRING => {
+            let number = s.j.label(); let float = s.j.label(); let go = s.j.label(); let done = s.j.label()
+            s.guard(a + 1, STR, number)
+            s.get(RAX, a + 1)
+            s.j.st(RBP, rb(a), RAX)
+            s.tag(a, STR)
+            s.j.jmp(done)
+            s.j.bind(number)
+            // Numbers can have `__tostring` in the old modes.
+            if s.old { for t in [INT, FLT] { s.j.mi(false, X_CMP, RBX, VM_BASEMETA + t.to_i64() * 4, 0); s.leave(CC_NE) } }
+            s.guard(a + 1, INT, float)
+            s.pass_k(2, 17 + if s.old { 8 } else { 0 })
+            s.j.jmp(go)
+            s.j.bind(float)
+            if s.old { s.need(a + 1, FLT); s.pass_k(2, 1 + 8 + 1024) } else { s.stop() }
+            s.j.bind(go)
+            s.get(RAX, a + 1)
+            s.pass_r(3, RAX)
+            s.pass_k(1, VM_ENTS - VM_AREA - CALL.to_i64() * 8)
+            s.helper(6)
+            s.made_text(a)
+            s.j.bind(done)
+        }
+        N_TONUMBER => {
+            let text = s.j.label(); let have = s.j.label(); let done = s.j.label(); let float = s.j.label()
+            s.guard(a + 1, INT, float)
+            s.get(RAX, a + 1)
+            s.put_int(a, RAX)
+            s.j.jmp(done)
+            s.j.bind(float)
+            s.guard(a + 1, FLT, text)
+            s.float_op(0xf2, 0x0f10, 0, a + 1)
+            s.put_float(a)
+            s.j.jmp(done)
+            s.j.bind(text)
+            s.need(a + 1, STR)
+            s.string_of(a + 1)
+            s.j.ld(RAX, RCX, 0)
+            s.j.rm(true, X_ADD, RAX, RBX, VM_BLOB)
+            s.pass_r(1, RAX)
+            s.j.ldw(RAX, RCX, 8)
+            s.pass_r(2, RAX)
+            s.pass_k(4, INT.to_i64())
+            s.pass_k(5, FLT.to_i64())
+            s.pass_k(6, if s.old { 1 } else { 0 })
+            s.helper(10)
+            s.j.ld(RCX, RBX, VM_AREA + CALL.to_i64() * 8)
+            s.j.ldw(RDX, RBX, VM_AREA + (CALL.to_i64() + 4) * 8)
+            s.j.test(false, RDX)
+            s.leave(CC_E)
+            s.got(a)
+            s.j.bind(done)
+        }
+        N_RAWGET => {
+            let other = s.j.label(); let done = s.j.label()
+            s.table_of(a + 1)
+            if s.may(a + 2, INT) {
+                s.guard(a + 2, INT, other)
+                s.get(RCX, a + 2)
+                s.j.ri(true, X_SUB, RCX, 1)
+                s.slot(a, other, 0)
+                s.j.jmp(done)
+            }
+            s.j.bind(other)
+            s.any_key(a + 2)
+            s.raw_key()
+            s.got(a)
+            s.j.bind(done)
+        }
+        N_GETMETATABLE => {
+            let none = s.j.label(); let done = s.j.label()
+            s.table_of(a + 1)
+            s.j.ldw(RAX, RAX, T_META)
+            s.j.test(false, RAX)
+            s.j.jcc(CC_E, none)
+            s.j.table(RAX)
+            let name = s.mm[M_METATABLE].to_u64()
+            s.j.movi(RSI, name)
+            s.j.movi(RDI, hash32(name).to_u64())
+            s.j.movi(R9, STR.to_u64())
+            s.raw_key()
+            s.j.test(false, RDX)
+            s.leave(CC_NE)
+            s.table_of(a + 1)
+            s.j.ldw(RCX, RAX, T_META)
+            s.j.movi(RDX, TAB.to_u64())
+            s.j.jmp(done)
+            s.j.bind(none)
+            s.j.movi(RCX, 0)
+            s.j.movi(RDX, 0)
+            s.j.bind(done)
+            s.got(a)
+        }
         N_PUT => {
             // `loop_put` of native/ffi.c.
             let c = VM_AREA + CALL.to_i64() * 8
@@ -4805,14 +4929,7 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.j.st(RBX, c + 16, RAX)
             s.j.ldw(RAX, RCX, 8)
             s.j.st(RBX, c + 24, RAX)
-            // Without memory the interpreter does it again, and needs all arguments.
-            s.flush(ALL)
-            s.j.mov(RDI, RBX)
-            s.j.ri(true, X_ADD, RDI, c)
-            s.j.mov(RCX, RDI)
-            s.j.movi(RAX, s.put_at)
-            s.j.r(0, false, 0xff, 2, RAX)
-            if s.loops[s.pc] != NONE { for r in 0..s.regs { let t = s.fact(r); if t == INT || t == FLT { s.load_home(r, t) } } }
+            s.helper(0)
             s.j.mi(true, X_CMP, RBX, c, 0)
             s.leave(CC_E)
             if want == 1 { s.get(RAX, a + 1); s.j.st(RBP, rb(a), RAX); s.tag(a, UDATA) }
@@ -4940,6 +5057,15 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.need(a + 1, FN)
             let native = s.way_out()
             s.callee(a + 1, a + 1, native)
+            if b == 0 {
+                // How many arguments the function gets; also too many if `pcall` has none.
+                s.j.ld(R9, RBX, VM_TOP)
+                s.j.rm(false, X_SUB, R9, R14, F_BASE)
+                s.j.ri(false, X_SUB, R9, a.to_i64() + 2)
+                s.j.ri(false, X_CMP, R9, 255)
+                s.leave(CC_A)
+                s.pass_r(0, R9)
+            }
             s.j.lea(RDI, R14, 2 * FRAME_SIZE)
             s.j.rm(true, X_CMP, RDI, RBX, VM_FRAME_LIMIT)
             s.leave(CC_AE)
@@ -4963,7 +5089,7 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.j.stw(RDI, p + F_BASE, R10)
             s.j.stwi(RDI, p + F_WANT, want)
             s.j.stwi(RDI, p + F_KIND, K_PCALL.to_i64() | C_CALL.to_i64() << 8)
-            s.j.stwi(RDI, F_NVAR, b.to_i64() - 2)
+            if b == 0 { s.j.ldw(R9, RBX, VM_AREA + CALL.to_i64() * 8); s.j.stw(RDI, F_NVAR, R9) } else { s.j.stwi(RDI, F_NVAR, b.to_i64() - 2) }
             s.j.mov(R9, R10)
             s.enter(-1, C_PCALL)
             s.j.bind(lua)
@@ -5110,6 +5236,48 @@ priv fn Gen.wrapped(mut s: Gen, a: u64, from: u64, n: u64, want: i64) {
     s.switch(a, from, n, want, true)
 }
 
+/// Calls a function of `opp_b_at` in native/ffi.c, whose arguments are in `Vm.area` already. If it gives up, the
+/// interpreter does it all again.
+priv fn Gen.helper(mut s: Gen, which: u64) {
+    s.flush(ALL)
+    s.j.mov(RDI, RBX)
+    s.j.ri(true, X_ADD, RDI, VM_AREA + CALL.to_i64() * 8)
+    s.j.mov(RCX, RDI)
+    s.j.movi(RAX, s.helpers[which])
+    s.j.r(0, false, 0xff, 2, RAX)
+    if s.loops[s.pc] != NONE { for r in 0..s.regs { let t = s.fact(r); if t == INT || t == FLT { s.load_home(r, t) } } }
+}
+/// Argument `i` of that.
+priv fn Gen.pass_k(mut s: Gen, i: i64, v: i64) { s.put_bits(RBX, VM_AREA + (CALL.to_i64() + i) * 8, v.to_u64()) }
+priv fn Gen.pass_r(mut s: Gen, i: i64, reg: u8) { s.j.st(RBX, VM_AREA + (CALL.to_i64() + i) * 8, reg) }
+/// Register `a` = the string that such a function made, if it did.
+priv fn Gen.made_text(mut s: Gen, a: u64) {
+    s.j.ld(RAX, RBX, VM_AREA + CALL.to_i64() * 8)
+    s.j.test(true, RAX)
+    s.leave(CC_E)
+    s.j.st(RBP, rb(a), RAX)
+    s.tag(a, STR)
+}
+/// Looks for the key rsi (hash edi, tag r9d) in the hash part of the table at rax alone: its value as from `field`, or nil.
+priv fn Gen.raw_key(mut s: Gen) {
+    let look = s.j.label(); let step = s.j.label(); let none = s.j.label(); let done = s.j.label()
+    s.j.main_node(RDI, none)
+    s.j.bind(look)
+    s.j.m(0, true, 0x39, RSI, RCX, 0)
+    s.j.jcc(CC_NE, step)
+    s.j.m(0, false, 0x38, R9, RCX, N_KT)
+    s.j.jcc(CC_NE, step)
+    s.j.ldb(RDX, RCX, N_VT)
+    s.j.ld(RCX, RCX, N_VB)
+    s.j.jmp(done)
+    s.j.bind(step)
+    s.j.next_node(none)
+    s.j.jmp(look)
+    s.j.bind(none)
+    s.j.movi(RDX, 0)
+    s.j.movi(RCX, 0)
+    s.j.bind(done)
+}
 /// `rax` = the entry of the userdata in register `r`.
 priv fn Gen.data_of(mut s: Gen, r: u64) {
     s.get(RAX, r)

@@ -263,6 +263,23 @@ work in `put`) before any code was written. A small loop did not, as loops recor
 about 0.2 ms; the rest is spread out. Not done: `put` with more or other
 arguments, other methods, and `b.put` without a call.
 
+Two ideas from LuaJIT were measured and not built. Its traces go on after a call
+that they cannot record (`lj_record_stop` with `LJ_TRLINK_STITCH`): with
+`-Ominstitch=100000` it was 1.03 times as slow on the 20 programs without
+penlight (inspect, JSON, words, lustache and serpent 1.08 to 1.18, teal 0.87),
+and it has an interpreter to fall back to where we have compiled code. Putting
+the parts of `a .. b` into a `string.buffer` one by one: at most 5% of inspect,
+the only program here that uses one.
+
+Built-in functions that machine code calls without leaving, in all modes (`Gen.helper`,
+which calls the C functions of loops): `tostring`, `tonumber`, `string.char`
+with one argument, `rep`, `upper`, `lower`; in place `getmetatable` and `rawget`;
+and `pcall(f, ...)`. As a last argument, `f(tostring(x))`, they count as one
+result (`single`). words 1.27x, rx 1.25x, inspect 1.11x, others up to 1.08x
+(untuned builds). Counting calls by function showed what to take. Still leaving most often:
+`find`, `gsub`, `gmatch`, `format`, `match`, whose code is in Blood; `insert`
+when a list has to grow, `tostring` of tables, `next`, `concat`, `sort`.
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in
