@@ -297,7 +297,7 @@ pub struct Vm {
     pub rng: [u64; 4]
     /// The loop and guard at which `trace.blood`'s code left, plus one, the registers then, and values that found none.
     /// From 96 on it is `Asm.switch_code`'s.
-    pub area: [u64; 135]
+    pub area: [u64; 147]
     /// For each of `traces`, where the function's own code for that loop is, after the jump to the loop's; or 0.
     pub cont: Vec<u32>
     /// How often each way out of each of `traces` was taken, from `Done.hits` on.
@@ -401,7 +401,7 @@ pub fn Vm.blank(stack: u64) -> Vm {
     Vm {
         jc: [0; 8]
         jat: [], jit: Jit.new()
-        rng: [1, 2, 3, 4], area: [0; 135], cont: [], hits: [], side: [], side_tries: [], backs: [], libm: [0; 12]
+        rng: [1, 2, 3, 4], area: [0; 147], cont: [], hits: [], side: [], side_tries: [], backs: [], libm: [0; 12]
         x: Exec.new(stack)
         code: [], k: [], hot: []
         clos: []
@@ -462,6 +462,7 @@ pub fn Vm.with_reserve(total: u64) -> Vm {
         vm.mm[i] = vm.s.intern(w)
         i += 1
     }
+    for k in 0..12 { vm.area[KINDS + k] = vm.s.intern(type_name(k.to_u32())).to_u64() }
     vm.t.ix = vm.mm[M_INDEX]
     vm.thrs.push(Thread { x: Exec.new(0), status: T_RUNNING, from: 0, err: VNIL, mark: 0, live: true, idle: false, lends: 0, at: 0, base: 0, epoch: 0, limits: [0; 2] })
     // The main thread never yields.

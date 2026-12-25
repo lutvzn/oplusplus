@@ -495,6 +495,7 @@ fn Vm.begin(mut vm: Vm) {
 fn Vm.mark_roots(mut vm: Vm, top: u64) {
     let m = vm.gc.mark
     for i in 0..32 { if vm.mm[i] != 0 { vm.mark(Value.string(vm.mm[i])) } }
+    for i in 0..12 { if vm.area[KINDS + i] != 0 { vm.mark(Value.string(vm.area[KINDS + i].to_u32())) } }
     for i in 0..12 { if vm.basemeta[i] != 0 { vm.mark(Value.obj(TAB, vm.basemeta[i])) } }
     vm.mark(Value.obj(TAB, vm.globals))
     vm.mark(Value.obj(TAB, vm.registry))

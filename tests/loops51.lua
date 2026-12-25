@@ -874,3 +874,13 @@ do -- `__index` functions at the end of a chain of tables, as class libraries ha
   for i = 1, 400 do n = n + (rawget(r, "one") or 100) + (rawget(r, "none") or 1000) + (rawget(r, keys[i % 4 + 1]) or 10) + (rawget(r, ("xone"):sub(2, i % 3 + 2)) or 3) + r.other if i == 200 then r.none = 5 elseif i == 300 then r.one = nil r.three = 0.5 end end print(n)
   for i = 1, 200 do local t = { one = i } n = n + rawget(t, "one") + (rawget(t, i) or 1) t.two = 1 n = n + rawget(t, "two") end print(n) print((pcall(function() for i = 1, 200 do rawget(i > 150 and 1 or r, "one") end end)))
 end
+do -- `type` has machine code of its own: of everything, as `type` of other libraries, taken over, and with its result compared, stored and joined.
+  local vals = { 1, 1.5, "s", true, false, print, function() end, {}, coroutine.create(print), io.stdout } local seen = {}
+  local function kind(v) return type(v) end local function is(v, t) return type(v) == t end local function both(a, b) local x, y = type(a), type(b) return x == y and x or x .. y end
+  for i = 1, 300 do local v = vals[i % 11 + 1] local t = kind(v) seen[t] = (seen[t] or 0) + 1 if is(v, "table") then seen.tables = (seen.tables or 0) + 1 end seen.last = both(v, vals[i % 7 + 1]) if i % 60 == 0 then collectgarbage() end end
+  local out = {} for k, v in pairs(seen) do out[#out + 1] = k .. "=" .. v end table.sort(out) print(table.concat(out, " "))
+  local obj = { type = function(self) return "mine" end } local lib = { type = io.type } local n = 0 local function ask(o, x) return o:type() .. tostring(o.type(x)) end local function other(l, x) return l.type(x) end
+  for i = 1, 200 do n = n + #ask(obj, i) + #tostring(other(lib, i % 3 == 0 and io.stdout or i)) + #other({ type = type }, i) end print(n)
+  local function none(...) return type(...) end for i = 1, 200 do n = n + #none(i, 2) + #none(nil) end print(n, (pcall(none)))
+  local function late(v) return type(v) end for i = 1, 200 do n = n + #late(i) end local real = type type = function(v) return "changed" end n = n + #late(1) type = real print(n, late(1))
+end

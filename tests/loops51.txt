@@ -344,3 +344,7 @@ index field
 234587.5
 255087.5
 false
+boolean=55 function=54 last=booleanfunction nil=27 number=55 string=28 table=27 tables=27 thread=27 userdata=27
+3466
+5266	false
+6473	number

@@ -52,13 +52,15 @@ priv const VM_FROM_AT: i64 = VM_AREA + 113 * 8
 priv const VM_EPOCH: i64 = VM_AREA + 114 * 8
 /// In `Vm.area`: `FLOATS`.
 pub const VM_FLOATS: i64 = VM_AREA + 111 * 8
-pub const VM_CONT: i64 = 1672
-pub const VM_HITS: i64 = 1696
-pub const VM_SIDE: i64 = 1720
+/// In `Vm.area`: the string that `type` gives for each tag.
+pub const KINDS: u64 = 135
+pub const VM_CONT: i64 = 1768
+pub const VM_HITS: i64 = 1792
+pub const VM_SIDE: i64 = 1816
 /// The userdata, of 64 bytes each.
-pub const VM_UDS: i64 = 1768
-pub const VM_ENTS: i64 = 1792
-pub const VM_BLOB: i64 = 1816
+pub const VM_UDS: i64 = 1864
+pub const VM_ENTS: i64 = 1888
+pub const VM_BLOB: i64 = 1912
 pub const VM_DONE: i64 = 32
 /// The highest `rbp` and `r14` that leave room.
 pub const VM_STACK_LIMIT: i64 = 16
@@ -1590,6 +1592,7 @@ priv fn plain_call(id: u32, i: u64) -> bool {
         N_ASSERT => b >= 2 && i_op(i) == OP_CALL && (i_c(i) == 1 || i_c(i) == 2),
         N_BYTE => (b == 2 || b == 3) && one,
         N_SUB => b == 4 && one,
+        N_TYPE => b == 2 && one,
         N_INSERT => b == 3 && i_op(i) == OP_CALL && i_c(i) == 1,
         N_REMOVE => b == 2 && (one || i_c(i) == 1),
         N_RANDOM => b <= 3 && one,
@@ -2302,7 +2305,7 @@ priv fn inline_id(name: [u8]) -> u32 {
     else if name == b"sin" { N_SIN } else if name == b"cos" { N_COS } else if name == b"tan" { N_TAN } else if name == b"asin" { N_ASIN }
     else if name == b"acos" { N_ACOS } else if name == b"atan" { N_ATAN } else if name == b"exp" { N_EXP } else if name == b"log" { N_LOG }
     else if name == b"random" { N_RANDOM } else if name == b"fmod" { N_FMOD } else if name == b"tointeger" { N_TOINT } else if name == b"yield" { N_YIELD } else if name == b"resume" { N_RESUME }
-    else if name == b"pairs" { N_PAIRS } else if name == b"ipairs" { N_EACH } else if name == b"assert" { N_ASSERT }
+    else if name == b"pairs" { N_PAIRS } else if name == b"ipairs" { N_EACH } else if name == b"assert" { N_ASSERT } else if name == b"type" { N_TYPE }
     else { NONE }
 }
 
@@ -2360,6 +2363,7 @@ priv fn Gen.call_type(mut s: Gen, i: u64, a: u64, t: Vec<u8>) -> u8 {
         N_FMOD => if i_b(i) == 3 { arith_type(t[a + 1], t[a + 2]) } else { ANY },
         N_BYTE => if i_b(i) == 2 || i_b(i) == 3 { INT.to_u8() } else { ANY },
         N_SUB => if i_b(i) == 4 { STR.to_u8() } else { ANY },
+        N_TYPE => if i_b(i) == 2 { STR.to_u8() } else { ANY },
         id if id != NONE && is_bit(id) => if bit_fits(id, i_b(i)) { INT.to_u8() } else { ANY },
         _ => ANY,
     }
@@ -2818,7 +2822,7 @@ priv fn Gen.fixed(s: Gen, r: u64, from: u64, to: u64) -> bool {
 }
 
 /// Built-in functions that `natives` has code for, which runs no other function.
-priv fn inlined(id: u32) -> bool { is_math(id) || id == N_RANDOM || id == N_BYTE || id == N_SUB || id == N_INSERT || id == N_REMOVE || id == N_SELECT || id == N_SETMETATABLE }
+priv fn inlined(id: u32) -> bool { is_math(id) || id == N_RANDOM || id == N_BYTE || id == N_SUB || id == N_INSERT || id == N_REMOVE || id == N_SELECT || id == N_TYPE || id == N_SETMETATABLE }
 /// The ones that at most call a C function, and use no other machine registers than rax, rcx and rdx.
 priv fn is_math(id: u32) -> bool { (id >= N_ABS && id <= N_MTYPE) || is_bit(id) }
 priv fn is_bit(id: u32) -> bool { id >= N_BIT && id < N_BIT + 11 }
@@ -4485,6 +4489,7 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
         N_ASSERT => b >= 2 && (want == 0 || want == 1) && !tail,
         N_BYTE => ((b == 2 || b == 3) && want == 1) || (b == 4 && want > 1 && want <= 8 && !tail && a + 8 < 256),
         N_SUB => b == 4 && want == 1,
+        N_TYPE => b == 2 && want == 1,
         N_INSERT => b == 3 && want == 0,
         N_REMOVE => b == 2 && (want == 0 || want == 1),
         N_SELECT => b != 1 && want == 1 && !tail,
@@ -4781,6 +4786,17 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.tag(a, TAB)
         }
         N_SUB => s.short_sub(a),
+        N_TYPE => {
+            s.load_tag(RAX, a + 1)
+            // C data is of another kind than other userdata.
+            s.j.ri(false, X_CMP, RAX, UDATA.to_i64())
+            s.leave(CC_E)
+            s.j.lea_8(RCX, RAX, VM_AREA + KINDS.to_i64() * 8)
+            s.j.rr(true, X_ADD, RCX, RBX)
+            s.j.ld(RCX, RCX, 0)
+            s.j.movi(RDX, STR.to_u64())
+            s.got(a)
+        }
         N_BYTE if b == 4 => {
             s.need(a + 1, STR); s.need(a + 2, INT); s.need(a + 3, INT)
             s.string_of(a + 1)

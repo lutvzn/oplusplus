@@ -198,6 +198,15 @@ recording, as for every method of a subclass in middleclass. Now that function
 is called in the loop (`Vm.rec_get`), and `rawget` with a string is recorded.
 Not yet: `__index` functions for keys that are no strings, and `__newindex`.
 
+`inspect` (0.28x, now 0.32x) has no single cause. `type` had no machine code
+outside loops' own code, so each call left it: 1.18x for inspect, and 1.03 to
+1.16x for fennel, serpent, JSON, lustache, semver, penlight and luacheck. The
+names are in `Vm.area` from `KINDS` on. Other built-in functions still leave
+(`getmetatable`, `rawget`, `next`, `tostring`, most of `string`). Left in
+inspect, against LuaJIT: `..` and `string.rep` in loops, which stop the recording
+(`OP_CONCAT`), `gsub` with patterns, `table.sort` with a function, and adding
+new keys to a table.
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in
