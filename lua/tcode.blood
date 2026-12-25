@@ -787,7 +787,7 @@ priv fn Out.one(mut o: Out, i: u64) {
             }
             if x.op == IR_MUL {
                 o.leave(CC_O, x.snap)
-                if !(y.op == IR_K && y.k.to_i64() > 0) {
+                if x.a != x.b && !(y.op == IR_K && y.k.to_i64() > 0) {
                     // 0 * -1 is -0.
                     let fine = o.j.label()
                     o.j.r(0, true, 0x85, RAX, RAX)

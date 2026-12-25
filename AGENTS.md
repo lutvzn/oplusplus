@@ -124,6 +124,18 @@ By benchmark:
   short loops are entered often, and each entry loads and checks all from the
   stack, while LuaJIT's side traces keep registers (`given` does so only for
   plain ways out); values in memory in the inner loop, for lack of registers.
+- **array3d (1.13x, was 0.77x):** 2.4 times LuaJIT's instructions and 7 times
+  its stores, now 1.4 and 3.5. `y` and `z` do not change in the inner loop, but
+  `(z*ny + y)*nx` and their range checks were made each round: only loads were
+  moved out. `Trace.hoist` now does that for sums and comparisons too, as
+  `lj_opt_loop.c` does by copying the loop. And `self.changed = true` was
+  written each round; a store of what is there already is now left out
+  (`Trace.has`), as in `lj_opt_dse_ahstore`. LuaJIT does all of it in floats
+  and has no check for `x*x`. Left: the check that `x*x` stays a whole number,
+  the size and end of the list, which are loaded and written for each element.
+  The 1.13x is user cycles, as everywhere here. In elapsed time LuaJIT is still
+  ahead, 50.7 to 53.8 ms (medians of 30): O++ has 24,000 page faults, LuaJIT
+  16,600, and the kernel's share is not in user cycles.
 - **scimark-sor (0.94x):** not rechecked. Cross-iteration forwarding closed
   most of the gap.
 

@@ -1176,3 +1176,45 @@ do
   for r = 1, 60 do left(20, r % 5 - 2) end
   print(left(20, 3), left(20, 2^50), left(20, 0.5), left(20, 2^53))
 end
+do -- Work that is the same in each round, stores of a value that is there already, and what may change either.
+  local function fixed(t, n, a, b)
+    local s = 0
+    for i = 1, n do
+      if a < 0 then s = s - 1 end
+      if b >= t.lim then s = s + 2 end
+      s = s + (a * t.w + b) * 3 + i
+      t.seen = true
+    end
+    return s, t.seen
+  end
+  local t = { lim = 5, w = 7, seen = false }
+  for r = 1, 80 do t.seen = false; fixed(t, 30, r % 3 - 1, r % 9) end
+  print(fixed(t, 100, 3, 4)); print(fixed(t, 100, -3, 5)); t.w = 0; print(fixed(t, 100, -3, 5))
+  t.w = 2^52; print(fixed(t, 10, 3, 4)); t.w = 0.5; print(fixed(t, 100, 3, 4))
+  -- `u` may be `t`: the second store there is not one too many.
+  local function alias(t, u, n)
+    local c = 0
+    for i = 1, n do t.x = true; u.x = false; if t.x then c = c + 1 end; t.x = true; if u.x then c = c + 100 end end
+    return c, t.x, u.x
+  end
+  local p, q = { x = 0 }, { x = 0 }
+  for r = 1, 80 do alias(p, q, 30) end
+  print(alias(p, q, 100)); print(alias(p, p, 100)); print(alias(q, p, 100))
+  -- The value is cleared by a call, and by another way through the loop.
+  local function clear(t) t.on = nil end
+  local function calls(t, n) local c = 0 for i = 1, n do t.on = true; if i % 7 == 0 then clear(t) end; if t.on then c = c + 1 end; t.on = true end return c, t.on end
+  for r = 1, 80 do calls(p, 40) end
+  print(calls(p, 200)); print(calls({}, 200))
+  -- Fixed in the first rounds only.
+  local function turns(t, n) local s = 0 for i = 1, n do s = s + t.k * t.k; if i == n - 3 then t.k = t.k + 1 end; t.done = i > 5 end return s, t.k, t.done end
+  for r = 1, 80 do p.k = 2; turns(p, 40) end
+  p.k = 3; print(turns(p, 90)); p.k = -4; print(turns(p, 90)); p.k = 0; print(turns(p, 3))
+  -- Elements: the same place twice, and one that moves onto it.
+  local function elems(l, n, k) for i = 1, n do l[k] = 1; l[i] = 2; l[k] = 1 end local s = 0 for i = 1, #l do s = s * 3 % 1000003 + l[i] end return s end
+  for r = 1, 80 do elems({ 0, 0, 0, 0, 0, 0, 0, 0 }, 8, r % 8 + 1) end
+  print(elems({ 0, 0, 0, 0, 0, 0, 0, 0 }, 8, 3), elems({ 0, 0, 0 }, 20, 2))
+  -- Squares: 0, and too large for a whole number.
+  local function sq(a, b) local s = 0 for i = a, b do local x = i * i; if x == 0 then x = 1 / (x + 1) end s = s + x end return s end
+  for r = 1, 80 do sq(-9, 9) end
+  print(sq(-20, 20), sq(94906260, 94906280))
+end

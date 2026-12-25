@@ -222,3 +222,18 @@ true	0	nil at -9.007199254741e+15
 true	25	none
 find	91443
 615	592	615	-128	1
+12550	true
+350	true
+6650	true
+4.0532396646334e+17	true
+6700	true
+100	true	false
+10000	true	true
+100	true	false
+172	true
+172	true
+831	4	true
+1419	-3	true
+0	0	false
+6317	354614
+5741	1.8915120179157e+17

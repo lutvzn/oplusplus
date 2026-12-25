@@ -246,6 +246,39 @@ fn Trace.bit(mut t: Trace, op: u32, given: Vec<u32>) -> u32 {
 
 /// The last instruction of this kind with `a`, or 0.
 fn Trace.same(t: Trace, op: u8, a: u32) -> u32 { let i = t.newest(op); while i != 0 && t.ir[i].a != a { i = t.prev[i] }; i }
+/// The last load from or store to `a`, if nothing since then can have changed what is there; or 0.
+@overflow(wrap)
+fn Trace.latest(t: Trace, a: u32) -> u32 {
+    let x = t.ir[a]
+    let reads = t.newest(IR_LOAD)
+    let writes = t.newest(IR_STORE)
+    while reads != 0 || writes != 0 {
+        let i = std.num.max(reads, writes)
+        let o = t.ir[i]
+        if i == reads { reads = t.prev[i] } else { writes = t.prev[i] }
+        if o.a == a { return i }
+        if x.op == IR_ELEM && t.ir[o.a].op == IR_ELEM {
+            let other = t.ir[o.a]
+            let (p, u) = t.displacement(x.b)
+            let (q, v) = t.displacement(other.b)
+            if p == q && u != v { continue }
+            if p == q && x.a == other.a { return i }
+        }
+        // Another table with the same key could be the same one, unless one of the two is new.
+        let of = if x.op == IR_PUSH { IR_ELEM } else { x.op }
+        if o.op == IR_STORE && ((of == IR_HERE && t.ir[o.a].op == IR_NODE) || (t.ir[o.a].op == IR_HERE && (of == IR_NODE || of == IR_HERE))) { return 0 }
+        if o.op == IR_STORE && (t.ir[o.a].op == of || (of == IR_ELEM && t.ir[o.a].op == IR_PUSH)) && t.ir[o.a].op != IR_NEWKEY {
+            if x.op == IR_NODE && t.ir[o.a].k == x.k { return 0 }
+            if of == IR_ELEM && (t.offset(o.a) == t.offset(a) || t.offset(a) == 1 || t.offset(o.a) == 1) { return 0 }
+        }
+    }
+    0
+}
+/// Whether `a` surely has value `v`. A load that takes whole numbers as floats does not tell.
+fn Trace.has(t: Trace, a: u32, v: u32) -> bool {
+    let i = t.latest(a)
+    i != 0 && (if t.ir[i].op == IR_LOAD { i == v && t.ir[i].k == 0 } else { t.ir[i].b == v })
+}
 fn Trace.newest(t: Trace, op: u8) -> u32 { if t.last.len() == 0 { 0 } else { t.last[op] } }
 fn Trace.k(mut t: Trace, v: Value) -> u32 {
     let i = t.newest(IR_K)
@@ -406,36 +439,16 @@ fn Trace.emit(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
             return 0
         }
         IR_LOAD => {
-            // The last value that went there, or was read from there.
-            let reads = t.newest(IR_LOAD)
-            let writes = t.newest(IR_STORE)
-            while reads != 0 || writes != 0 {
-                let i = std.num.max(reads, writes)
-                let o = t.ir[i]
-                if i == reads { reads = t.prev[i] } else { writes = t.prev[i] }
-                let same = o.a == a
-                if !same && x.op == IR_ELEM && t.ir[o.a].op == IR_ELEM {
-                    let other = t.ir[o.a]
-                    let (p, u) = t.displacement(x.b)
-                    let (q, v) = t.displacement(other.b)
-                    if p == q && u != v { continue }
-                    same = p == q && x.a == other.a
-                }
-                if same {
-                    let v = if o.op == IR_LOAD { i } else { o.b }
-                    if k == 1 && t.ir[v].t.to_u32() == INT { return t.emit(IR_FLOAT, FLT, v, 0, 0) }
-                    if t.ir[v].t.to_u32() != ty { t.stop("type changed") }
-                    return v
-                }
-                // Another table with the same key could be the same one, unless one of the two is new.
-                let of = if x.op == IR_PUSH { IR_ELEM } else { x.op }
-                if o.op == IR_STORE && ((of == IR_HERE && t.ir[o.a].op == IR_NODE) || (t.ir[o.a].op == IR_HERE && (of == IR_NODE || of == IR_HERE))) { break }
-                if o.op == IR_STORE && (t.ir[o.a].op == of || (of == IR_ELEM && t.ir[o.a].op == IR_PUSH)) && t.ir[o.a].op != IR_NEWKEY {
-                    if x.op == IR_NODE && t.ir[o.a].k == x.k { break }
-                    if of == IR_ELEM && (t.offset(o.a) == t.offset(a) || t.offset(a) == 1 || t.offset(o.a) == 1) { break }
-                }
+            let i = t.latest(a)
+            if i != 0 {
+                let v = if t.ir[i].op == IR_LOAD { i } else { t.ir[i].b }
+                if k == 1 && t.ir[v].t.to_u32() == INT { return t.emit(IR_FLOAT, FLT, v, 0, 0) }
+                if t.ir[v].t.to_u32() != ty { t.stop("type changed") }
+                return v
             }
         }
+        // It has that value.
+        IR_STORE if x.op == IR_NODE && t.has(a, b) => return 0,
         IR_UP => {
             let reads = t.newest(IR_UP)
             let writes = t.newest(IR_SETUP)
@@ -2193,7 +2206,46 @@ fn Trace.close(mut t: Trace) {
     let need = t.needed(sub, n)
     for i in 1..n { if need[i] { let _ = t.raw(IR_PHI, t.ir[i].t.to_u32(), i.to_u32(), sub[i], 0) } }
     t.on = false
+    t.hoist()
     t.why = "done"
+}
+/// Sums and comparisons that are the same in each round are only made once, right before the first of them. If a comparison
+/// fails there, the round begins in the function's own code.
+fn Trace.hoist(mut t: Trace) {
+    let n = t.ir.len()
+    let at = t.loop_at.to_u64()
+    let same = Vec.filled<bool>(n, true)
+    for i in at..n { same[i] = false }
+    for i in at..n { if t.ir[i].op == IR_PHI { same[t.ir[i].a] = false } }
+    let ir: Vec<Ins> = []
+    let to = Vec.filled<u32>(n, 0)
+    for i in 0..at { to[i] = i.to_u32(); ir.push(t.ir[i]) }
+    for i in at + 1..n {
+        let x = t.ir[i]
+        if x.op != IR_K && !(((x.op >= IR_ADD && x.op <= IR_NE) || x.op == IR_OFS) && same[x.a] && same[x.b]) { continue }
+        same[i] = true
+        to[i] = ir.len().to_u32()
+        if x.snap != NONE {
+            let first = t.snaps[t.ir[at].snap]
+            t.snaps.push(Snap { pc: first.pc, at: i.to_u32(), slots: first.slots.clone(), levels: first.levels.clone(), open: first.open })
+            x.snap = (t.snaps.len() - 1).to_u32()
+        }
+        ir.push(x)
+    }
+    if ir.len() == at { return }
+    t.loop_at = ir.len().to_u32()
+    for i in at..n { if i == at || !same[i] { to[i] = ir.len().to_u32(); ir.push(t.ir[i]) } }
+    for i in 1..n {
+        let x = ir[i]
+        ir[i].a = to[x.a]
+        if x.op != IR_NODE && x.op != IR_CAP { ir[i].b = to[x.b] }
+    }
+    t.ir = move ir
+    t.bounds = []
+    for s in 0..t.snaps.len() {
+        t.snaps[s].at = to[t.snaps[s].at]
+        for k in 0..t.snaps[s].slots.len() { t.snaps[s].slots[k].1 = to[t.snaps[s].slots[k].1] }
+    }
 }
 /// Which values of the first round have to become those in `sub` for the next one: what the repeated part reads, and what
 /// one of these becomes, as when two variables swap.
