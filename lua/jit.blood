@@ -1406,6 +1406,10 @@ priv struct Gen {
     /// For each instruction: whether others jump to it, and 1 more than what rax has when it is reached from the one before.
     joins: Vec<bool>
     wants: Vec<u64>
+    /// The same for the only jump to an instruction that is not reached from the one before.
+    brings: Vec<u64>
+    /// For each instruction, the registers below 64 that are not negative if they are whole numbers, as a comparison has shown.
+    floors: Vec<u64>
 }
 
 /// `OP_CALL a` is about to be replaced by the code of function `inl[bx]`: leaves if register `a` has another one.
@@ -1659,7 +1663,12 @@ priv fn Vm.paste_call(mut vm: Vm, mut s: Gen, mut d: Draft, f: Value, c: u64, a:
         let was = [now[ra & 255], now[(base + i_rb(i).to_u64()) & 255], now[(base + i_rc(i).to_u64()) & 255]]
         match op {
             OP_RETURN0 | OP_RETURN1 => {
-                if want == 1 { d.push(if op == OP_RETURN1 { mk(OP_MOVE, to.to_i64(), ra.to_i64(), 0, 0) } else { mk(OP_LOADNIL, to.to_i64(), 0, 0, 0) }, k, false, id, no, [VNIL, was[0], VNIL]) }
+                let from = if k > 0 { i_op(vm.code[h.code.to_u64() + k - 1]) } else { OP_JMP }
+                let straight = want == 1 && op == OP_RETURN1 && (from == OP_LOADI || from == OP_ADDI || (from >= OP_ADDK && from <= OP_MULK) || (from >= OP_ADD && from <= OP_MUL)) && i_a(d.code[d.code.len() - 1]).to_u64() == ra
+                for j in 0..jumps.len() { if jumps[j].1 == k { straight = false } }
+                // The value just computed goes to the caller's register at once.
+                if straight { let j = d.code.len() - 1; d.code[j] = set_a(d.code[j], to.to_i64()) }
+                else if want == 1 { d.push(if op == OP_RETURN1 { mk(OP_MOVE, to.to_i64(), ra.to_i64(), 0, 0) } else { mk(OP_LOADNIL, to.to_i64(), 0, 0, 0) }, k, false, id, no, [VNIL, was[0], VNIL]) }
                 ends.push(d.code.len())
                 d.push(set_k(mkx(OP_JMP, to.to_i64(), 0), true), k, false, id, no, NO_VALUES)
             }
@@ -1980,7 +1989,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         old: h.flags & F_OLD != 0,
         tausworthe: vm.mode.binary,
         j: Asm.new((vm.jit.used + 63) & ~63u64), g: vm.jit
-        code: [], ks: [], first: h.code.to_u64(), pc: 0, regs, orig: [], way_in: [], call: [], inl: [], was: [], temps: regs, odd: [], stubs: [], deep: [], via: [], proto: p, redone: [], place: [], mm: vm.mm, traced: [], counts: [], own: false, entry: 0, begin: 0, kb: h.k.to_i64(), selfs: [], mine: [], once: [], summed: [], pool: [], held: (0, NONE.to_u64(), 0), joins: [], wants: []
+        code: [], ks: [], first: h.code.to_u64(), pc: 0, regs, orig: [], way_in: [], call: [], inl: [], was: [], temps: regs, odd: [], stubs: [], deep: [], via: [], proto: p, redone: [], place: [], mm: vm.mm, traced: [], counts: [], own: false, entry: 0, begin: 0, kb: h.k.to_i64(), selfs: [], mine: [], once: [], summed: [], pool: [], held: (0, NONE.to_u64(), 0), joins: [], wants: [], brings: [], floors: []
         facts: [], shared: Vec.filled<bool>(256, false), seen: [], upvals: [], names: [], count: NONE.to_u64()
         params: h.params.to_u64(), flags: h.flags
         body: [], out: [], nups: vm.protos[p].nups.to_u64(), kids: [], bad: false
@@ -2042,6 +2051,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
     }
     gen.find_homes()
     if gen.bad { return }
+    gen.find_floors()
     for i in 0..n { gen.body[i] = gen.j.label(); let l = gen.j.label(); gen.lead.push(l) }
     for _i in 0..gen.inl.len() { let l = gen.j.label(); gen.stubs.push(l); let m = gen.j.label(); gen.deep.push(m) }
     if gen.own { vm.find_selfs(mut gen) }
@@ -2050,6 +2060,10 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
     let conts: Vec<(u64, u32)> = []
     gen.joins = Vec.filled<bool>(n, false)
     gen.wants = Vec.filled<u64>(n, 0)
+    gen.brings = Vec.filled<u64>(n, 0)
+    let ways = Vec.filled<u32>(n, 0)
+    for (_, to) in gen.jumps() { if to < n { ways[to] += 1 } }
+    let last: u64 = 0
     for (i, to) in gen.jumps() { if to < n && !(to == i + 2 && gen.facts[(i + 1) * regs] == UNSEEN) { gen.joins[to] = true } }
     gen.pc = 0
     gen.prologue(h.params.to_u64())
@@ -2065,6 +2079,11 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         }
         let l = gen.body[i]
         let stays = gen.holds(gen.held.0) && gen.once[i] && !gen.joins[i]
+        if gen.brings[i] != 0 && ways[i] == 1 && gen.once[i] && (i_op(gen.code[last]) == OP_RETURN1 || (i_op(gen.code[last]) == OP_JMP && aim_of(gen.code[last], last) != i)) {
+            gen.held.0 = gen.brings[i] - 1
+            stays = true
+        }
+        last = i
         gen.j.bind(l)
         if stays { gen.held.1 = gen.j.buf.len(); gen.held.2 = gen.held.1; gen.wants[i] = gen.held.0 + 1 } else { gen.held.1 = NONE.to_u64() }
         if gen.traced[i] > 1 {
@@ -2087,6 +2106,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
     }
     // Ways in from the interpreter.
     let ins: Vec<u32> = Vec.filled<u32>(n, UNSET)
+    let met = Vec.filled<bool>(gen.selfs.len(), false)
     // And from the traces, which know less about the registers than the code here.
     for e in 0..n + conts.len() {
         let cont = e >= n
@@ -2096,6 +2116,11 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         if !gen.way_in[i] && gen.loops[i] == NONE { continue }
         let way = gen.j.here()
         if !cont { ins[i] = way }
+        // Calls of itself come back right here.
+        for k in 0..met.len() {
+            let (pc, _, _, l) = gen.selfs[k]
+            if !cont && !met[k] && gen.way_in[i] && gen.first + gen.orig[i] == pc { gen.j.bind(l); met[k] = true }
+        }
         // What is in memory stays there when these checks fail.
         let out = gen.out[i]
         gen.out[i] = UNSET
@@ -2122,10 +2147,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         if gen.out[i] != UNSET { gen.raw.push((gen.out[i], i)) }
         gen.out[i] = out
     }
-    for (pc, _, _, l) in gen.selfs {
-        gen.j.bind(l)
-        for i in 0..n { if ins[i] != UNSET && gen.way_in[i] && gen.first + gen.orig[i] == pc { gen.j.jmp(ins[i]); break } }
-    }
+    for k in 0..met.len() { if !met[k] { gen.j.bind(gen.selfs[k].3) } }
     gen.early = true
     gen.check_code()
     gen.early = false
@@ -2325,6 +2347,52 @@ priv fn Gen.call_type(mut s: Gen, i: u64, a: u64, t: Vec<u8>) -> u8 {
     }
     if r != ANY { s.guessed = true }
     r
+}
+
+/// Fills `floors`, in one go: nothing is known where a loop starts.
+priv fn Gen.find_floors(mut s: Gen) {
+    let n = s.code.len()
+    s.floors = Vec.filled<u64>(n + 1, ~0)
+    s.floors[0] = 0
+    for (i, to) in s.jumps() { if to <= i { s.floors[to] = 0 } }
+    for i in 0..n {
+        if s.facts[i * s.regs] == UNSEEN { continue }
+        let c = s.code[i]
+        let op = i_op(c)
+        let a = i_a(c).to_u64()
+        let now = s.floors[i]
+        let bit: u64 = if a < 64 && !s.shared[a] { 1 << a } else { 0 }
+        let next = i + 1
+        let aim = aim_of(c, i)
+        let there = now
+        match op {
+            OP_EQ | OP_LT | OP_LE | OP_EQK | OP_EQI | OP_LTI | OP_LEI | OP_GTI | OP_GEI | OP_TEST | OP_TESTSET => {
+                next = i + 2
+                aim = aim_of(s.code[i + 1], i + 1)
+                if op == OP_TESTSET { now &= ~bit; there = now }
+                // A NaN is no whole number.
+                let (yes, no) = match op {
+                    OP_GTI => (i_sb(c) >= -1, false), OP_GEI => (i_sb(c) >= 0, false)
+                    OP_LTI => (false, i_sb(c) >= 0), OP_LEI => (false, i_sb(c) >= -1)
+                    _ => (false, false),
+                }
+                if if i_k(c) { yes } else { no } { there |= bit }
+                if if i_k(c) { no } else { yes } { now |= bit }
+            }
+            OP_JMP | OP_RETURN | OP_RETURN0 | OP_RETURN1 => next = n,
+            OP_CALL if i_k(c) => next = n,
+            OP_SAME => (),
+            OP_MOVE | OP_LOADI | OP_ADDI | OP_ADDK | OP_SUBK | OP_MULK | OP_ADD | OP_SUB | OP_MUL => { now &= ~bit; there = now }
+            _ => {
+                // Whatever it changes, it is from `a` on.
+                if a < 64 { now &= (1 << a) - 1 }
+                there = now
+                if op == OP_LFALSESKIP { next = i + 2 }
+            }
+        }
+        if next < n { s.floors[next] &= now }
+        if aim < n { s.floors[aim] &= there }
+    }
 }
 
 /// Fills `facts`, following every path until nothing changes.
@@ -3363,6 +3431,8 @@ priv fn Gen.bits(s: Gen, x: Src) -> u64 {
 }
 /// Whether `b` `op` `c` always is what `old_arith` gives.
 priv fn Gen.never_wide(s: Gen, op: u8, b: u64, c: Src) -> bool {
+    // Towards 0 and on, by less than there is on the other side.
+    if op != MUL && b < 64 && s.floors[s.pc] >> b & 1 != 0 && c is .K(k) && s.bits(c) < 53 && (op == SUB) == (k.bits.to_i64() > 0) { return true }
     if op != MUL { return std.num.max(s.bits(.Reg(b)), s.bits(c)) < 53 }
     c is .K(k) && k.bits.to_i64() > 0 && s.bits(.Reg(b)) + s.bits(c) <= 53
 }
@@ -3656,8 +3726,10 @@ priv fn Gen.cmp_imm(mut s: Gen, i: u64, a: u64, cc: u8, fc: u8, swap: bool) {
         let whole = s.narrows(a, s.fact(a))
         if whole { s.need(a, INT) } else { s.guard(a, INT, l) }
         s.cmp_int(a, n)
+        let sure = whole || s.fact(a) == INT
+        if sure && s.holds(a) { let to = s.target(); s.brings[to] = a + 1 }
         s.branch(i, cc)
-        if whole || s.fact(a) == INT { return }
+        if sure { return }
         // `branch` may have fallen through to the next instruction.
         let no = s.to(s.pc + 2)
         s.j.jmp(no)

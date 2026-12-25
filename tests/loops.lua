@@ -1228,3 +1228,36 @@ do -- Pieces of every length up to 40, found again by compiled code: they are th
     assert(same == 240, len)
   end
 end
+do -- Inlined calls: results that go to the caller at once, values kept over jumps, and sums without a check near 2^53.
+  local function fib(n) if n < 2 then return 1 end return fib(n - 2) + fib(n - 1) end
+  local function down(n, k) if n >= k then return n - 1 end return n + 1 end
+  local function neg(n) if n <= -5 then return n - 3 end return n + 2 end
+  local function pos(n) if n > -1 then return n - 7 end return n * 2 end
+  local function both(n) local m = 0 if n >= 0 then m = n - 1 else m = n - 1 end return m end
+  local function lost(n) if n >= 0 then n = n - 9 end return n - 1 end
+  local function mix(a, b) if a < 3 then return a end return a - b end
+  local function pick(x) if x then return 1 end return 2 end
+  local function up(n) local f = function() n = -2^53 end if n >= 0 then f() return n - 1 end return n end
+  local big, out = 2^53, {}
+  local list = { 0, 1, 2, 3, -1, -5, -6, 7, big, big - 1, 1 - big, -big, 2.5, -0.5, 1/0, -1/0 }
+  for r = 1, 200 do
+    for i = 1, 8 do local n = i - 4 local _ = fib(i) + down(n, 0) + neg(n) + pos(n) + both(n) + lost(n) + mix(n, 2) + pick(n > 0) + up(i) end
+  end
+  for i = 1, #list do
+    local n = list[i]
+    out[i] = ("%.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g"):format(down(n, 0), down(n, 5), neg(n), pos(n), both(n), lost(n), mix(n, 2), up(n) + pick(n == n))
+  end
+  print(fib(20), fib(1), fib(2.5), table.concat(out, "\n"))
+  -- The function changes on the way, and so do the types.
+  local g = function(n) return n - 1 end
+  local function run(n) if n < 1 then return 0 end return g(n) + run(n - 1) end
+  for r = 1, 100 do run(20) end
+  print(run(20)) g = function(n) return n .. "0" end print(run(5)) g = function(n) return n + 0.5 end print(run(20))
+  print((pcall(fib, "x")), (pcall(run, {})), (pcall(fib, "7")))
+  -- A metamethod inside inlined code, and an error there.
+  local mt = {} mt.__sub = function(a, b) return a.v - b end mt.__lt = function(a, b) return false end mt.__add = function(a, b) return 100 end
+  local o = setmetatable({ v = 9 }, mt)
+  print((pcall(both, o)))
+  local function deep(n) if n < 1 then error("end") end return 1 + deep(n - 1) end
+  print((pcall(deep, 30))) print(select("#", fib(3)), (fib(3)))
+end

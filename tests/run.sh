@@ -52,6 +52,23 @@ for b in out/opp out/opp-eager; do timeout 60 $b tests/cmod.lua 2>&1 | cmp - "$W
 unset LUA_CPATH
 tests/interrupt.sh out/opp out/opp-eager || bad=1
 for b in out/opp out/opp-eager; do for t in memory gc; do timeout 60 $b tests/$t.lua || bad=1; done; timeout 60 $b -m 64 tests/limit.lua || bad=1; done
+# Compiled loops look strings up with a hash of their own, `loop_text`. If it is not that of `hash_bytes`, all is right but 10 times slower.
+cat > "$W/hash.lua" <<'E'
+local text, sub = ("ACGTTGCAAC"):rep(3000), string.sub
+local function best(k)
+  local least = 1 / 0
+  for r = 1, 7 do
+    local seen, t = {}, os.clock()
+    for i = 1, #text - k do local c = sub(text, i, i + k - 1) seen[c] = (seen[c] or 0) + 1 end
+    least = math.min(least, os.clock() - t)
+  end
+  return least
+end
+best(4) best(6)
+local short = best(4)
+for _, k in ipairs { 5, 6, 8, 12, 18 } do local t = best(k) assert(t < short * 4, k .. " characters take " .. t / short .. " times as long as 4") end
+E
+timeout 60 out/opp "$W/hash.lua" && timeout 60 out/opp --luajit "$W/hash.lua" || { echo "FAIL the hash of loop_text"; bad=1; }
 # A list that grows to 64 MB moves there: with a copy it is 98 MB at the most. And what the tool sets for that is gone again.
 echo 'local l = {} for i = 1, 8e6 do l[i] = i end assert(os.getenv("GLIBC_TUNABLES") == nil)
 local f = io.open("/proc/self/status") if f then local kb = tonumber(f:read("*a"):match("VmHWM:%s*(%d+)")) assert(kb < 85000, kb) end' > "$W/big.lua"

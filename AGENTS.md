@@ -59,14 +59,20 @@ By benchmark, in user cycles. Elapsed time gives nearly the same (medians of 15
 runs, 2026-12-25): only programs with much memory differ, as the kernel's share
 is not in user cycles.
 
-- **recursive-ack (0.75x, was 0.64x), recursive-fib (0.72x, was 0.68x):**
-  no trace starts, since neither has a loop. Profiled: all of it is in
-  `jit.blood` code, limited by instruction count and then by stores (14 per
-  call, LuaJIT 6.5). Now 10.5: returns to the same function jump straight
-  back (`Gen.selfs`), results go to the caller's slot at once
-  (`Gen.hand_back`), and frames are written 16 bytes at a time
-  (`Gen.put_wide`). Parity probably needs what LuaJIT does, which is to
-  unroll calls so that inner frames are never written.
+- **recursive-fib (FIBx, was 0.68x), recursive-ack (0.75x, was 0.64x):**
+  no trace starts, since neither has a loop: all of it is in `jit.blood` code,
+  which puts calls of a function in itself up to 5 deep (`Vm.paste_call`), about
+  as LuaJIT unrolls them. fib had only 12% more instructions than LuaJIT, but
+  42% more cycles: the processor waited, for values just written to memory and
+  for long code. Now `n - 1` after `n >= 2` is not checked for 2^53
+  (`Gen.floors`), a value stays in rax over a jump that is the only way in
+  (`Gen.brings`), a result is computed right into the caller's register
+  (`straight` in `paste_call`), and calls of itself return without a jump in
+  between. Before that: returns to the same function jump straight back
+  (`Gen.selfs`, `Gen.hand_back`), and frames are written 16 bytes at a time
+  (`Gen.put_wide`). None of the new ones helped ack, which compares with
+  `== 0` and ends in tail calls; it was not looked at again. Left in fib: real
+  calls and returns, sums that are checked for 2^53, and mispredicted jumps.
 - **ray (0.79x, was 0.57x):** 96% machine code. Before returns were
   recorded it had 1.8 times LuaJIT's instructions and 6 times its stores. Traces no longer load the record of a
   function that they know: its number is not given to another one
