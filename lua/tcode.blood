@@ -1712,6 +1712,7 @@ pub fn Vm.forget_loops(mut vm: Vm, p: u32) {
     vm.wide.retain(|w| w < h.code || w >= h.code + h.ncode)
     vm.floats.retain(|w| w.0 < h.code || w.0 >= h.code + h.ncode)
     vm.mixed.retain(|w| w < h.code || w >= h.code + h.ncode)
+    vm.backs.retain(|w| w.0 < h.code.to_u64() || w.0 >= (h.code + h.ncode).to_u64())
     for i in 0..vm.traces.len() { if vm.traces[i].head >= h.code && vm.traces[i].head < h.code + h.ncode { vm.jat[vm.traces[i].head] = 0; vm.traces[i].head = NONE } }
 }
 

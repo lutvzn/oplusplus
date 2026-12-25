@@ -45,8 +45,7 @@ LuaJIT (`ray 2 16`, `md5 2`, `scimark-sor 5`, `scimark-fft 2`,
 2026-12-25 with `out/opt-dump --luajit` (`ray 2`, `md5 20`,
 `recursive-ack 7`, `coroutine-ring 20000`, `scimark-fft 2`). The inputs are
 tiny, so startup is overrepresented, and `opt-dump` is about an hour older
-than commit `c66ef67`. Nothing has been profiled: where the cycles go is
-still unknown.
+than commit `c66ef67`. Only the benchmarks that say so below were profiled.
 
 LuaJIT has a more complete trace compiler: DCE, loop copy-substitution,
 split, sink and assembly (`lj_trace.c:725`), folding, CSE and bounds-check
@@ -58,12 +57,14 @@ That this explains the gaps is not shown.
 
 By benchmark:
 
-- **recursive-ack (0.64x):** O++ starts traces only at loops
-  (`record_first`, `jit.blood` loop counters). Ackermann has none and no
-  trace was printed, so it runs entirely in baseline `jit.blood` code.
-  LuaJIT starts from hot calls and forms an up-recursion loop. Either make
-  baseline calls and returns cheaper, or let hot functions start traces
-  (much more work). Changes to side traces cannot help here.
+- **recursive-ack (0.75x, was 0.64x), recursive-fib (0.72x, was 0.68x):**
+  no trace starts, since neither has a loop. Profiled: all of it is in
+  `jit.blood` code, limited by instruction count and then by stores (14 per
+  call, LuaJIT 6.5). Now 10.5: returns to the same function jump straight
+  back (`Gen.selfs`), results go to the caller's slot at once
+  (`Gen.hand_back`), and frames are written 16 bytes at a time
+  (`Gen.put_wide`). Parity probably needs what LuaJIT does, which is to
+  unroll calls so that inner frames are never written.
 - **ray (0.56x):** no recording stopped for "recursion", so `RECURSE=1` is
   not shown to matter. Stops seen: "a long loop inside", "never equal",
   "return". LuaJIT also stitches through `string.char`/`io.write`, which
@@ -71,20 +72,20 @@ By benchmark:
 - **md5 (0.59x):** nothing stopped as "too long", so the 2000-instruction cap
   is not shown to matter. One recording stopped with "no room", one at a
   built-in function. Weaker low-32 folding is a guess.
-- **coroutine-ring (0.56x):** no trace was printed. LuaJIT stitches around
-  `coroutine.resume`/`yield`; O++ does not record them. O++ already switches
-  in generated code (`Asm.switch_code`), so the lack of tracing across the
-  switch is the thing to examine.
+- **coroutine-ring (1.13x, was 0.58x):** it was not the switches. `token == n`
+  compares an integer with a float, and `==` had no machine code for that, so
+  each round went through the interpreter.
 - **scimark-fft (0.71x):** stops seen: "a variable's type changes", "no such
   element", "a long loop inside". Weaker bounds-check and alias passes are a
   guess.
 - **scimark-sor (0.94x):** not rechecked. Cross-iteration forwarding closed
   most of the gap.
 
-Next, if continuing: measure before adding passes. Split each benchmark's
-cycles between traces, baseline code, and runtime/GC with `perf`, then count
-which stops recur at full input size. Start with recursive-ack, where the
-cause is clearest. Keep LuaJIT-specific number/bit rules guarded by mode.
+Next, if continuing: look first at how much time is outside machine code
+(`perf report -s sym`); that is how coroutine-ring was found. `md5`, `ray` and
+`pidigits-nogmp` are 70 to 95% machine code, so there the code itself has to
+get better. `k-nucleotide` spends 40% in `loop_text`, mostly on cache misses in
+the string table. Keep LuaJIT-specific number/bit rules guarded by mode.
 
 ## Goal and working tree
 

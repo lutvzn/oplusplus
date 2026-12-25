@@ -44,4 +44,91 @@ do
   debug.setupvalue(original, 2, function(n) return n end)
   assert(original(40) == 39)
 end
+-- Functions that call themselves return straight to where that was.
+do
+  local function fib(n) if n < 2 then return n end return fib(n - 1) + fib(n - 2) end
+  for _ = 1, 3 do assert(fib(20) == 6765) end
+  -- Numbers that stop being whole, first outside and then within.
+  assert(fib(10.0) == 55 and fib(10.5) == 99.5, fib(10.5))
+  local function half(n) if n == 1 then return 1 end if n < 1 then return n end return half(n - 1) + half(n / 2) end
+  for _ = 1, 3 do assert(half(12) == half(12.0)) end
+  local function ack(m, n) if m == 0 then return n + 1 end if n == 0 then return ack(m - 1, 1) end return ack(m - 1, (ack(m, n - 1))) end
+  for _ = 1, 5 do assert(ack(2, 9) == 21 and ack(2.0, 9) == 21) end
+
+  -- Two closures of one function call each other from the same place, each with its own variables.
+  local function make(id, log)
+    local other, own
+    local function f(n)
+      if n == 0 then return id end
+      local r = (n % 3 == 0 and other or own)(n - 1)
+      log[#log + 1] = id
+      return r * 2 + id
+    end
+    own = f
+    return f, function(g) other = g end
+  end
+  local l1, l2 = {}, {}
+  local f, setf = make(1, l1) local g, setg = make(5, l2)
+  setf(g) setg(f)
+  local want
+  for _ = 1, 200 do local r = f(17) want = want or r assert(r == want) end
+  assert(#l1 + #l2 == 200 * 17 and #l1 > 0 and #l2 > 0)
+
+  -- One closure after another, which code made for the first one also runs.
+  local function fresh(a) local function f(n) if n < 1 then return a end return f(n - 1) end return f end
+  local function plain(a) local function f(n) if n < 1 then return a end local r = f(n - 1) return r + 1 end return f end
+  for i = 1, 300 do local f, g = fresh(i), plain(i) for _ = 1, i == 1 and 300 or 3 do assert(f(5) == i and g(5) == i + 5) end end
+
+  -- One, none or several results wanted at different places, and too few or too many arguments.
+  local seen = 0
+  local function many(n, a, b)
+    seen = seen + (b and 1 or 0)
+    if n <= 0 then return 7, 8, 9 end
+    many(n - 1)
+    local x = many(n - 2, 1, 2, 3)
+    local y, z, w, v = many(n - 3, 1)
+    assert(x == 7 and y == 7 and (z == 8 and w == 9 or z == nil and w == nil) and v == nil)
+    return x
+  end
+  for _ = 1, 20 do assert(many(9) == 7) end
+  assert(seen > 0)
+
+  -- Called by `pcall`, a metamethod, `table.sort` and a coroutine in between, with errors and collections on the way.
+  local t = setmetatable({}, { __index = function(_, k) return k end })
+  local function deep(n, how)
+    if n == 0 then if how == "error" then error("end", 0) end return 0 end
+    if n % 5 == 0 then local ok, r = pcall(deep, n - 1, how) if not ok then error(r, 0) end return r + 1 end
+    if n % 7 == 0 then return coroutine.wrap(function() coroutine.yield() return deep(n - 1, how) end) and deep(n - 1, how) + 1 end
+    if n % 11 == 0 then local c = coroutine.wrap(deep) return c(n - 1, how) + 1 end
+    if n % 13 == 0 then local r table.sort({ 2, 1 }, function(a, b) r = r or deep(n - 1, how) return a < b end) return r + 1 end
+    if n % 17 == 0 then collectgarbage("step") end
+    return deep(n - 1, how) + t[1]
+  end
+  for _ = 1, 30 do assert(deep(60) == 60) local ok, e = pcall(deep, 60, "error") assert(not ok and e:find("end$")) end
+
+  -- The variable gets another function while calls of the old one wait.
+  local swap
+  local count = 0
+  function swap(n) if n == 0 then return 1 end count = count + 1 if count == 5000 then swap = function() return 100 end end return swap(n - 1) + 1 end
+  local first = swap
+  for _ = 1, 499 do assert(first(10) == 11) end
+  assert(first(10) == 110 and first(3) == 101)
+end
+
+-- Whole numbers and floats that are equal, in code that is no recorded loop.
+do
+  local big = 2^53
+  local function same(a, b) return a == b, a ~= b, a == 3, a == 3.0, a == 2.5, a ~= 0.0 end
+  local function show(...) local s = "" for i = 1, select("#", ...) do s = s .. (select(i, ...) and "t" or "f") end return s end
+  local cases = { { 3, 3.0, "tfttft" }, { 3.0, 3, "tfttft" }, { 3, 3.5, "ftttft" }, { 2.5, 2, "ftfftt" }, { 0, -0.0, "tfffff" }, { -0.0, 0, "tfffff" },
+    { 0 / 0, 1, "ftffft" }, { 1, 0 / 0, "ftffft" }, { big, big, "tfffft" }, { true, {}, "ftffft" }, { {}, false, "ftffft" }, { "3", 3, "ftffft" }, { nil, 0.0, "ftffft" }, { 1e300, 7, "ftffft" }, { 1 / 0, 7, "ftffft" } }
+  for _ = 1, 100 do for i = 1, #cases do local c = cases[i] assert(show(same(c[1], c[2])) == c[3], i) end end
+  if _VERSION == "Lua 5.5" then
+    local m, n = math.tointeger(big), math.maxinteger
+    for _ = 1, 100 do
+      assert(show(same(m, big)) == "tfffft" and show(same(m + 1, big)) == "ftffft" and show(same(big, m + 1)) == "ftffft")
+      assert(show(same(n, 2^63)) == "ftffft" and show(same(math.mininteger, -2^63)) == "tfffft" and show(same(n, n + 0.0)) == "ftffft")
+    end
+  end
+end
 print("errors and nested calls are as in the reference")
