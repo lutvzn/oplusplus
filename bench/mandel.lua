@@ -1,1 +1,0 @@
-local w,it,c=200,60,0 for y=0,w-1 do local ci=2.0*y/w-1.0 for x=0,w-1 do local cr=2.0*x/w-1.5 local zr,zi=0.0,0.0 local n=0 while n<it and zr*zr+zi*zi<4.0 do zr,zi=zr*zr-zi*zi+cr,2.0*zr*zi+ci n=n+1 end c=c+n end end print(c)

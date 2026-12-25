@@ -3,7 +3,7 @@
 import math, pathlib, re
 root = pathlib.Path(__file__).parent.parent
 rows = re.findall(r"^\| ([\w-]+) \| ([\w+]+) \| ([\d.]+)× \| ([\d.]+)× \|$", (root / "README.md").read_text(), re.M)
-assert len(rows) == 53, len(rows)
+assert len(rows) == 45, len(rows)
 
 def chart(name, column, other, ticks, left):
     lo, hi = math.log(ticks[0]), math.log(ticks[-1])
@@ -41,5 +41,5 @@ def chart(name, column, other, ticks, left):
 """
     (root / f"assets/{name}.svg").write_text(out)
 
-chart("speed-dark", 2, "PUC Lua", [.5, 1, 3, 10, 30, 100, 300], 140)
-chart("speed-luajit-dark", 3, "LuaJIT", [.1, .2, .5, 1, 2, 5, 10, 50], 140)
+chart("speed-dark", 2, "PUC Lua", [.5, 1, 2, 5, 10, 20, 50], 140)
+chart("speed-luajit-dark", 3, "LuaJIT", [.5, 1, 2, 4], 140)

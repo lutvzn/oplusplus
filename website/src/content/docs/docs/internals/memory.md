@@ -26,7 +26,7 @@ The longest pause, with this many objects in use:
 
 These were measured with release 0.1.1 on an Intel Core i7-13620H. Weak tables, finalizers and long texts are still handled in one go, and can take longer.
 
-The price is memory: while a round of cleaning up is going on, the program keeps making new objects. Over the project's 24 benchmarks, O++ needs about 1.5 times as much memory at its peak as standard Lua.
+The price is memory: while a round of cleaning up is going on, the program keeps making new objects. Over the 24 benchmarks that the project had then, O++ needs about 1.5 times as much memory at its peak as standard Lua.
 
 ## Limiting it
 

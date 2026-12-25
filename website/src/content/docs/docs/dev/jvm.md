@@ -39,7 +39,7 @@ A small Java program that runs a script, lets it call a Java method, and times c
 | `nbody` | 61 | 107 | 1,970 | 9,606 |
 | `inherit` | 3.5 | 4.4 | 426 | 1,129 |
 
-Over all 24 benchmarks, O++ is 4 to 322 times as fast, and 53 times in the typical case (the median). The largest differences come from small loops whose work O++ can mostly leave out.
+Over the 24 benchmarks of that time, O++ is 4 to 322 times as fast, and 53 times in the typical case (the median). The largest differences come from small loops whose work O++ can mostly leave out.
 
 **How it was measured:** on an Intel Core i7-13620H in December 2026. Kahlua was the public version from 2013 (commit `64ff71a`) on Java 21 with a small launcher. Its times are the better of the second and third round in one process, so that Java could warm up. The others are the best of three separate runs. `loop`, `mathy` and `pairs` were adapted for all, because Kahlua has no `next` and Lua 5.1 no `&`.
 

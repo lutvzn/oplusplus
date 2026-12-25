@@ -7,8 +7,8 @@ const repo = 'https://github.com/lutvzn/oplusplus';
 const rows = Array.from(readme.matchAll(/^\| ([\w-]+) \| ([\w+]+) \| ([\d.]+)× \| ([\d.]+)× \|$/gm));
 // Bars are on a logarithmic scale from `min` to `max` and start at 1×.
 const engines = [
-  { name: 'Lua', full: 'PUC Lua 5.5.1', min: .7, max: 300 },
-  { name: 'LuaJIT', full: 'LuaJIT 2.1', min: .1, max: 60 },
+  { name: 'Lua', full: 'PUC Lua 5.5.1', min: .7, max: 50 },
+  { name: 'LuaJIT', full: 'LuaJIT 2.1', min: .4, max: 4 },
 ].map((engine, e) => {
   const at = (v: number) => Math.log(v / engine.min) / Math.log(engine.max / engine.min) * 100;
   const sets = [['O++', 'O++’s own benchmarks'], ['LuaJIT', 'LuaJIT’s benchmarks']].map(([source, title]) => {
@@ -78,7 +78,7 @@ const stars = Array.from({length: 280}, () => ({
       <h2>Benchmarks</h2>
       <div data-engine>
         <p>O++ is <strong>faster than standard Lua in {lua[0].ahead + lua[1].ahead} of {rows.length}</strong> benchmarks: typically {lua[0].typical.toFixed(0)}× as fast in its own, and {lua[1].typical.toFixed(0)}× in LuaJIT’s.</p>
-        <p>The largest numbers are loops whose work mostly disappears: O++ does what never changes only once. Larger programs gain less.</p>
+        <p>Large numbers often come from loops where work disappears: O++ does what never changes only once. Larger programs gain less.</p>
       </div>
       <div data-engine hidden>
         <p>In its own {luajit[0].results.length} benchmarks, O++ is <strong>ahead of LuaJIT in {luajit[0].ahead}</strong> and behind in {luajit[0].behind}.</p>
