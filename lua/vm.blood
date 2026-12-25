@@ -361,6 +361,10 @@ pub struct Vm {
     pub mixed: Vec<u32>
     /// The jumps by which functions return to themselves, see `Gen.selfs`: the place in `code` they go to, and where they are.
     pub backs: Vec<(u64, u64)>
+    /// For `Vm.skip`, by the pattern's number.
+    pub starts: Vec<Start>
+    /// What the last `gsub` built its result in; empty while one is running.
+    pub spare: std.bytes.Bytes
 }
 
 // Metamethod numbers; the first six can be known absent (`Table.absent`).
@@ -417,6 +421,8 @@ pub fn Vm.blank(stack: u64) -> Vm {
         basemeta: [0; 12]
         buf: std.bytes.Bytes.new()
         found: Match.new()
+        spare: std.bytes.Bytes.new()
+        starts: [Start.new(), Start.new(), Start.new(), Start.new(), Start.new(), Start.new(), Start.new(), Start.new()]
         protos: [], thrs: [], uds: []
         free_clos: [], free_ups: [], free_uds: [], free_thrs: [], lent: Vec.filled<u32>(64, 0), lender: 0, free_protos: [], free_code: [], free_k: [], free_info: [], info: [], ties: [], free_ties: []
         globals: 0, registry: 0, loaded: 0

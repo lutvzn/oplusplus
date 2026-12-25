@@ -1,0 +1,38 @@
+"""Random patterns, good and bad, on random texts: find, match, gmatch and gsub with all kinds of replacements."""
+import sys
+print("local seed = %d" % (int(sys.argv[1]) % 2147483000 + 1))
+print(r'''local function R(n) seed = (seed * 16807) % 2147483647 return seed % n + 1 end
+local A = { "%a", "%d", "%s", "%W", "%S", "%x", "%u", ".", "a", "b", "\"", "\\", "[ab]", "[^a%d]", "[a-c1]", "[%c\"\\]", "[^%s,]", "[]]", "[^]]", "[%]-]", "[a-]", "%.", "%%", "%bab", "%b()", "%f[%w]", "%f[^a]", "$", "^", "\200", "[\128-\255]" }
+local Q, bad = { "", "", "", "*", "+", "-", "?" }, { "[", "[a", "[^", "%", "%b", "%ba", "%f", "%fa", "%1", "%2", "(", ")", "[%", "[a-" }
+local letters = { "a", "b", "a", "b", "c", "1", "2", " ", "_", ".", "\n", "(", ")", "\"", "\\", ",", "]", "-", "%", "\200", "Z", "$" }
+local function text(n) local t = {} for i = 1, R(n) - 1 do t[i] = letters[R(#letters)] end return table.concat(t) end
+local h, errors = 0, 0
+local function add(...) for i = 1, select("#", ...) do local x = tostring((select(i, ...))) for k = 1, #x do h = (h * 31 + x:byte(k)) % 1000000007 end h = (h * 31 + 7) % 1000000007 end end
+local function try(f, ...)
+  local r = { pcall(f, ...) }
+  -- LuaJIT words some errors in another way.
+  if not r[1] then errors = errors + 1 r[2] = "error" end
+  add(r[1], r[2], r[3], r[4], r[5])
+end
+local function all(s, p, n) local c = 0 for a, b, d in s:gmatch(p) do add(a, b, d) c = c + 1 if c > n then break end end return c end
+for round = 1, 400 do
+  local p, open, caps = {}, 0, 0
+  if R(10) == 1 then p[1] = "^" end
+  for i = 1, R(4) do
+    local k = R(14)
+    if k <= 2 then p[#p + 1] = "(" open = open + 1 caps = caps + 1 elseif k == 3 and open > 0 then p[#p + 1] = ")" open = open - 1
+    elseif k == 4 then p[#p + 1] = "()" caps = caps + 1 elseif k == 5 and R(3) == 1 then p[#p + 1] = bad[R(#bad)] else p[#p + 1] = A[R(#A)] .. Q[R(#Q)] end
+  end
+  if R(30) > 1 then p[#p + 1] = (")"):rep(open) end
+  p = table.concat(p)
+  local other = A[R(#A)]
+  for k = 1, 5 do
+    local s = text(k == 1 and 4 or k == 5 and 90 or 20)
+    try(string.find, s, p) try(string.match, s, p) try(string.find, s, p, R(24) - 6) try(string.match, s, p, R(12)) try(all, s, p, 60)
+    try(string.gsub, s, p, "<%0>") try(string.gsub, s, p, "x") try(string.gsub, s, p, "%1", R(4) - 1) try(string.gsub, s, p, "")
+    try(string.gsub, s, p, { a = "A", b = 1, [" "] = false, ["1"] = "one" })
+    try(string.gsub, s, p, function(a, b) if a == "a" then return end return "{" .. tostring(b) .. "}" end)
+    try(string.gsub, s, p, function(a) return (tostring(a):gsub(other, "[%0]")) .. (("a,b"):gsub(p, "-")) end)
+  end
+  if round % 100 == 0 then print(("%d %d"):format(h, errors)) end
+end''')

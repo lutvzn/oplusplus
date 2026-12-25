@@ -237,21 +237,68 @@ priv fn in_set(c: u8, p: [u8], pi0: u64, end: u64) -> bool {
     !sense
 }
 
-/// Whether a pattern has no special characters.
+/// What a set was found to hold, a bit for each byte.
+pub struct Start {
+    /// The set as it is in the pattern, and whether it came up again after that, when `has` is made.
+    text: std.bytes.Bytes
+    ready: bool
+    has: [u64; 4]
+}
+pub fn Start.new() -> Start { Start { text: std.bytes.Bytes.new(), ready: false, has: [0; 4] } }
+
+pub const ANYWHERE: u64 = 0xffffffffffffffff
+/// See `Vm.skip`.
+fn Start.skip(mut t: Start, s: [u8], p: [u8], si: u64, pi0: u64) -> u64 {
+    let pi = pi0
+    while pi < p.len() && p[pi] == '(' { pi += if pi + 1 < p.len() && p[pi + 1] == ')' { 2 } else { 1 } }
+    if pi >= p.len() || p[pi] == ')' || (p[pi] == '$' && pi + 1 == p.len()) { return ANYWHERE }
+    let i = si
+    let c = p[pi]
+    if c == '%' && pi + 1 < p.len() {
+        let d = p[pi + 1]
+        if d == 'f' || is_digit(d) { return ANYWHERE }
+        if d == 'b' {
+            if pi + 3 >= p.len() { return ANYWHERE }
+            while i < s.len() && s[i] != p[pi + 2] { i += 1 }
+            return if i < s.len() { i } else { s.len() + 1 }
+        }
+    }
+    let ep = class_end(p, pi) catch { BadPattern { .. } => return ANYWHERE }
+    if ep < p.len() && (p[ep] == '*' || p[ep] == '?' || p[ep] == '-') { return ANYWHERE }
+    if c == '[' {
+        if t.text.view_of() == p[pi..ep] {
+            if !t.ready {
+                t.ready = true
+                t.has = [0; 4]
+                for b in 0u64..256 { if in_set(b.to_u8(), p, pi, ep - 1) { t.has[b >> 6] |= 1 << (b & 63) } }
+            }
+            while i < s.len() && t.has[s[i].to_u64() >> 6] >> (s[i].to_u64() & 63) & 1 == 0 { i += 1 }
+            return if i < s.len() { i } else { s.len() + 1 }
+        }
+        t.text.clear()
+        t.text.push_bytes(p[pi..ep])
+        t.ready = false
+    }
+    if c != '%' && c != '[' && c != '.' { if i < s.len() { i = std.bytes.find_byte(s, i, s.len(), c) } }
+    else { while i < s.len() && !one(s[i], p, pi, ep) { i += 1 } }
+    if i < s.len() { i } else { s.len() + 1 }
+}
+
+/// Whether a pattern has no special characters. `)` and `]` alone are none, as in the reference.
 pub fn is_plain(p: [u8]) -> bool {
-    for i in 0..p.len() { match p[i] { '^' | '$' | '*' | '+' | '?' | '.' | '(' | ')' | '[' | ']' | '%' | '-' => return false, _ => () } }
+    for i in 0..p.len() { match p[i] { '^' | '$' | '*' | '+' | '?' | '.' | '(' | '[' | '%' | '-' => return false, _ => () } }
     true
 }
 
 /// Capture `i` of a match from `si` to `ei`; with no captures, 0 is the whole match.
-pub fn Vm.capture(mut vm: Vm, m: Match, i: u64, s: Value, si: u64, ei: u64) -> Value fails { Throw } {
+pub fn Vm.capture(mut vm: Vm, i: u64, s: Value, si: u64, ei: u64) -> Value fails { Throw } {
     let from = si
     let to = ei
-    if i < m.level {
-        if m.len[i] == POSITION { return Value.int(m.from[i].to_i64() + 1) }
-        if m.len[i] == OPEN { fail vm.error("unfinished capture") }
-        from = m.from[i]
-        to = from + m.len[i].to_u64()
+    if i < vm.found.level {
+        if vm.found.len[i] == POSITION { return Value.int(vm.found.from[i].to_i64() + 1) }
+        if vm.found.len[i] == OPEN { fail vm.error("unfinished capture") }
+        from = vm.found.from[i]
+        to = from + vm.found.len[i].to_u64()
     } else if i != 0 {
         fail vm.error("invalid capture index %${i + 1}")
     }

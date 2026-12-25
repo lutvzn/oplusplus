@@ -976,6 +976,14 @@ do -- built-in functions with machine code of their own, in functions and as a l
   if debug.setmetatable then local function t(x) return tostring(x) end for i = 1, 100 do t(i) t(i + .5) end debug.setmetatable(1, { __metatable = "n" }) print(t(5), getmetatable(5)) debug.setmetatable(1, nil) print(t(5)) end
   tostring = function() return "mine" end print(fs[1](4), (fs[2](4)))
 end
+do -- patterns that skip to where they can match: nothing changed, everything changed, bad ones that are never reached, and gsub in gsub.
+  local long = ("abcdefghij"):rep(30) local function g(...) local ok, a, b = pcall(string.gsub, ...) return ok and a or "error", ok and ("%d"):format(b) or "" end
+  for i = 1, 40 do
+    local out = { g(long, '[%c"\\]', "?"), g(long .. '"', '[%c"\\]', "\\%0"), g(long, "z[", ""), g(long, "j[", ""), g(long, "(((j", ""), g("x=1, y=22", "(%w+)=(%w+)", "%2=%1"), g("", "[a]", "x"), g("abc", "[a]", "x", 0), g("a.b.c", "%.", "%%"), g("((a)(b))c", "%b()", "-"), g("THE (quick) fox", "%f[%a]%a+", string.lower) }
+    out[#out + 1] = (("a-b-c"):gsub("[-]", function(c) return (("x" .. c .. "y"):gsub("[-]", "+")) end)) out[#out + 1] = tostring(("a)b"):find(")")) .. tostring(("a]b"):find("]")) .. tostring(long:find("[xyz]")) .. tostring(long:match("[h-j]+", 12)) out[#out + 1] = select("#", ("k=v"):gsub("[k]", { k = false }))
+    local n = 0 for a, b in ("k1=v1;k2=v2;;"):gmatch("([%w]+)=([%w]+)") do n = n + #a + #b end out[#out + 1] = n if i == 1 or i == 40 then print((table.concat(out, "|"):gsub(long, "L"))) end
+  end
+end
 do -- a loop made for small numbers and then entered with ones near 2^53: `c + 1 + 65537` is one sum, but `c` still has to be looked at.
   local function f(n, c, a) for i = 0, n do c = c + 1 c = c + 65537 a = a + 1 end return c, a end
   local function g(n, c, a) for i = 0, n do c = c - 1 c = c - 65537 a = a - 1 end return c, a end

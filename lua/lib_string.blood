@@ -103,9 +103,14 @@ fn Vm.s_dump(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     vm.ret_str(a, out)
 }
 
-/// Runs the matcher and turns a bad pattern into a Lua error.
-fn Vm.try_match(mut vm: Vm, mut m: Match, s: Value, p: Value, si: u64, pi: u64) -> Option<u64> fails { Throw } {
-    m.at(vm.s.view(s.bits), vm.s.view(p.bits), si, pi) catch { BadPattern { why } => fail vm.error(why) }
+/// Runs the matcher, which leaves the captures in `vm.found`, and turns a bad pattern into a Lua error.
+fn Vm.try_match(mut vm: Vm, s: Value, p: Value, si: u64, pi: u64) -> Option<u64> fails { Throw } {
+    vm.found.at(vm.s.view(s.bits), vm.s.view(p.bits), si, pi) catch { BadPattern { why } => fail vm.error(why) }
+}
+/// The first place from `si` on where pattern `p`, from `pi` on, can match in `s`; past the end if there is none, and
+/// `ANYWHERE` if any place will do. Only for a pattern that has been tried, so that its errors have come up.
+fn Vm.skip(mut vm: Vm, s: u64, p: u64, si: u64, pi: u64) -> u64 {
+    vm.starts[p & 7].skip(vm.s.view(s), vm.s.view(p), si, pi)
 }
 
 pub fn Vm.s_find(mut vm: Vm, a: Args, find: bool) -> u64 needs { Sys } fails { Throw } {
@@ -123,25 +128,29 @@ pub fn Vm.s_find(mut vm: Vm, a: Args, find: bool) -> u64 needs { Sys } fails { T
     }
     let anchor = vm.s.len(p.bits) > 0 && vm.s.view(p.bits)[0] == '^'
     let pi: u64 = if anchor { 1 } else { 0 }
-    let m = Match.new()
     let si = init
+    let any = false
     loop {
-        if vm.try_match(mut m, s, p, si, pi)? is .Some(e) {
+        if vm.try_match(s, p, si, pi)? is .Some(e) {
             let to = a.base - 1
             // The captures go over the arguments, which `s` keeps no hold on: collect nothing here.
             if find {
-                let n = m.level
-                for i in 0..n { let v = vm.capture(m, i, s, si, e)?; vm.put(to + 2 + i, v) }
+                let n = vm.found.level
+                for i in 0..n { let v = vm.capture(i, s, si, e)?; vm.put(to + 2 + i, v) }
                 vm.put(to, Value.int(si.to_i64() + 1))
                 vm.put(to + 1, Value.int(e.to_i64()))
                 return n + 2
             }
-            let n = std.num.max(m.level, 1)
-            for i in 0..n { let v = vm.capture(m, i, s, si, e)?; vm.put(to + i, v) }
+            let n = std.num.max(vm.found.level, 1)
+            for i in 0..n { let v = vm.capture(i, s, si, e)?; vm.put(to + i, v) }
             return n
         }
         si += 1
         if si > ls || anchor { return vm.ret(a, VNIL) }
+        if !any {
+            let next = vm.skip(s.bits, p.bits, si, pi)
+            if next == ANYWHERE { any = true } else if next > ls { return vm.ret(a, VNIL) } else { si = next }
+        }
     }
 }
 
@@ -174,6 +183,9 @@ pub fn Vm.gmatch_step(mut vm: Vm, f: u64, to: u64, want: u64) -> bool {
     let si = vm.ups[ui].v.bits
     let last = vm.ups[ul].v.bits
     let ls = vm.s.len(s)
+    let any = false
+    // Words are mostly one space apart: not worth a search.
+    let first = si
     while si <= ls {
         let r = vm.found.at(vm.s.view(s), vm.s.view(p), si, 0) catch { BadPattern { .. } => return false }
         if r is .Some(e) && e != last {
@@ -198,6 +210,7 @@ pub fn Vm.gmatch_step(mut vm: Vm, f: u64, to: u64, want: u64) -> bool {
             return true
         }
         si += 1
+        if !any && si > first + 1 { let next = vm.skip(s, p, si, 0); if next == ANYWHERE { any = true } else { si = next } }
     }
     vm.ups[ui].v.bits = ls + 1
     for i in 0..want { vm.put(to + i, VNIL) }
@@ -209,18 +222,19 @@ fn Vm.s_gmatch_next(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let p = vm.own(1)
     let si = vm.own(2).as_int().to_u64()
     let last = vm.own(3).as_int()
-    let m = Match.new()
     let ls = vm.s.len(s.bits)
+    let any = false
     while si <= ls {
-        if vm.try_match(mut m, s, p, si, 0)? is .Some(e) && e.to_i64() != last {
+        if vm.try_match(s, p, si, 0)? is .Some(e) && e.to_i64() != last {
             let (next, end) = vm.after_match(si, e)
             vm.set_own(2, Value.int(next.to_i64()))
             vm.set_own(3, Value.int(end))
-            let n = std.num.max(m.level, 1)
-            for i in 0..n { let v = vm.capture(m, i, s, si, e)?; vm.put(a.base - 1 + i, v) }
+            let n = std.num.max(vm.found.level, 1)
+            for i in 0..n { let v = vm.capture(i, s, si, e)?; vm.put(a.base - 1 + i, v) }
             return n
         }
         si += 1
+        if !any { let next = vm.skip(s.bits, p.bits, si, 0); if next == ANYWHERE { any = true } else { si = next } }
     }
     vm.set_own(2, Value.int(ls.to_i64() + 1))
     vm.ret(a, VNIL)
@@ -236,8 +250,11 @@ fn Vm.s_gsub(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let max = vm.opt_int(a, 4, ls.to_i64() + 1)?
     let anchor = vm.s.len(p.bits) > 0 && vm.s.view(p.bits)[0] == '^'
     let pi: u64 = if anchor { 1 } else { 0 }
-    let out = std.bytes.Bytes.new()
-    let m = Match.new()
+    let out = std.mem.take(mut vm.spare)
+    out.clear()
+    // How much of `s` is in `out`, which gets nothing until there is a change.
+    let done: u64 = 0
+    let any = false
     let si: u64 = 0
     let last: i64 = -1
     let n: i64 = 0
@@ -245,51 +262,61 @@ fn Vm.s_gsub(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     // A replacement without `%` is copied as it is.
     let literal = r.tag == STR && std.bytes.find_byte_opt(vm.s.view(r.bits), '%') is .None
     while n < max {
-        if vm.try_match(mut m, s, p, si, pi)? is .Some(e) && e.to_i64() != last {
+        if vm.try_match(s, p, si, pi)? is .Some(e) && e.to_i64() != last {
             vm.fits(out.len(), vm.x.top)?
             n += 1
-            if literal { out.push_bytes(vm.s.view(r.bits)); changed = true }
-            else if r.tag == STR { vm.expand(mut out, m, s, r, si, e)?; changed = true }
-            else {
+            if r.tag == STR {
+                if !changed { out.reserve(ls + 32); changed = true }
+                out.push_bytes(vm.s.view(s.bits)[done..si])
+                done = e
+                if literal { out.push_bytes(vm.s.view(r.bits)) } else { vm.expand(mut out, s, r, si, e)? }
+            } else {
                 let v = VNIL
                 if r.tag == TAB {
-                    let k = vm.capture(m, 0, s, si, e)?
+                    let k = vm.capture(0, s, si, e)?
                     v = vm.get(r, k)?
                 } else {
                     let q = vm.x.top
                     vm.ensure(q)?
                     vm.put(q, r)
-                    let c = std.num.max(m.level, 1)
-                    for i in 0..c { let w = vm.capture(m, i, s, si, e)?; vm.put(q + 1 + i, w) }
+                    let c = std.num.max(vm.found.level, 1)
+                    for i in 0..c { let w = vm.capture(i, s, si, e)?; vm.put(q + 1 + i, w) }
                     let _ = vm.call_at(q, c, 1)?
                     v = vm.at(q)
                 }
-                if v.falsy() { out.push_bytes(vm.s.view(s.bits)[si..e]) }
-                else if v.tag == STR { out.push_bytes(vm.s.view(v.bits)); changed = true }
-                else if v.is_num() { push_num(mut out, v, vm.mode); changed = true }
-                else { let t = vm.type_of(v); fail vm.error("invalid replacement value (a $t)") }
+                if !v.falsy() {
+                    if v.tag != STR && !v.is_num() { let t = vm.type_of(v); fail vm.error("invalid replacement value (a $t)") }
+                    changed = true
+                    out.push_bytes(vm.s.view(s.bits)[done..si])
+                    done = e
+                    if v.tag == STR { out.push_bytes(vm.s.view(v.bits)) } else { push_num(mut out, v, vm.mode) }
+                }
             }
             let (next, end) = vm.after_match(si, e)
             if next > ls { break }
-            if next > e { out.push_byte(vm.s.view(s.bits)[e]) }
             si = next
             last = end
         } else if si < ls {
-            out.push_byte(vm.s.view(s.bits)[si])
             si += 1
+            if !any && !anchor {
+                let next = vm.skip(s.bits, p.bits, si, pi)
+                if next == ANYWHERE { any = true } else if next > ls { break } else { si = next }
+            }
         } else {
             break
         }
         if anchor { break }
     }
-    if !changed { return vm.ret2(a, s, Value.int(n)) }
-    out.push_bytes(vm.s.view(s.bits)[si..ls])
+    if !changed { vm.spare = move out; return vm.ret2(a, s, Value.int(n)) }
+    out.push_bytes(vm.s.view(s.bits)[done..ls])
     let v = vm.str(out)
+    // No more than that is kept for the next one.
+    if out.len() <= 4096 { vm.spare = move out }
     vm.ret2(a, v, Value.int(n))
 }
 
 /// Appends replacement string `r` with its `%0` to `%9` filled in.
-fn Vm.expand(mut vm: Vm, mut out: std.bytes.Bytes, m: Match, s: Value, r: Value, si: u64, e: u64) fails { Throw } {
+fn Vm.expand(mut vm: Vm, mut out: std.bytes.Bytes, s: Value, r: Value, si: u64, e: u64) fails { Throw } {
     let n = vm.s.len(r.bits)
     let i: u64 = 0
     while i < n {
@@ -302,8 +329,8 @@ fn Vm.expand(mut vm: Vm, mut out: std.bytes.Bytes, m: Match, s: Value, r: Value,
         else if d == '0' { out.push_bytes(vm.s.view(s.bits)[si..e]) }
         else if is_digit(d) {
             let k = (d - '1').to_u64()
-            if k >= m.level && k != 0 { fail vm.error("invalid capture index %${k + 1} in replacement string") }
-            let v = vm.capture(m, k, s, si, e)?
+            if k >= vm.found.level && k != 0 { fail vm.error("invalid capture index %${k + 1} in replacement string") }
+            let v = vm.capture(k, s, si, e)?
             if v.tag == STR { out.push_bytes(vm.s.view(v.bits)) } else { push_num(mut out, v, vm.mode) }
         } else if vm.mode.old { out.push_byte(d) } else { fail vm.error("invalid use of '%' in replacement string") }
     }

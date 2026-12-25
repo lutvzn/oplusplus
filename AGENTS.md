@@ -280,6 +280,14 @@ result (`single`). words 1.27x, rx 1.25x, inspect 1.11x, others up to 1.08x
 `find`, `gsub`, `gmatch`, `format`, `match`, whose code is in Blood; `insert`
 when a list has to grow, `tostring` of tables, `next`, `concat`, `sort`.
 
+Patterns (`gsub` was 27% of JSON's time and 30% of the CSV reader's): every search tried the whole matcher at each
+character, as LuaJIT and Lua do too. After the first miss `Vm.skip` now goes to the next byte that the pattern can start
+with (`Start` in `lua/pattern.blood`; sets get a table of 256 bits once they come up again). `find`, `match`, `gmatch` and
+`gsub` use it. The first try is always the whole matcher, so bad patterns give the same errors. `gsub` copies what is between
+matches in one go, makes nothing if nothing changes, and keeps its buffer and the captures (`vm.spare`, `vm.found`) for the next
+call. 100 characters without a match: 1,039 to 78 ns (LuaJIT 406), with a set 2,330 to 201 (1,522). JSON, penlight and inspect
+1.1x, CSV, serpent and fennel 1.03 to 1.07x. Left: short calls, 70 ns for an empty string against LuaJIT's 45.
+
 A wrong result from `79a8c82` on, found by a random program: `c + 1` then `+ 65537` is made one sum, which counts on the look at
 `c` that comes with `c + 1` (`k` = 5). If nothing else read `c + 1`, `Out.one` left out the look too, and sums past 2^53 were not
 rounded. Only in the old modes. An instruction with a way out must not be left out because its result is not needed.

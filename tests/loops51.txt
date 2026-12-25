@@ -473,6 +473,8 @@ WWW30000	FFFFF29957
 5	n
 5
 mine	mine!
+L|L\"|L|error|abcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghi|1=x, 22=y||abc|a%b%c|-c|the (quick) fox|3|ax+ybx+yc|22nilhij|2|8
+L|L\"|L|error|abcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghiabcdefghi|1=x, 22=y||abc|a%b%c|-c|the (quick) fox|3|ax+ybx+yc|22nilhij|2|8
 9007199264636928 1000000000000151
 -9007199264636928 -1000000000000151
 9007199264566940 1000000000000151

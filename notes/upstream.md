@@ -48,6 +48,19 @@ print(n, os.clock() - c, collectgarbage("count") - mem)
 
 **New for #606:** a real program that gets 9 times as slow, that `string.find` does it too, and the way around it.
 
+## LuaJIT: a replaced `__index` function is sometimes not used
+
+State: not reported, no small example yet.
+Version: `b82d612f` (28 November 2026), x86-64 Linux.
+
+`tests/loops51.lua`, in "methods of files", replaces `__index` of the files' metatable between two hot loops that call `f:extra(2)`.
+In about 1 of 10 runs LuaJIT prints 2403, 2803 and 3401 instead of 2600, 3000 and 3598: 197 of 200 calls in the second loop seem
+to give what the old method gave (6, not 7). It has not happened with `-joff` in 200 runs. That part of the file alone, and a small
+program that does the same, were right in 400 and 1,000 runs, so it depends on what was compiled before, or on addresses.
+
+Guess: a trace keeps the method that it found by the old `__index`. Not checked. Next: take parts out of the file until it stops.
+When making `tests/loops51.txt` anew, look at the difference: one of ten is wrong.
+
 ## Blood: a list that grows past 32 MB is copied
 
 Version: measured with 0.0.22. 0.0.23 still changes the setting, according to #6020. Linux with glibc.
