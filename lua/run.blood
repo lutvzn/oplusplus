@@ -855,6 +855,13 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                             }
                             if vm.s.fresh > vm.s.limit || vm.t.fresh > vm.t.limit { vm.collect_at((if want < 0 { vm.x.top } else { func + want.to_u64() }))? }
                             if vm.x.hmask != 0 { vm.x.frames[fi].pc = pc.to_u32(); if vm.x.hmask & 2 != 0 { let p = vm.pend; vm.hook_native(b"return", p, nr)? }; break }
+                            // Machine code is entered above.
+                            if seen != 0 && vm.jc[JC_STOP] == 0 {
+                                r = vm.x.stk.items.slice_mut(base, base + 256)
+                                code = vm.code.items.slice(0, std.num.min(seen, vm.code.len()))
+                                ks = vm.k.items.slice(0, vm.k.len())
+                                continue
+                            }
                             keep = true
                             break
                         }
@@ -1034,6 +1041,21 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                                 }
                                 continue
                             }
+                        }
+                    }
+                    if f.tag == FN && !hk && vm.clos[f.bits].proto == (NATIVE | N_GMATCH) {
+                        let seen = code.len()
+                        let done = vm.gmatch_step(f.bits, func, i_c(i))
+                        r = vm.x.stk.items.slice_mut(base, base + 256)
+                        code = vm.code.items.slice(0, seen)
+                        ks = vm.k.items.slice(0, vm.k.len())
+                        if done {
+                            if vm.s.fresh > vm.s.limit || vm.t.fresh > vm.t.limit {
+                                vm.x.frames[fi].pc = pc.to_u32()
+                                vm.collect_at(func + i_c(i))?
+                                break
+                            }
+                            continue
                         }
                     }
                     if f.tag == NAT && f.bits == N_NEXT.to_u64() && r[(a + 1) & 255].tag == TAB && !hk {

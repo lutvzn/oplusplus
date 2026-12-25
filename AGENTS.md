@@ -241,6 +241,18 @@ never compiled. Now also for a variable above 0, and `//` too (`OP_MOD` in
 constants showed the gain (102 to 48 ms) before any code was written. Not
 recorded: a divisor below 0.
 
+The word counter (0.55x, now 0.66x) spends its time in calls of built-in functions,
+not in patterns or in anything that loops could record: LuaJIT takes 34 ms,
+and only 41 without its compiler. `need_any`, `need_str` and `need_func` gave the argument
+back through memory, written in two parts and read as one, for which the
+processor waits at each argument. They are always in place now: `rawequal` went
+from 31 to 21 ns (LuaJIT's interpreter: 11). `gmatch` loops take a round without
+a call (`Vm.gmatch_step`, 64 to 36 ns), classes such as `%a` are looked up in a
+table, and `upper` makes no buffer. The CSV reader got 1.17x, lustache 1.05x.
+Look for the same waits elsewhere: in `perf annotate`, a 16-byte load right after
+a call that is hot. Left: calls from machine code go back to the interpreter
+each time, `find` and `next` gained little, and `Match.new` clears 512 bytes.
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in

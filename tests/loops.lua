@@ -1463,3 +1463,19 @@ do -- `//` by a variable.
   for i = 1, 400 do local d = i % 9 - 4 if d ~= 0 then h = (h * 31 + i // d + -i // d + math.mininteger % d + math.mininteger // d % 1009) % 1000003 end end print(h)
   print(pcall(function() local d, s = 40, 0 for i = 1, 100 do d = d - (i > 60 and 1 or 0) s = s + i // d end return s end) == false)
 end
+do -- loops over `gmatch`: captures, positions, empty matches, more or fewer variables, errors, breaks, collections, two at once.
+  local function all(s, p) local r = {} for a, b, c in s:gmatch(p) do r[#r + 1] = tostring(a) .. "," .. tostring(b) .. "," .. tostring(c) end return #r .. ":" .. table.concat(r, ";"):gsub("%z", "<0>") end
+  for r = 1, 60 do local last = r == 60
+    for _, c in ipairs { { "a=1, b=22", "(%w+)=(%w+)" }, { "one two", "()%a+()" }, { "abc", "" }, { "abc", "x*" }, { "", "" }, { "", "a" }, { "hello", "((l)(l))" }, { "x\0y\0", "%z" }, { "THE (quick) fox", "%((%a+)%)" }, { "aXbX", "(.-)X" }, { "[[a]] [b]", "%b[]" }, { "THE quick", "%f[%a]%a+" }, { "k1 k2", "k(%d)" } } do
+      local x = all(c[1], c[2]) if last then print(x) end end end
+  for _, p in ipairs { "(", "%", "[a", "(()", "a)" } do for r = 1, 30 do local ok, e = pcall(function() for x in ("aab"):gmatch(p) do end end) if r == 30 then print(ok, (tostring(e):gsub("^.-:%d+: ", ""))) end end end
+  local it, n = ("a b c d e"):gmatch("%a"), 0 for x in it do n = n + 1 if n == 2 then break end end print(n) for x in it do n = n * 10 + #x end print(n)
+  local s, h = ("word1 word22 w "):rep(300), 0 for r = 1, 20 do for a in s:gmatch("%a+%d*") do local t = { a .. r } for b in a:gmatch("%d") do h = (h * 31 + #t[1] + b) % 1000003 end end end print(h)
+  local function go(s) for w in s:gmatch("%a+") do coroutine.yield(w) end return "end" end local c, o = coroutine.wrap(go), {} for i = 1, 4 do o[i] = c("ab cd ef") end print(table.concat(o, " "))
+  local s = 0 for i = 1, 300 do for w in ("7 8"):gmatch("%d") do local f = function() return w end s = s + f() end end print(s)
+end
+do -- each byte against each class of a pattern, alone, repeated and in a set; `upper` and `lower`.
+  local h = 0 for c = 0, 255 do local s = string.char(c):rep(3) .. "a1 " for l = 1, 255 do local L = string.char(l) if L:match("[acdglpsuwxACDGLPSUWX%p]") and not L:match("[%[%]^-]") then
+    for _, p in ipairs { "^%" .. L .. "+", "^[%" .. L .. "]*", "^%" .. L .. "-1" } do local a, b = s:find(p) h = (h * 31 + (a or 7) * 5 + (b or 3)) % 1000003 end end end end print(("%d"):format(h))
+  local all = {} for i = 0, 255 do all[#all + 1] = string.char(i) end all = table.concat(all) local u, l, x = all:upper(), all:lower(), 0 for i = 1, 256 do x = (x * 31 + u:byte(i) * 3 + l:byte(i)) % 1000003 end print(("%d"):format(x), #u, #l)
+end

@@ -75,11 +75,15 @@ pub fn Vm.need_table(mut vm: Vm, a: Args, i: u64) -> u64 fails { Throw } {
     if v.tag != TAB { fail vm.arg_type_error(a, i, "table") }
     v.bits
 }
+/// Always in place, like `need_func` and `need_str`: a value that comes back through memory is written in two parts
+/// and read as one, for which the processor waits.
+@inline(always)
 pub fn Vm.need_any(mut vm: Vm, a: Args, i: u64) -> Value fails { Throw } {
     let v = vm.arg(a, i)
     if v.tag == ABSENT { fail vm.arg_error(i, "value expected") }
     v
 }
+@inline(always)
 pub fn Vm.need_func(mut vm: Vm, a: Args, i: u64) -> Value fails { Throw } {
     let v = vm.arg(a, i)
     if !v.is_func() { fail vm.arg_type_error(a, i, "function") }
@@ -107,11 +111,14 @@ pub fn Vm.need_num(mut vm: Vm, a: Args, i: u64) -> f64 fails { Throw } {
     to_float(n)
 }
 /// A string argument; a number becomes one, in its slot too, so the new string stays alive.
-@inline
+@inline(always)
 pub fn Vm.need_str(mut vm: Vm, a: Args, i: u64) -> Value fails { Throw } {
     let v = vm.arg(a, i)
-    if v.tag == STR { return v }
-    let s = vm.to_str(v)
+    if v.tag == STR { v } else { vm.make_str(a, i)? }
+}
+@inline(never)
+fn Vm.make_str(mut vm: Vm, a: Args, i: u64) -> Value fails { Throw } {
+    let s = vm.to_str(vm.arg(a, i))
     if s.is_nil() { fail vm.arg_type_error(a, i, "string") }
     vm.put(a.base + i - 1, s)
     s

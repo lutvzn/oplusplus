@@ -3,8 +3,8 @@ namespace opp
 
 pub struct BadPattern { pub why: str }
 
-priv const OPEN: i64 = -1
-priv const POSITION: i64 = -2
+pub const OPEN: i64 = -1
+pub const POSITION: i64 = -2
 
 /// The captures of one match.
 @derive(Copy)
@@ -91,8 +91,7 @@ priv fn Match.go(mut m: Match, s: [u8], p: [u8], si0: u64, pi0: u64) -> Option<u
                     if si < s.len() && one(s[si], p, pi, ep) { si += 1 } else { return .None }
                 }
             }
-            let i: u64 = 0
-            while si + i < s.len() && one(s[si + i], p, pi, ep) { i += 1 }
+            let i = run_of(s, p, si, pi, ep)
             let low: u64 = if suffix == '+' { 1 } else { 0 }
             if i < low { return .None }
             // Nothing follows: the longest run is the match.
@@ -173,23 +172,49 @@ priv fn one(c: u8, p: [u8], pi: u64, ep: u64) -> bool {
     }
 }
 
+/// The classes of each byte, a bit for each: a, c, d, g, l, u, p, s from the lowest on.
+priv const KINDS_OF: [u8; 256] = [
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 130, 130, 130, 130, 130, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    128, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72, 72,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 72, 72, 72, 72, 72, 72,
+    72, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41,
+    41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 72, 72, 72, 72, 72,
+    72, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25,
+    25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 72, 72, 72, 72, 2,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+]
+
+/// The bits in `KINDS_OF` for the class with letter `cl`, 0 if it has none.
+priv fn class_bits(cl: u8) -> u8 {
+    match cl | 0x20 { 'a' => 1, 'c' => 2, 'd' => 4, 'g' => 8, 'l' => 16, 'u' => 32, 'p' => 64, 's' => 128, 'w' => 5, _ => 0 }
+}
+
 priv fn in_class(c: u8, cl: u8) -> bool {
-    let r = match cl | 0x20 {
-        'a' => is_alpha(c),
-        'c' => c < 32 || c == 127,
-        'd' => is_digit(c),
-        'g' => c > 32 && c < 127,
-        'l' => c >= 'a' && c <= 'z',
-        'p' => c > 32 && c < 127 && !is_alpha(c) && !is_digit(c),
-        's' => is_space(c),
-        'u' => c >= 'A' && c <= 'Z',
-        'w' => is_alpha(c) || is_digit(c),
-        'x' => hex_val(c) != 99,
-        'z' => c == 0,
-        _ => return cl == c,
-    }
     if !is_alpha(cl) { return cl == c }
+    let bits = class_bits(cl)
+    let r = if bits != 0 { KINDS_OF[c.to_u64()] & bits != 0 } else {
+        match cl | 0x20 { 'x' => hex_val(c) != 99, 'z' => c == 0, _ => return cl == c }
+    }
     if cl >= 'a' { r } else { !r }
+}
+
+/// How many bytes from `si` on the single-character class at `pi` takes.
+priv fn run_of(s: [u8], p: [u8], si: u64, pi: u64, ep: u64) -> u64 {
+    let i = si
+    let bits: u8 = if p[pi] == '%' && is_alpha(p[pi + 1]) { class_bits(p[pi + 1]) } else { 0 }
+    if bits != 0 {
+        let yes = p[pi + 1] >= 'a'
+        while i < s.len() && (KINDS_OF[s[i].to_u64()] & bits != 0) == yes { i += 1 }
+    } else { while i < s.len() && one(s[i], p, pi, ep) { i += 1 } }
+    i - si
 }
 
 /// Whether the set from `[` at `pi0` to `]` at `end` holds `c`.

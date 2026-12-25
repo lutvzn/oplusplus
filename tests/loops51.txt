@@ -379,3 +379,28 @@ false
 25230
 700.0
 249	300
+2:a,1,nil;b,22,nil
+2:1,4,nil;5,8,nil
+4:,nil,nil;,nil,nil;,nil,nil;,nil,nil
+4:,nil,nil;,nil,nil;,nil,nil;,nil,nil
+1:,nil,nil
+0:
+1:ll,l,l
+2:<0>,nil,nil;<0>,nil,nil
+1:quick,nil,nil
+2:a,nil,nil;b,nil,nil
+2:[[a]],nil,nil;[b],nil,nil
+2:THE,nil,nil;quick,nil,nil
+2:1,nil,nil;2,nil,nil
+false	unfinished capture
+false	malformed pattern (ends with '%')
+false	malformed pattern (missing ']')
+false	unfinished capture
+false	invalid pattern capture
+2
+2111
+260671
+ab cd ef end
+4500
+99930
+913132	256	256

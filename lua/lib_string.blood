@@ -46,15 +46,13 @@ fn Vm.s_char(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
 
 fn Vm.s_case(mut vm: Vm, a: Args, up: bool) -> u64 needs { Sys } fails { Throw } {
     let s = vm.need_str(a, 1)?
-    let d = Vec.filled<u8>(vm.s.len(s.bits), 0)
-    let src = vm.s.view(s.bits)
     let from: u8 = if up { 'a' } else { 'A' }
-    for i in 0..d.len() {
-        let c = src[i]
-        d[i] = if c >= from && c <= from + 25 { c ^ 32 } else { c }
-    }
     vm.buf.clear()
-    vm.buf.push_bytes(d)
+    vm.buf.push_bytes(vm.s.view(s.bits))
+    for i in 0..vm.buf.len() {
+        let c = vm.buf.byte(i)
+        if c >= from && c <= from + 25 { vm.buf.set(i, c ^ 32) }
+    }
     vm.ret_buf(a)
 }
 
@@ -154,6 +152,48 @@ fn Vm.s_gmatch(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     // Its own values: the strings, the next position and the end of the last match.
     let f = vm.native_closure(N_GMATCH, [s, p, Value.int(init.to_i64()), Value.int(-1)])
     vm.ret(a, f)
+}
+
+/// The next round of a loop over `gmatch` iterator `f`, with `want` results from stack slot `to` on: what
+/// `s_gmatch_next` does, without a call. If false nothing has changed, and the call has to do it, errors too.
+@inline(never)
+pub fn Vm.gmatch_step(mut vm: Vm, f: u64, to: u64, want: u64) -> bool {
+    let ups = vm.clos[f].up
+    let (us, up, ui, ul) = (ups[0], ups[1], ups[2], ups[3])
+    if vm.ups[ui].fixed || vm.ups[ul].fixed || vm.ups[ui].v.tag != INT || vm.ups[ul].v.tag != INT { return false }
+    let s = vm.ups[us].v.bits
+    let p = vm.ups[up].v.bits
+    if vm.ups[us].v.tag != STR || vm.ups[up].v.tag != STR { return false }
+    let si = vm.ups[ui].v.bits
+    let last = vm.ups[ul].v.bits
+    let ls = vm.s.len(s)
+    while si <= ls {
+        let r = vm.found.at(vm.s.view(s), vm.s.view(p), si, 0) catch { BadPattern { .. } => return false }
+        if r is .Some(e) && e != last {
+            let n = std.num.max(vm.found.level, 1)
+            for i in 0..vm.found.level { if vm.found.len[i] == OPEN { return false } }
+            for i in 0..want {
+                if i >= n { vm.x.stk[to + i].tag = NIL; vm.x.stk[to + i].bits = 0; continue }
+                let from = si
+                let end = e
+                if vm.found.level != 0 {
+                    from = vm.found.from[i]
+                    if vm.found.len[i] == POSITION { vm.x.stk[to + i].tag = INT; vm.x.stk[to + i].bits = from + 1; continue }
+                    end = from + vm.found.len[i].to_u64()
+                }
+                let v = vm.s.substring(mut vm.buf, s, from, end)
+                vm.x.stk[to + i].tag = STR
+                vm.x.stk[to + i].bits = v.bits
+            }
+            vm.ups[ui].v.bits = e
+            vm.ups[ul].v.bits = e
+            return true
+        }
+        si += 1
+    }
+    vm.ups[ui].v.bits = ls + 1
+    for i in 0..want { vm.put(to + i, VNIL) }
+    true
 }
 
 fn Vm.s_gmatch_next(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {

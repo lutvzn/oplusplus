@@ -324,6 +324,8 @@ pub struct Vm {
     pub overflow: bool
     pub mm: [u32; 32]
     pub buf: std.bytes.Bytes
+    /// For `gmatch_step`: making a new one takes longer than most matches.
+    pub found: Match
     pub protos: Vec<Proto>
     pub free_uds: Vec<u32>
     pub free_thrs: Vec<u32>
@@ -414,6 +416,7 @@ pub fn Vm.blank(stack: u64) -> Vm {
         mm: [0; 32]
         basemeta: [0; 12]
         buf: std.bytes.Bytes.new()
+        found: Match.new()
         protos: [], thrs: [], uds: []
         free_clos: [], free_ups: [], free_uds: [], free_thrs: [], lent: Vec.filled<u32>(64, 0), lender: 0, free_protos: [], free_code: [], free_k: [], free_info: [], info: [], ties: [], free_ties: []
         globals: 0, registry: 0, loaded: 0
