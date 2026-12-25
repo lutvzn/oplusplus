@@ -1392,6 +1392,8 @@ priv struct Inl {
     exact: bool
     ups: Vec<Value>
     tail: bool
+    /// The one whose code has the call. For a tail call that is not `up`.
+    from: u64
 }
 
 // Changing the bytecode before it is compiled.
@@ -1535,9 +1537,10 @@ priv fn Vm.paste_call(mut vm: Vm, mut s: Gen, mut d: Draft, f: Value, c: u64, a:
     while x != 0 {
         if s.inl[x].proto == which && which != s.proto { return false }
         depth += 1
-        x = s.inl[x].up
+        x = s.inl[x].from
     }
-    if depth > PASTE_DEPTH { return false }
+    // Nothing would stop a function that ends with a call of itself.
+    if depth > PASTE_DEPTH || (tail && which == s.proto) { return false }
     let ties = vm.ties_of(s.proto)
     let (size, count, marks) = (d.code.len(), s.inl.len(), vm.ties[ties].pasted.len())
     let ks: Vec<Value> = []
@@ -1551,7 +1554,7 @@ priv fn Vm.paste_call(mut vm: Vm, mut s: Gen, mut d: Draft, f: Value, c: u64, a:
     let n = i_b(c) - 1
     let one = Inl {
         up, at: s.inl[up].first + orig, a: to, n, want: i_c(c).to_i64() - 1, proto: which, first: h.code.to_u64(), kb: h.k.to_u64()
-        cl: f.bits, exact, ups: ups.clone(), tail
+        cl: f.bits, exact, ups: ups.clone(), tail, from: up
     }
     if tail { one.up = s.inl[up].up; one.at = s.inl[up].at; one.want = s.inl[up].want }
     let want = one.want
@@ -1902,7 +1905,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
     for f in 0..12 { gen.libm[f] = vm.libm_at(f) }
     for i in 0..n { gen.code.push(vm.code[gen.first + i]); gen.redone.push(vm.code[gen.first + i]); gen.orig.push(i); gen.way_in.push(true); gen.call.push(0); gen.was.push(NO_VALUES) }
     // The function itself.
-    gen.inl.push(Inl { up: 0, at: 0, a: 0, n: 0, want: 0, proto: p, first: gen.first, kb: 0, cl, exact: true, ups: [], tail: false })
+    gen.inl.push(Inl { up: 0, at: 0, a: 0, n: 0, want: 0, proto: p, first: gen.first, kb: 0, cl, exact: true, ups: [], tail: false, from: 0 })
     for i in 0..h.nk.to_u64() { gen.ks.push(vm.k[h.k.to_u64() + i]) }
     for i in 0..256 { gen.seen.push(vm.x.stk[base + i]) }
     for i in 0..vm.clos[cl].up.len() { let u = vm.clos[cl].up[i]; gen.upvals.push(vm.get_up(u)) }

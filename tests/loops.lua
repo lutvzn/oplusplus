@@ -542,3 +542,22 @@ do
   end
   print(ok, v, s, seen > 0, coroutine.status(co))
 end
+
+-- Whole-number keys that move from the hash part to the array part leave their old place behind.
+do
+  local function count(t) local c = 0 for _ in pairs(t) do c = c + 1 end return c end
+  local function slow(t) local c, k = 0, next(t) while k ~= nil do c = c + 1 k = next(t, k) end return c end
+  for i = 1, 300 do
+    local a, b = {}, {}
+    for _, k in ipairs { 13, 10, 11, 4, 7 } do a[k] = k end
+    for _, k in ipairs { 2, 3, 6, 1 } do b[k] = k end
+    assert(count(a) == 5 and slow(a) == 5) assert(count(b) == 4 and slow(b) == 4)
+  end
+  local seed = 1
+  local function r(n) seed = (seed * 16807) % 2147483647 return seed % n + 1 end
+  for i = 1, 20000 do
+    local t = {}
+    for _ = 1, r(8) do local v = r(3) t[r(15)] = v == 1 and .5 or v == 2 and 1 or nil end
+    assert(count(t) == slow(t))
+  end
+end

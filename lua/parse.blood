@@ -1222,7 +1222,9 @@ priv fn Comp.return_list(mut c: Comp, mut e: Exp, n0: i64) fails { Refused } {
 priv fn Comp.label_stat(mut c: Comp, name: u32, line: i64) fails { Refused } {
     c.need(TK_DBCOLON)?
     while c.t.t == 59 || c.t.t == TK_DBCOLON { c.statement()? }
-    if c.find_label(name, c.f.first_label) is .Some(i) {
+    // LuaJIT lets a block have a label that one around it has too.
+    if c.find_label(name, if c.mode.binary { c.f.blocks[c.f.blocks.len() - 1].first_label } else { c.f.first_label }) is .Some(i) {
+        if c.mode.binary { fail c.semantic("duplicate label '${c.show(name)}'") }
         fail c.semantic("label '${c.show(name)}' already defined on line ${c.labels[i].line}")
     }
     c.new_label(name, line, c.block_follow(false))

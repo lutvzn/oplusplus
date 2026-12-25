@@ -434,7 +434,7 @@ pub fn Vm.io(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails { Throw } 
             if a.n < 2 { vm.x.top = a.base + 1 }
             vm.put(a.base, v)
             let f = vm.lines_iter(a, v, own)?
-            if own { let n = vm.ret3(a, f, VNIL, VNIL); vm.put(a.base + 2, v); n + 1 } else { vm.ret(a, f) }
+            if own && !vm.mode.old { let n = vm.ret3(a, f, VNIL, VNIL); vm.put(a.base + 2, v); n + 1 } else { vm.ret(a, f) }
         }
         4 => {
             let s = vm.need_str(a, 1)?

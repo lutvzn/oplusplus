@@ -41,9 +41,20 @@ fn Vm.find_local(mut vm: Vm, thr: u32, i: u64, n: i64) -> Option<(u32, u64)> {
     .Some((vm.s.intern(if f.kind == K_LUA { "(temporary)" } else { "(C temporary)" }), at))
 }
 
+/// The older versions have no upvalue `_ENV`: its number in `f` if there is one that programs may not see, or 0.
+fn Vm.hidden_env(vm: Vm, f: Value) -> i64 {
+    if !vm.mode.old || f.tag != FN || vm.clos[f.bits].proto >= NATIVE || vm.built_in(vm.x.frames[vm.x.frames.len() - 1]) { return 0 }
+    let p = vm.protos[vm.clos[f.bits].proto]
+    for i in 0..p.nups.to_u64() { if std.bytes.eq(vm.s.view(vm.desc(p, i).name.to_u64()), b"_ENV") { return i.to_i64() + 1 } }
+    0
+}
+
 /// Upvalue `n` of function `f`: its name's id (0 for an unnamed one) and the upvalue.
 fn Vm.find_up(vm: Vm, f: Value, n: i64) -> Option<(u32, u32)> {
-    if f.tag != FN || n < 1 || n.to_u64() > vm.clos[f.bits].up.len() { return .None }
+    if f.tag != FN || n < 1 { return .None }
+    let env = vm.hidden_env(f)
+    let n = if env != 0 && n >= env { n + 1 } else { n }
+    if n.to_u64() > vm.clos[f.bits].up.len() { return .None }
     let p = vm.clos[f.bits].proto
     let name: u32 = if p >= NATIVE { 0 } else { vm.desc(vm.protos[p], (n - 1).to_u64()).name }
     .Some((name, vm.clos[f.bits].up[(n - 1).to_u64()]))
@@ -54,7 +65,8 @@ fn Vm.need_up(mut vm: Vm, a: Args, fi: u64, ni: u64) -> u64 fails { Throw } {
     let f = vm.need_func(a, fi)?
     if vm.find_up(f, n) is .None { fail vm.arg_error(ni, "invalid upvalue index") }
     if vm.clos[f.bits].proto >= NATIVE { fail vm.arg_error(fi, "Lua function expected") }
-    (n - 1).to_u64()
+    let env = vm.hidden_env(f)
+    (if env != 0 && n >= env { n } else { n - 1 }).to_u64()
 }
 
 fn Vm.getinfo(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
@@ -72,7 +84,7 @@ fn Vm.getinfo(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     }
     for i in 0..o.len() { if std.bytes.find_byte_opt(b"SlnrutLf", o.byte(i)) is .None { fail vm.arg_error(d + 2, "invalid option") } }
     let p: u32 = if func.tag == FN { vm.clos[func.bits].proto } else { NATIVE }
-    let lua = p < NATIVE
+    let lua = p < NATIVE && !vm.of_library(p)
     let f: Option<Frame> = if at is .Some(i) { .Some(vm.frame(thr, i)) } else { .None }
     let r = vm.t.alloc().to_u64()
     // Keeps the function alive after the results replace the arguments.
@@ -95,11 +107,11 @@ fn Vm.getinfo(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
             }
             'l' => {
                 let line: i64 = -1
-                if f is .Some(x) && x.kind == K_LUA { line = vm.line_of(x) }
+                if lua && f is .Some(x) && x.kind == K_LUA { line = vm.line_of(x) }
                 vm.set_field(r, "currentline", Value.int(line))
             }
             'u' => {
-                vm.set_field(r, "nups", Value.int(if func.tag == FN { vm.clos[func.bits].up.len().to_i64() } else { 0 }))
+                vm.set_field(r, "nups", Value.int(if func.tag == FN { vm.clos[func.bits].up.len().to_i64() - (if vm.hidden_env(func) != 0 { 1 } else { 0 }) } else { 0 }))
                 vm.set_field(r, "nparams", Value.int(if lua { vm.hot[p].params.to_i64() } else { 0 }))
                 vm.set_field(r, "isvararg", Value.bool(!lua || vm.hot[p].flags & F_VARARG != 0))
             }

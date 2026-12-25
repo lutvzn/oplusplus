@@ -180,7 +180,7 @@ pub fn Vm.len_of(mut vm: Vm, v: Value) -> i64 needs { Sys } fails { Throw } {
         if v.tag == STR { return vm.s.len(v.bits).to_i64() }
         fail vm.type_error(v, "get length of", -1)
     }
-    let r = vm.call1(m, v, v)?
+    let r = vm.call1(m, v, if vm.mode.old { VNIL } else { v })?
     if vm.to_int(r) is .Some(i) { return i }
     fail vm.error("object length is not an integer")
 }
@@ -275,7 +275,7 @@ pub fn Vm.length(mut vm: Vm, v: Value, dst: u64, reg: i64) needs { Sys } fails {
         if v.tag == TAB { vm.put(dst, Value.int(vm.t.v[v.bits].len().to_i64())); return }
         fail vm.type_error(v, "get length of", reg)
     }
-    vm.call_meta(m, v, v, C_STORE, dst.to_u32(), 0)?
+    vm.call_meta(m, v, if vm.mode.old { VNIL } else { v }, C_STORE, dst.to_u32(), 0)?
 }
 
 /// Concatenates slots `at` to `at + n` into slot `at`, from the right.
@@ -453,7 +453,12 @@ fn Vm.float_loop(mut vm: Vm, a: u64) -> bool fails { Throw } {
 pub fn Vm.set_list(mut vm: Vm, t: u64, from: u64, n: u64, after: u64) {
     vm.t.reserve(t, after + n, 0)
     vm.t.changed(mut vm.gc, t)
-    for i in 0..n { vm.t.hold(vm.x.stk[from + i]); vm.t.fresh += vm.t.v[t].set_int((after + i + 1).to_i64(), vm.x.stk[from + i]) }
+    for i in 0..n {
+        let v = vm.x.stk[from + i]
+        vm.t.hold(v)
+        // In the older versions a nil has its place in the list too, so that `#{1, nil, 3}` is 3.
+        vm.t.fresh += if vm.mode.old && v.is_nil() && vm.t.v[t].slots() == after + i { vm.t.v[t].push(VNIL) } else { vm.t.v[t].set_int((after + i + 1).to_i64(), v) }
+    }
 }
 
 pub fn Vm.make_closure(mut vm: Vm, p: u32, outer: u64, base: u64) -> u32 {

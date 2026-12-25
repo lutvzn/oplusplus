@@ -1,0 +1,22 @@
+nil	[string "::a:: ::a::"]:1: duplicate label 'a'
+function
+1.500 INF   2.2|
+true
+metamethod:__index
+metamethod:__add
+metamethod:__concat
+metamethod:__eq
+metamethod:__lt
+tests/old2.lua:10: e
+stack traceback:
+	[C]: in function 'error'
+	tests/old2.lua:10: in function 'v'
+	tests/old2.lua:10: in function <tests/old2.lua:10>
+	[C]: in function 'xpcall'
+	tests/old2.lua:10: in main chunk
+x
+stack traceback:
+	tests/old2.lua:11: in main chunk
+tests/old2.lua:11: bad argument #1 to 'module' (string expected, got no value)
+stack traceback:
+	[C]: in function 'module'

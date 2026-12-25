@@ -24,13 +24,13 @@ for b in opp opp-eager; do for t in "$W"/src/*.lua; do t=$(basename "$t" .lua); 
 echo "Lua's own tests, twice: $(grep -c ^pass "$W/results") pass"; grep -v ^pass "$W/results" && bad=1
 # What Lua 5.1.5 prints for lua51.lua is in lua51.txt, and for the others in .51.txt files.
 ln -s "$root/out/opp" "$W/lua5.1"
-for b in "out/opp --lua51" "out/opp-eager --lua51" "$W/lua5.1"; do for t in lua51 late late2; do timeout 60 $b tests/$t.lua 2>&1 | cmp - tests/$t$([ $t = lua51 ] || echo .51).txt && echo "Lua 5.1 mode is as Lua 5.1" || { echo "FAIL $t.lua with $b"; bad=1; }; done; done
+for b in "out/opp --lua51" "out/opp-eager --lua51" "$W/lua5.1"; do for t in lua51 late late2 old old51; do timeout 60 $b tests/$t.lua 2>&1 | cmp - tests/$t$([ -f tests/$t.51.txt ] && echo .51).txt && echo "Lua 5.1 mode is as Lua 5.1" || { echo "FAIL $t.lua with $b"; bad=1; }; done; done
 tests/ready.sh | cmp - lua/ready.blood && echo "the compiled library code is up to date" || { echo "FAIL ready.sh: run tests/ready.sh make"; bad=1; }
 # What LuaJIT 2.1 prints for bit.lua is in bit.txt.
 for b in out/opp out/opp-eager; do timeout 60 $b --lua51 tests/bit.lua 2>&1 | cmp - tests/bit.txt && echo "bit is as in LuaJIT" || { echo "FAIL bit.lua with $b"; bad=1; }; done
 # What LuaJIT 2.1 prints for each is in a .txt file.
 ln -s "$root/out/opp" "$W/luajit"
-for b in "out/opp --luajit" "out/opp-eager --luajit" "$W/luajit"; do for t in luajit bit ffi callbacks buffer syntax rules late late2; do timeout 60 $b tests/$t.lua 2>&1 | cmp - tests/$t.txt && echo "LuaJIT mode is as LuaJIT" || { echo "FAIL $t.lua with $b"; bad=1; }; done; done
+for b in "out/opp --luajit" "out/opp-eager --luajit" "$W/luajit"; do for t in luajit bit ffi callbacks buffer syntax rules late late2 old old2; do timeout 60 $b tests/$t.lua 2>&1 | cmp - tests/$t.txt && echo "LuaJIT mode is as LuaJIT" || { echo "FAIL $t.lua with $b"; bad=1; }; done; done
 for b in out/opp out/opp-eager; do timeout 60 $b --lua51 tests/lists51.lua || { echo "FAIL lists51.lua with $b"; bad=1; }; done
 "$W/ref/lua" tests/loops.lua > "$W/want" 2>&1 || bad=1
 for b in out/opp out/opp-eager; do timeout 60 $b tests/loops.lua 2>&1 | cmp - "$W/want" && echo "hot loops are as in C Lua" || { echo "FAIL loops.lua with $b"; bad=1; }; done

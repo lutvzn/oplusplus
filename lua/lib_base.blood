@@ -241,8 +241,13 @@ fn Vm.b_xpcall(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
 }
 
 fn Vm.b_print(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
+    // The older versions call the global `tostring`, which a program can have replaced.
+    let own = if vm.mode.old { vm.field(vm.globals.to_u64(), "tostring") } else { Value { bits: 0, tag: ABSENT } }
+    if own.tag == NAT && own.bits == N_TOSTRING.to_u64() { own = Value { bits: 0, tag: ABSENT } }
     for i in 1..a.n + 1 {
-        let s = vm.show(vm.arg(a, i))?
+        let s = if own.tag == ABSENT { vm.tostring(vm.arg(a, i))? } else { vm.call1(own, vm.arg(a, i), VNIL)? }
+        if s.is_num() { s = vm.show(s)? }
+        if s.tag != STR { fail vm.error("'tostring' must return a string to 'print'") }
         if i > 1 { vm.lib.files[1].wbuf.push_byte('\t') }
         vm.lib.files[1].wbuf.push_bytes(vm.s.view(s.bits))
     }
@@ -298,6 +303,7 @@ fn Vm.b_tonumber(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     }
     let base = vm.need_int(a, 2)?
     let v = vm.arg(a, 1)
+    if v.is_num() && vm.mode.old { v = vm.show(v)? }
     if v.tag != STR { fail vm.arg_type_error(a, 1, "string") }
     if base < 2 || base > 36 { fail vm.arg_error(2, "base out of range") }
     let n = in_base(vm.bytes(v), base.to_u64())

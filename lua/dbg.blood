@@ -98,7 +98,7 @@ fn Vm.env_kind(vm: Vm, name: u32) -> str { if name != 0 && std.bytes.eq(vm.s.vie
 /// Where the value in register `reg` came from.
 pub fn Vm.obj_name(mut vm: Vm, p: u32, pc: u64, reg: u64) -> Option<Named> {
     let (named, at) = vm.basic_name(p, pc, reg)
-    if named is .Some(n) { return .Some(n) }
+    if named is .Some(n) { return if vm.mode.old && n.kind == "constant" { .None } else { .Some(n) } }
     if at < 0 { return .None }
     let i = vm.code[vm.hot[p].code.to_u64() + at.to_u64()]
     match i_op(i) {
@@ -159,13 +159,21 @@ pub fn Vm.callee_name(mut vm: Vm, f: Frame) -> Option<Named> {
     let id = vm.mm[mm]
     let name = std.bytes.Bytes.new()
     name.push_bytes(vm.s.view(id.to_u64()))
-    .Some(Named { kind: "metamethod", name: vm.s.intern(name.view_range(2, name.len())) })
+    .Some(Named { kind: "metamethod", name: vm.s.intern(name.view_range(if vm.mode.binary { 0 } else { 2 }, name.len())) })
 }
+
+/// Whether prototype `p` is of the library code of an older version, where those functions are in C.
+pub fn Vm.of_library(vm: Vm, p: u32) -> bool {
+    if !vm.mode.old { return false }
+    let name = vm.s.view(vm.protos[p].source.to_u64())
+    std.bytes.eq(name, b"=[lua51]") || std.bytes.eq(name, b"=[luajit]") || std.bytes.eq(name, b"=[ffi]")
+}
+pub fn Vm.built_in(vm: Vm, f: Frame) -> bool { f.kind == K_LUA && vm.of_library(vm.proto_of(f)) }
 
 /// The name of the function in frame `i` of thread `thr`, from its caller's code.
 pub fn Vm.frame_name(mut vm: Vm, thr: u32, i: u64) -> Option<Named> {
     let f = vm.frame(thr, i)
-    if i == 0 || f.flags & FL_TAIL != 0 { return .None }
+    if i == 0 || (f.flags & FL_TAIL != 0 && !vm.mode.binary && !vm.built_in(f)) { return .None }
     vm.callee_name(vm.frame(thr, i - 1))
 }
 
@@ -375,9 +383,14 @@ pub fn Vm.traceback(mut vm: Vm, thr: u32, msg: Option<Value>, level0: u64) -> Va
         }
         level += 1
         let f = vm.frame(thr, i)
+        let name = vm.frame_name(thr, i)
+        let lib = vm.built_in(f)
+        // What library code calls, and that of `ffi` for an operator.
+        if i > 0 && (lib || f.kind != K_LUA) && vm.built_in(vm.frame(thr, i - 1)) { continue }
+        if lib && name is .Some(n) && n.kind == "metamethod" { continue }
         out.push_str("\n\t")
         let main = false
-        if f.kind == K_LUA {
+        if f.kind == K_LUA && !lib {
             let p = vm.proto_of(f)
             if vm.protos[p].source == 0 { out.push_byte('?') } else { push_chunk_id(mut out, vm.s.view(vm.protos[p].source.to_u64())) }
             let line = vm.line_of(f)
@@ -387,12 +400,11 @@ pub fn Vm.traceback(mut vm: Vm, thr: u32, msg: Option<Value>, level0: u64) -> Va
             out.push_str("[C]")
         }
         out.push_str(": in ")
-        let name = vm.frame_name(thr, i)
-        let g = if name.is_some() || main { 0 } else { vm.global_name(vm.frame_func(thr, f)) }
+        let g = if name.is_some() || main || (vm.mode.old && f.kind == K_LUA && !lib) { 0 } else { vm.global_name(vm.frame_func(thr, f)) }
         if name is .Some(n) { out.push_str(if vm.mode.old { "function '" } else { "${n.kind} '" }); out.push_bytes(vm.s.view(n.name.to_u64())); out.push_byte('\'') }
         else if main { out.push_str("main chunk") }
         else if g != 0 { out.push_str("function '"); out.push_bytes(vm.s.view(g.to_u64())); out.push_byte('\'') }
-        else if f.kind == K_LUA {
+        else if f.kind == K_LUA && !lib {
             let p = vm.proto_of(f)
             out.push_str("function <")
             if vm.protos[p].source == 0 { out.push_byte('?') } else { push_chunk_id(mut out, vm.s.view(vm.protos[p].source.to_u64())) }
@@ -400,7 +412,7 @@ pub fn Vm.traceback(mut vm: Vm, thr: u32, msg: Option<Value>, level0: u64) -> Va
             out.push_i64(vm.protos[p].line.to_i64())
             out.push_byte('>')
         } else { out.push_byte('?') }
-        if f.flags & FL_TAIL != 0 { out.push_str("\n\t(...tail calls...)") }
+        if f.flags & FL_TAIL != 0 && !lib && !vm.mode.binary { out.push_str("\n\t(...tail calls...)") }
     }
     vm.str(out)
 }

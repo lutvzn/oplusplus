@@ -818,6 +818,13 @@ priv fn Out.one(mut o: Out, i: u64) {
             if !o.loads_next(i) { o.j.cmpb(r, d + N_KT, STR); o.leave(CC_NE, x.snap) }
         }
         IR_FIND => {
+            if x.k == INT.to_u64() {
+                // A key that has moved to the array part can still be in its old node.
+                o.table(x.a)
+                o.j.lea(RCX, o.gpr(x.b, RDX), -1)
+                o.j.slots(o.packed, RCX, RDX)
+                o.leave(CC_B, x.snap)
+            }
             let look = o.j.label(); let step = o.j.label(); let none = o.j.label(); let done = o.j.label()
             let k = o.gpr(x.b, RDX)
             let h = if k == RDX { RCX } else { RDX }

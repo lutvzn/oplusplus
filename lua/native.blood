@@ -132,6 +132,11 @@ pub fn Vm.option(mut vm: Vm, a: Args, i: u64, names: str) -> u64 fails { Throw }
     fail vm.arg_error(i, "invalid option '$want'")
 }
 
+/// What `tostring` returns: in the older versions whatever the metamethod does.
+pub fn Vm.tostring(mut vm: Vm, v: Value) -> Value needs { Sys } fails { Throw } {
+    let m = if vm.mode.old && v.tag != STR { vm.metamethod(v, M_TOSTRING) } else { VNIL }
+    if m.is_nil() { vm.show(v)? } else { vm.call1(m, v, VNIL)? }
+}
 /// `tostring(v)`, with `__tostring` and `__name`.
 pub fn Vm.show(mut vm: Vm, v: Value) -> Value needs { Sys } fails { Throw } {
     match v.tag {
@@ -143,7 +148,7 @@ pub fn Vm.show(mut vm: Vm, v: Value) -> Value needs { Sys } fails { Throw } {
                 let r = vm.call1(m, v, VNIL)?
                 if r.tag == STR { return r }
                 if r.is_num() { return vm.to_str(r) }
-                fail vm.error("'__tostring' must return a string")
+                if !vm.mode.binary { fail vm.error("'__tostring' must return a string") }
             }
             match v.tag {
                 NIL => vm.str(b"nil"),
@@ -220,6 +225,7 @@ pub const N_PAIRS: u32 = 9
 pub const N_PCALL: u32 = 10
 pub const N_SELECT: u32 = 17
 pub const N_SETMETATABLE: u32 = 18
+pub const N_TOSTRING: u32 = 20
 pub const N_TYPE: u32 = 21
 pub const N_BYTE: u32 = 24
 pub const N_LEN: u32 = 31
@@ -295,7 +301,7 @@ pub fn Vm.native(mut vm: Vm, id: u32, a: Args) -> u64 needs { Sys } fails { Thro
         17 => vm.b_select(a)?,
         18 => vm.b_setmetatable(a)?,
         19 => vm.b_tonumber(a)?,
-        20 => { let v = vm.need_any(a, 1)?; let s = vm.show(v)?; vm.ret(a, s) }
+        20 => { let v = vm.need_any(a, 1)?; let s = vm.tostring(v)?; vm.ret(a, s) }
         21 => { let v = vm.need_any(a, 1)?; vm.ret_str(a, if vm.is_cdata(v) { "cdata" } else { type_name(v.tag) }) }
         22 => vm.b_xpcall(a)?,
         23 => vm.p_require(a)?,

@@ -303,7 +303,7 @@ priv fn push_conv(mut b: std.bytes.Bytes, x: f64, sp: Spec, c: u8) {
     if x.to_bits() >> 63 == 0 || x.is_nan() { if sp.plus { b.push_byte('+') } else if sp.space { b.push_byte(' ') } }
     let p: u64 = if sp.prec < 0 { 6 } else { sp.prec.to_u64() }
     match c {
-        'f' => fmt_f(mut b, x, p, sp.alt, false),
+        'f' | 'F' => fmt_f(mut b, x, p, sp.alt, c == 'F'),
         'e' | 'E' => fmt_e(mut b, x, p, sp.alt, c == 'E'),
         'g' | 'G' => fmt_g(mut b, x, p, sp.alt, c == 'G'),
         _ => fmt_a(mut b, x, if sp.prec < 0 { .None } else { .Some(p) }, sp.alt, c == 'A'),
@@ -347,7 +347,7 @@ fn Vm.read_spec(mut vm: Vm, f: Value, i0: u64, mut sp: Spec) -> u64 fails { Thro
         k = 0
         while k < 2 && i < end && is_digit(vm.s.view(f.bits)[i]) { sp.prec = sp.prec * 10 + (vm.s.view(f.bits)[i] - '0').to_i64(); i += 1; k += 1 }
     }
-    let known = std.bytes.find_byte_opt(b"cdiuoxXaAfFeEgGpqs", c) is .Some(_) && c != 'F'
+    let known = std.bytes.find_byte_opt(b"cdiuoxXaAfFeEgGpqs", c) is .Some(_) && (c != 'F' || vm.mode.binary)
     if !known || (i != end && c != 'q') {
         let to = if end < n { end + 1 } else { end }
         let spec = std.text.from_utf8_lossy(vm.s.view(f.bits)[i0..to])
@@ -398,7 +398,7 @@ fn Vm.format(mut vm: Vm, a: Args) -> std.bytes.Bytes needs { Sys } fails { Throw
                 b.push_bytes(d)
                 pad(mut out, b, sp, sp.zero && sp.prec < 0)
             }
-            'a' | 'A' | 'f' | 'e' | 'E' | 'g' | 'G' => {
+            'a' | 'A' | 'f' | 'F' | 'e' | 'E' | 'g' | 'G' => {
                 let x = vm.need_num(a, arg)?
                 if vm.mode.binary && x.is_nan() { x = std.f64.NAN.abs() }
                 if sp.width == 0 { push_conv(mut out, x, sp, c); continue }

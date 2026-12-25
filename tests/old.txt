@@ -1,0 +1,22 @@
+1	a	1
+2	b	2
+3
+4
+2	a	b
+10	20
+0
+false	tests/old.lua:7: attempt to call a string value
+false	tests/old.lua:7: attempt to call method 'bad' (a nil value)
+5	table
+m	nil	7	511
+2
+__gc __index __tostring close flush lines read seek setvbuf write
+true	1
+<1>	<a>	<nil>
+false	'tostring' must return a string to 'print'
+1
+true	own	own
+nil	own	true
+true
+1
+7

@@ -72,7 +72,15 @@ pub fn Vm.use_mode(mut vm: Vm, mode: Mode) needs { Sys } fails { Throw } {
     if vm.mode.old || !mode.old { return }
     vm.mode = mode
     vm.set_global("newproxy", Value.obj(NAT, N_PROXY))
+    vm.set_field(vm.loaded.to_u64(), "utf8", VNIL)
     vm.set_global("library", Value.obj(NAT, N_JIT + 7))
+    // The metatable of files has the methods itself.
+    let m = vm.lib.file_meta.to_u64()
+    let methods = vm.field(m, "__index").bits
+    for name in ["close", "flush", "lines", "read", "seek", "setvbuf", "write"] { let v = vm.field(methods, name); vm.set_field(m, name, v) }
+    vm.set_field(m, "__index", Value.obj(TAB, vm.lib.file_meta))
+    vm.set_field(m, "__close", VNIL)
+    vm.set_field(m, "__name", VNIL)
     let b = vm.make_lib(BIT, N_BIT)
     vm.add_lib("bit", b)
     vm.run_prelude()?
@@ -179,7 +187,7 @@ local package, rare = package
 local own = { type = type, error = error, tostring = tostring, tonumber = tonumber, select = select, rawget = rawget, rawset = rawset, setmetatable = setmetatable, getmetatable = getmetatable }
 local function lazy(name)
   return function(...)
-    rare = rare or load(library(2), "=[lua51]", "bt", own)(S, package, loadfile, cg, execute, getinfo, getupvalue, upvaluejoin)
+    rare = rare or load(library(2), "=[lua51]", "bt", own)(S, package, loadfile, cg, execute, getinfo, getupvalue, upvaluejoin, running)
     return rare[name](...)
   end
 end
@@ -187,10 +195,10 @@ getfenv, setfenv, debug.getfenv, debug.setfenv = lazy "getfenv", lazy "setfenv",
 _G.loadfile, dofile, module, package.seeall = lazy "loadfile", lazy "dofile", lazy "module", lazy "seeall"
 os.execute, gcinfo, table.setn = lazy "execute", lazy "gcinfo", lazy "setn"
 
-function _G.load(f, name, mode, env) return load(f, name, mode, env or S.G) end
+function _G.load(f, name, mode, env) return load(f, name, mode, env or S.envs and S.envs[(running())] or S.G) end
 function loadstring(s, name)
   if type(s) ~= "string" and type(s) ~= "number" then error("bad argument #1 to 'loadstring' (string expected, got " .. (s == nil and "no value" or type(s)) .. ")", 2) end
-  return load(s .. "", name, "bt", S.G)
+  return load(s .. "", name, "bt", S.envs and S.envs[(running())] or S.G)
 end
 -- Modules.
 package.loaders = package.searchers
@@ -360,11 +368,14 @@ math.type, math.tointeger, math.ult, math.maxinteger, math.mininteger, math.mod,
 
 /// Code for functions that are rarely used. Returns a table with them.
 const RARE: str = r#"
-local S, package, loadfile, cg, execute, getinfo, getupvalue, upvaluejoin = ...
+local S, package, loadfile, cg, execute, getinfo, getupvalue, upvaluejoin, running = ...
 local M = {}
 
 -- Environments. A function that uses no globals has no place for one, so it is only remembered.
+-- Coroutines and userdata can have one too.
 local envs = setmetatable({}, { __mode = "k" })
+S.envs = envs
+local function current() return envs[(running())] or S.G end
 local function env_at(f)
   for i = 1, 255 do
     local name, v = getupvalue(f, i)
@@ -381,7 +392,7 @@ local function target(f, what)
   return info.func
 end
 function M.getfenv(f)
-  if f == nil then f = 1 elseif f == 0 then return S.G end
+  if f == nil then f = 1 elseif f == 0 then return current() end
   f = target(f, "getfenv")
   local _, env = env_at(f)
   return env or envs[f] or S.G
@@ -389,18 +400,27 @@ end
 function M.setfenv(f, ...)
   local env = ...
   if type(env) ~= "table" then error("bad argument #2 to 'setfenv' (table expected, got " .. (select('#', ...) == 0 and "no value" or type(env)) .. ")", 2) end
-  if f == 0 then S.G = env return end
+  if f == 0 then
+    local co, main = running()
+    if main then S.G = env else envs[co] = env end
+    return
+  end
   f = target(f, "setfenv")
   if getinfo(f, "S").what == "C" then error("'setfenv' cannot change environment of given object", 2) end
   local i = env_at(f)
   if i then upvaluejoin(f, i, function() return env end, 1) else envs[f] = env end
   return f
 end
-function M.debug_getfenv(f) return type(f) == "function" and M.getfenv(f) or nil end
-function M.debug_setfenv(f, env) return M.setfenv(f, env) end
-function M.loadfile(name, mode, env) return loadfile(name, mode, env or S.G) end
+local others = { thread = true, userdata = true }
+function M.debug_getfenv(f) return type(f) == "function" and M.getfenv(f) or others[type(f)] and (envs[f] or S.G) or nil end
+function M.debug_setfenv(f, env)
+  if not others[type(f)] or type(env) ~= "table" then return M.setfenv(f, env) end
+  envs[f] = env
+  return f
+end
+function M.loadfile(name, mode, env) return loadfile(name, mode, env or current()) end
 function M.dofile(name)
-  local f, message = loadfile(name, "bt", S.G)
+  local f, message = loadfile(name, "bt", current())
   if not f then error(message, 0) end
   return f()
 end
