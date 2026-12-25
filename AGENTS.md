@@ -114,9 +114,16 @@ By benchmark:
 - **coroutine-ring (1.13x, was 0.58x):** it was not the switches. `token == n`
   compares an integer with a float, and `==` had no machine code for that, so
   each round went through the interpreter.
-- **scimark-fft (0.71x):** stops seen: "a variable's type changes", "no such
-  element", "a long loop inside". Weaker bounds-check and alias passes are a
-  guess.
+- **scimark-fft (0.82x, was 0.69x):** 1.57 times LuaJIT's instructions, now
+  1.33. Found in its traces: a rule for `IR_OFS` in `Trace.emit` that matched
+  but did not apply skipped the look for the same instruction, so `v[j]` was
+  checked twice; `rec_spans` gave up moving bounds checks out of a loop once
+  it was made anew for any reason, now only if one failed (`Done.past`); a
+  variable step was checked each round, now once before the loop (`k` = 5 in
+  `Trace.tighten`); `i + 1` was kept for ways out only (`Trace.late`). Left:
+  short loops are entered often, and each entry loads and checks all from the
+  stack, while LuaJIT's side traces keep registers (`given` does so only for
+  plain ways out); values in memory in the inner loop, for lack of registers.
 - **scimark-sor (0.94x):** not rechecked. Cross-iteration forwarding closed
   most of the gap.
 

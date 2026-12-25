@@ -19,7 +19,7 @@ priv const GPRS: [u8; 9] = [RSI, RDI, R8, R9, R10, R11, R15, R14, R13]
 priv const KEEP: u64 = 36
 
 /// A loop's code: what `trace_exit` needs of it.
-pub struct Done { pub ir: Vec<Ins>, pub snaps: Vec<Snap>, pub at: Vec<u8>, pub head: u32, pub fails: u32, pub hits: u32, pub root: bool, pub code: u32, pub old: bool, pub after: u32, pub deep: u8, pub protos: Vec<u32>, pub fixed: Vec<u32>, pub mixed: bool }
+pub struct Done { pub ir: Vec<Ins>, pub snaps: Vec<Snap>, pub at: Vec<u8>, pub head: u32, pub fails: u32, pub hits: u32, pub root: bool, pub code: u32, pub old: bool, pub past: bool, pub after: u32, pub deep: u8, pub protos: Vec<u32>, pub fixed: Vec<u32>, pub mixed: bool }
 
 /// `kept` is the value whose copy is in xmm15 all through the loop, or 0. `cold` has divisions that need `floor_div`: where from, where to, by what, whether for the rest, the registers, and the way out for what is not exact as a float. `ways` has the label of each in `outs`,
 /// twice for each snapshot, and `goes` which values are others in the next round. `given` has the registers from `Vm.given`,
@@ -113,6 +113,24 @@ fn Trace.thin(mut t: Trace) {
     }
 }
 
+/// A sum with a constant that only ways out need is left to them.
+fn Trace.late(mut t: Trace) {
+    let n = t.ir.len()
+    let read = Vec.filled<bool>(n, false)
+    for i in 1..n { for r in t.reads(t.ir[i]) { read[r] = true } }
+    let to = Vec.filled<u32>(n, 0)
+    for s in 0..t.snaps.len() {
+        for k in 0..t.snaps[s].slots.len() {
+            let r = t.snaps[s].slots[k].1
+            if r.to_u64() >= n { continue }
+            let x = t.ir[r]
+            if x.op != IR_ADD || x.t.to_u32() != INT || x.k != 0 || read[r] || t.ir[x.b].op != IR_K || !fits32(t.ir[x.b].k.to_i64()) { continue }
+            if to[r] == 0 { to[r] = t.ir.len().to_u32(); t.ir.push(Ins { op: IR_BACK, t: x.t, a: x.a, b: x.b, k: 1, snap: NONE }) }
+            t.snaps[s].slots[k].1 = to[r]
+        }
+    }
+}
+
 /// What `old_arith` needs looked at, but less often: see `Trace.sums`. `rounds` has values that are looked at once for a few
 /// rounds and the bits they may have, `once` those that are looked at before the loop.
 priv struct Sums { rounds: Vec<(u32, u64)>, once: Vec<u32> }
@@ -172,19 +190,29 @@ fn Trace.sums(mut t: Trace, wide: bool) -> Sums {
     }
     sums
 }
+/// Whether what goes round is the index of a `for` loop.
+fn Trace.counts(t: Trace, phi: Ins) -> bool {
+    let x = t.ir[phi.a]; let y = t.ir[phi.b]
+    if x.op != IR_ADD || x.k != 0 || y.op != IR_ADD || y.a != phi.a || y.b != x.b || t.ir[x.a].op != IR_SLOT { return false }
+    for s in t.index { if s == t.ir[x.a].k { return true } }
+    false
+}
 /// Where a sum has to be looked at anyway, it is made sure that it is below 2^46, `k` = 4: then most of those that build on it
 /// need no look. What goes round a loop may be anything again.
 fn Trace.tighten(mut t: Trace) {
     if t.big { return }
     let n = t.ir.len()
     t.bounds = []
+    let goes = Vec.filled<bool>(n, false)
+    for x in t.ir { if x.op == IR_PHI { goes[x.a] = true } }
     for i in 1..n {
-        if i == t.loop_at.to_u64() { for p in i..n { if t.ir[p].op == IR_PHI { t.bounds[t.ir[p].a] = ANY_INT } } }
+        if i == t.loop_at.to_u64() { for p in i..n { if t.ir[p].op == IR_PHI { t.bounds[t.ir[p].a] = if t.counts(t.ir[p]) { 1 << 50 } else { ANY_INT } } } }
         let x = t.ir[i]
         if x.k == 1 && x.t.to_u32() == INT && (x.op == IR_ADD || x.op == IR_SUB || x.op == IR_MUL) {
             if t.reach(x.op, x.a, x.b, 0) <= ANY_INT { t.ir[i].k = 0; t.ir[i].snap = NONE }
             // Only one of the two can be large: a look at that one, `k` = 5, and the other may be cut to 32 bits.
-            else if t.from != 0 && t.loop_at == 0 && x.op != IR_MUL && (t.most(x.a, 0) <= 1 << 50 || (x.op == IR_ADD && t.most(x.b, 0) <= 1 << 50)) {
+            // Before a loop only for one that does not change in it.
+            else if (t.loop_at == 0 || (i < t.loop_at.to_u64() && !goes[x.a] && !goes[x.b])) && x.op != IR_MUL && (t.most(x.a, 0) <= 1 << 50 || (x.op == IR_ADD && t.most(x.b, 0) <= 1 << 50)) {
                 if t.most(x.a, 0) > 1 << 50 { t.ir[i].a = x.b; t.ir[i].b = x.a }
                 t.ir[i].k = 5
                 t.bounds[t.ir[i].b] = 1 << 46
@@ -233,7 +261,7 @@ fn Trace.swap(mut t: Trace, last: Vec<u32>) {
 fn Done.hoped(d: Done, s: u64) -> bool {
     let at = d.snaps[s].at.to_u64()
     let x = d.ir[at]
-    (x.op == IR_LOOP && x.snap.to_u64() != s) || ((x.op == IR_ADD || x.op == IR_SUB) && x.t.to_u32() == INT && x.k >= 2 && x.k != 5 && (x.k != 4 || d.root))
+    (x.op == IR_LOOP && x.snap.to_u64() != s) || ((x.op == IR_ADD || x.op == IR_SUB) && x.t.to_u32() == INT && x.k >= 2 && (x.k < 4 || d.root))
 }
 fn Vm.go_wide(mut vm: Vm, id: u64, fi: u64) needs { Native } {
     let head = vm.traces[id].head
@@ -688,6 +716,7 @@ priv fn Out.store(mut o: Out, r: u32, base: u8, d: i64) {
     let y = o.ir[r]
     if y.op == IR_BACK {
         let a = o.gpr(y.a, RAX)
+        if y.k == 1 { o.j.lea(RAX, a, o.ir[y.b].k.to_i64()); o.j.st(base, d, RAX); return }
         if a != RAX { o.j.mov(RAX, a) }
         o.j.shift(true, 7, RAX, if o.packed { 3 } else { 4 })
         o.j.ri(true, X_ADD, RAX, 1)
@@ -1108,7 +1137,9 @@ priv fn Out.one(mut o: Out, i: u64) {
         IR_OFS => {
             let a = o.gpr(x.a, RCX)
             let d = o.dest(i, RCX)
+            if x.k == 1 && o.packed { o.j.lea_8(d, a, -8); o.keep(i, d, false); return }
             o.j.lea(d, a, -1)
+            if x.k == 1 { o.j.shift(true, 4, d, 4); o.keep(i, d, false); return }
             // In bytes, which has to fit.
             o.j.r(0, true, 0x6b, d, d); o.j.b(if o.packed { 8 } else { 16 })
             o.leave(CC_O, x.snap)
@@ -1656,6 +1687,7 @@ pub fn Vm.trace_side(mut vm: Vm, i: u32, fi: u64) needs { Native } {
     let rhs = vm.traces[t].ir[vm.traces[t].snaps[s].at].b
     let past = (guard == IR_BOUND || guard == IR_WITHIN) && vm.traces[t].ir[vm.traces[t].snaps[s].at].k == 1
     let other = past || guard == IR_CAP || (guard == IR_EQ && vm.traces[t].ir[rhs].op == IR_K && vm.traces[t].ir[rhs].t.to_u32() == FN)
+    if past { vm.traces[t].past = true }
     if vm.traces[t].hoped(s.to_u64()) { vm.go_wide(t, fi); return }
     let now_mixed = guard == IR_LOAD && (ty == INT || ty == FLT) && vm.mode.old && vm.mix(t, s.to_u64())
     if now_mixed && vm.traces[t].root && !vm.traces[t].old && vm.versions(vm.traces[t].head) < 10 {
@@ -1828,7 +1860,10 @@ pub fn Vm.trace_compile(mut vm: Vm) needs { Native } {
         for h in vm.wide { if h == vm.tr.head { wide = true } }
         sums = vm.tr.sums(wide || vm.tr.from != 0)
         if !wide { vm.tr.tighten() }
+        // No index is so large that its place in bytes does not fit.
+        for i in 1..vm.tr.ir.len() { if vm.tr.ir[i].op == IR_OFS { vm.tr.ir[i].k = 1; vm.tr.ir[i].snap = NONE } }
     }
+    vm.tr.late()
     let hoped: u32 = NONE
     if sums.rounds.len() > 0 {
         let s = vm.tr.ir[vm.tr.loop_at].snap.to_u64()
@@ -2076,7 +2111,7 @@ pub fn Vm.trace_compile(mut vm: Vm) needs { Native } {
         let c = if vm.traces[parent].head == vm.tr.head { vm.cont[parent] } else { 0 }
         vm.cont.push(c)
     }
-    vm.traces.push(Done { ir: vm.tr.ir.clone(), snaps: vm.tr.take_snaps(), at: o.at.clone(), head: vm.tr.head, fails: 0, hits, root: vm.tr.from == 0, code: from.to_u32(), old: false, after, deep: if vm.tr.from == 0 || after != NONE { 0 } else { vm.traces[parent].deep + 1 }, protos: vm.tr.protos.clone(), fixed: vm.tr.fixed.clone(), mixed: vm.tr.mixed })
+    vm.traces.push(Done { ir: vm.tr.ir.clone(), snaps: vm.tr.take_snaps(), at: o.at.clone(), head: vm.tr.head, fails: 0, hits, root: vm.tr.from == 0, code: from.to_u32(), old: false, past: false, after, deep: if vm.tr.from == 0 || after != NONE { 0 } else { vm.traces[parent].deep + 1 }, protos: vm.tr.protos.clone(), fixed: vm.tr.fixed.clone(), mixed: vm.tr.mixed })
 }
 /// The code after way out `tr.from` begins with what loop `parent` knows and has there. Takes out the guards which that makes
 /// certain, and says for each value from the stack which register it is still in, or 0.
@@ -2180,6 +2215,7 @@ fn Vm.trace_value(mut vm: Vm, id: u64, r: u32, limit: u32, mut made: Vec<(u32, u
     let x = vm.traces[id].ir[r]
     if x.op == IR_K { return Value { tag: x.t.to_u32(), bits: x.k } }
     if x.op == IR_BACK {
+        if x.k == 1 { return Value.int(vm.trace_value(id, x.a, limit, mut made).bits.to_i64() + vm.traces[id].ir[x.b].k.to_i64()) }
         let more = if x.b == 0 { 0i64 } else { vm.trace_value(id, x.b, limit, mut made).bits.to_i64() }
         return Value.int((vm.trace_value(id, x.a, limit, mut made).bits.to_i64() >> (if vm.jit.packed { 3 } else { 4 })) + 1 + more)
     }

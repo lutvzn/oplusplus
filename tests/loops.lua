@@ -1132,3 +1132,47 @@ do
     print("var", k, table.concat(s, " "))
   end
 end
+do
+  -- Lists read and written at an index plus a variable step: past the end, with holes, with other types, and huge steps.
+  local function butterfly(v, from, to, step, off)
+    local n, last = 0, "none"
+    for i = from, to, step do
+      local j = i + off
+      local a, b = v[j], v[j + 1]
+      if a == nil or b == nil then last = "nil at " .. j break end
+      local c, d = v[i], v[i + 1]
+      if c == nil or d == nil then last = "hole at " .. i break end
+      v[j], v[j + 1] = c - a, d - b
+      v[i], v[i + 1] = c + a, d + b
+      n = n + 1
+    end
+    return n, last
+  end
+  local function fill(n) local v = {} for i = 1, n do v[i] = (i * 7 % 13) / 4 + 0.25 end return v end
+  local function sum(v, n) local s = 0 for i = 1, n do s = s + (tonumber(v[i]) or 0.5) * (i % 5 + 1) end return ("%.6f"):format(s) end
+  local v = fill(256)
+  for r = 1, 40 do for _, off in ipairs { 2, 4, 8, 16, 32 } do
+    local n, l = butterfly(v, 1, 256 - off * 2, off * 2, off)
+    for i = 1, 256 do v[i] = v[i] * 0.5 end
+    if r % 20 == 0 then print(r, off, n, l, sum(v, 256)) end
+  end end
+  -- One round only, many times, and then many rounds.
+  for r = 1, 300 do butterfly(v, 1, 1, 2, 2) for i = 1, 4 do v[i] = v[i] * 0.5 end end
+  print("one round", sum(v, 256))
+  for r = 1, 60 do
+    local w = fill(64) if r % 3 == 0 then w[40] = nil elseif r % 3 == 1 then w[33] = "12" end
+    local n, l = butterfly(w, 1, r % 7 == 0 and 200 or 60, r % 2 + 1, r % 5 + 1)
+    if r > 40 then print(r, n, l, sum(w, 64)) end
+  end
+  for _, off in ipairs { 2^31, 2^45, 2^46, 2^47, 2^52, 2^53, -3, 0, 2.5, -2^53 } do print(("%.14g"):format(off), butterfly(fill(20), 1, 9, 2, off)) end
+  for r = 1, 80 do butterfly(v, 1, 100, 4, 2) for i = 1, 104 do v[i] = v[i] * 0.5 end end
+  for _, off in ipairs { 2^47, 2^53, -2^53, 2 } do print(pcall(butterfly, v, 1, 100, 4, off)) end
+  -- The step changes from call to call, and the index is needed after the way out.
+  local function find(v, step, x) local at = 0 for i = 1, 200, step do local k = i + 1 if v[k] == x then return i, k, k + 1 end at = k end return at end
+  local z = {} for i = 1, 256 do z[i] = i end
+  local t = 0 for r = 1, 300 do local a, b, c = find(z, r % 7 + 1, r % 199) t = t + a + (b or 0) * 2 + (c or 0) * 3 end print("find", t)
+  -- Constants on the left of whole numbers, with results that are -0 or no whole numbers any more.
+  local function left(n, m) local s, z = 0, 0 for i = -n, n do local x, y = 2 * (i * m), 3 + i s = s + 5 * y - x if x == 0 then z = z + 1 / (0 * i + 1) end end return s, z end
+  for r = 1, 60 do left(20, r % 5 - 2) end
+  print(left(20, 3), left(20, 2^50), left(20, 0.5), left(20, 2^53))
+end

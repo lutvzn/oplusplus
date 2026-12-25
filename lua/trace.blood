@@ -101,7 +101,7 @@ pub const IR_KEY: u8 = 63
 pub const IR_HERE: u8 = 64
 /// The C library's function at address `k`, of the floats `a` and, if it takes two, `b`.
 pub const IR_CMATH: u8 = 65
-/// Only in snapshots: the index whose offset in a list is `a`, plus `b` if there is one.
+/// Only in snapshots: the index whose offset in a list is `a`, plus `b` if there is one. With `k` = 1 `a` + `b`.
 pub const IR_BACK: u8 = 66
 /// Function `k` of the `bit` library on the low 32 bits of `a`, for a shift by `b`; the result has a sign.
 pub const IR_BIT: u8 = 67
@@ -244,6 +244,8 @@ fn Trace.bit(mut t: Trace, op: u32, given: Vec<u32>) -> u32 {
     t.emit(IR_BIT, INT, x, 0, if op == 10 { 10 } else { 0 })
 }
 
+/// The last instruction of this kind with `a`, or 0.
+fn Trace.same(t: Trace, op: u8, a: u32) -> u32 { let i = t.newest(op); while i != 0 && t.ir[i].a != a { i = t.prev[i] }; i }
 fn Trace.newest(t: Trace, op: u8) -> u32 { if t.last.len() == 0 { 0 } else { t.last[op] } }
 fn Trace.k(mut t: Trace, v: Value) -> u32 {
     let i = t.newest(IR_K)
@@ -296,6 +298,8 @@ fn Trace.emit(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
             if k == 1 { t.stop("number too big") }
             return t.k(Value { tag: INT, bits: if op == IR_ADD { x.k + y.k } else if op == IR_SUB { x.k - y.k } else { x.k * y.k } })
         }
+        // What follows looks for constants on the right.
+        IR_ADD | IR_MUL if ty == INT && x.op == IR_K => return t.emit(op, ty, b, a, k),
         // In the next round, `a` from the first one is a value that goes round.
         IR_ADD if ty == INT && y.op == IR_K && x.op == IR_ADD && t.ir[x.b].op == IR_K && (t.loop_at == 0 || a > t.loop_at) => {
             let c = t.k(Value { tag: INT, bits: y.k + t.ir[x.b].k })
@@ -367,6 +371,7 @@ fn Trace.emit(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
         IR_ALEN if x.op == IR_NEW => return 0,
         IR_BOUND if a == 0 => return 0,
         IR_OFS if x.op == IR_K => return t.k(Value { tag: INT, bits: x.k * t.unit - t.unit }),
+        IR_OFS if t.same(op, a) != 0 => return t.same(op, a),
         // From the place next to it, which was looked at already: if this one is too far, `IR_BOUND` notices.
         IR_OFS if x.op == IR_ADD && t.ir[x.b].op == IR_K && t.ir[x.b].k + 1024 < 2048 => {
             let near = t.newest(IR_OFS)
@@ -1339,8 +1344,7 @@ fn Vm.rec_spans(mut vm: Vm, count: u32, step: u32, index: u32) {
     let all = !wide
     for i in 1..vm.tr.ir.len() { if vm.tr.ir[i].op == IR_PUSH { all = false } }
     for t in 0..vm.traces.len() {
-        if vm.traces[t].head != vm.tr.head || !vm.traces[t].old { continue }
-        for i in 0..vm.traces[t].ir.len() { if (vm.traces[t].ir[i].op == IR_BOUND || vm.traces[t].ir[i].op == IR_WITHIN) && vm.traces[t].ir[i].k == 1 { all = false } }
+        if vm.traces[t].head == vm.tr.head && vm.traces[t].past { all = false }
     }
     let ofs: Vec<u32> = []
     let texts: Vec<u32> = []

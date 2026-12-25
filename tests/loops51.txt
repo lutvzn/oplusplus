@@ -175,3 +175,50 @@ var	7.5	0 0 0.5 7 1 6.5 3.6999999999999993 3.8000000000000007 1 6.5 1 6.5 0.9000
 var	0.0	nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan
 var	1/0	nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan
 var	-1/0	nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan
+20	2	63	none	0.000000
+20	4	31	none	0.000000
+20	8	15	none	0.000000
+20	16	7	none	0.000000
+20	32	3	none	0.000000
+40	2	63	none	0.000000
+40	4	31	none	0.000000
+40	8	15	none	0.000000
+40	16	7	none	0.000000
+40	32	3	none	0.000000
+one round	0.000000
+41	30	none	-4320.750000
+42	35	nil at 39	891.750000
+43	30	none	-2223.500000
+44	58	nil at 64	1232.000000
+45	19	nil at 40	410.750000
+46	60	none	1381.750000
+47	30	none	-2691.500000
+48	34	nil at 39	888.000000
+49	29	nil at 64	-1597.750000
+50	60	none	-18508.250000
+51	18	nil at 39	-1361.750000
+52	60	none	1420.750000
+53	30	none	-2047.750000
+54	33	nil at 39	858.000000
+55	30	none	464.250000
+56	61	nil at 64	1257.000000
+57	18	nil at 40	-754.500000
+58	59	nil at 64	1386.500000
+59	29	nil at 64	-1375.750000
+60	37	nil at 39	-6972.750000
+2147483648	0	nil at 2147483649
+35184372088832	0	nil at 35184372088833
+70368744177664	0	nil at 70368744177665
+1.4073748835533e+14	0	nil at 1.4073748835533e+14
+4.5035996273705e+15	0	nil at 4.5035996273705e+15
+9.007199254741e+15	0	nil at 9.007199254741e+15
+-3	0	nil at -2
+0	5	none
+2.5	0	nil at 3.5
+-9.007199254741e+15	0	nil at -9.007199254741e+15
+true	0	nil at 1.4073748835533e+14
+true	0	nil at 9.007199254741e+15
+true	0	nil at -9.007199254741e+15
+true	25	none
+find	91443
+615	592	615	-128	1
