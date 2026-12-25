@@ -28,6 +28,7 @@ pub const IR_NODE: u8 = 15
 pub const IR_LACKS: u8 = 16
 /// The table's metatable is number `k`.
 pub const IR_META: u8 = 17
+/// `k` = 1: takes a whole number too, as a float.
 pub const IR_LOAD: u8 = 18
 pub const IR_STORE: u8 = 19
 /// A new table with room for `a` and `b`; a new key `k` in one; its metatable.
@@ -134,6 +135,8 @@ pub struct Ins { pub op: u8, pub t: u8, pub a: u32, pub b: u32, pub k: u64, pub 
 /// `at` is the guard.
 pub struct Snap { pub pc: u32, pub at: u32, pub slots: Vec<(u32, u32)>, pub levels: Vec<Level>, pub open: u32 }
 
+/// How often a function may be in itself.
+priv const RECURSE: u32 = 1
 /// A loop with fewer rounds than this is recorded as part of the one around it.
 priv const SHORT_LOOP: u64 = 9
 
@@ -185,6 +188,10 @@ pub struct Trace {
     pub floats: Vec<u64>
     pub lost: u64
     pub old: bool
+    /// In the old modes: numbers in its tables are whole at times, see `Vm.mixed`.
+    pub mixed: bool
+    /// It began inside functions that the loop has called.
+    pub nested: bool
     /// The upvalues whose values are constants in it.
     pub fixed: Vec<u32>
     /// How many bytes a list element takes: 16, or 8 when packed.
@@ -193,7 +200,7 @@ pub struct Trace {
     pub index: Vec<u64>
 }
 
-pub fn Trace.new() -> Trace { Trace { on: false, head: 0, base: 0, depth: 0, ir: [], last: [], prev: [], snaps: [], now: [], levels: [], pc: 0, open: 0, wait: 0, want: 0, why: "", loop_at: 0, from: 0, own: true, protos: [], inner: [], sure: [], ahead: (0, 0), floats: [], lost: NONE.to_u64(), old: false, rounds: [], choice: 0, fixed: [], unit: 16, index: [] } }
+pub fn Trace.new() -> Trace { Trace { on: false, head: 0, base: 0, depth: 0, ir: [], last: [], prev: [], snaps: [], now: [], levels: [], pc: 0, open: 0, wait: 0, want: 0, why: "", loop_at: 0, from: 0, own: true, protos: [], inner: [], sure: [], ahead: (0, 0), floats: [], lost: NONE.to_u64(), old: false, mixed: false, nested: false, rounds: [], choice: 0, fixed: [], unit: 16, index: [] } }
 
 priv fn guards(op: u8) -> bool { op == IR_QUIET || op == IR_GONE || op == IR_CDATA || op == IR_TRUNC || op == IR_FITS || op == IR_SLOT || (op >= IR_LT && op <= IR_META) || op == IR_LOAD || op == IR_UP || op == IR_PROTO || op == IR_LOOP || op == IR_LINK || op == IR_PUSH || op == IR_CAP || op == IR_BOUND || op == IR_AMONG || op == IR_OFS || op == IR_THERE || op == IR_NODES || op == IR_WITHIN || op == IR_BASE || op == IR_DEPTH || op == IR_LEN || op == IR_SETUP || op == IR_FLOOR || op == IR_CEIL || op == IR_FIND || (op >= IR_STEP && op <= IR_KEY) }
 
@@ -378,12 +385,13 @@ fn Trace.emit(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
                 if i == reads { reads = t.prev[i] } else { writes = t.prev[i] }
                 if o.a == a {
                     let v = if o.op == IR_LOAD { i } else { o.b }
+                    if k == 1 && t.ir[v].t.to_u32() == INT { return t.emit(IR_FLOAT, FLT, v, 0, 0) }
                     if t.ir[v].t.to_u32() != ty { t.stop("type changed") }
                     return v
                 }
                 // Another table with the same key could be the same one, unless one of the two is new.
                 let of = if x.op == IR_PUSH { IR_ELEM } else { x.op }
-                if o.op == IR_STORE && of == IR_HERE && t.ir[o.a].op == IR_NODE { break }
+                if o.op == IR_STORE && ((of == IR_HERE && t.ir[o.a].op == IR_NODE) || (t.ir[o.a].op == IR_HERE && (of == IR_NODE || of == IR_HERE))) { break }
                 if o.op == IR_STORE && (t.ir[o.a].op == of || (of == IR_ELEM && t.ir[o.a].op == IR_PUSH)) && t.ir[o.a].op != IR_NEWKEY {
                     if x.op == IR_NODE && t.ir[o.a].k == x.k { break }
                     if of == IR_ELEM && (t.offset(o.a) == t.offset(a) || t.offset(a) == 1 || t.offset(o.a) == 1) { break }
@@ -424,10 +432,19 @@ fn Trace.emit(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
     t.raw(op, ty, a, b, k)
 }
 
-/// Whether OP_CLOSE in function `p` can only be for the closing value of a generic `for`, and that has none.
-fn Vm.simple_close(mut vm: Vm, p: u32, o: u64, abs: u64) -> bool {
+/// At a loop that takes too long to be a part of this one, or is after it.
+fn Vm.stop_long(mut vm: Vm) {
+    vm.tr.stop(if vm.tr.levels.len() == 0 && vm.tr.pc < vm.tr.head { "last round" } else { "a long loop inside" })
+}
+/// Whether function `p` has no variables that have to be closed, other than those of a generic `for`.
+fn Vm.closes_none(vm: Vm, p: u32) -> bool {
     let h = vm.hot[p]
     for i in h.code..h.code + h.ncode { let op = i_op(vm.code[i]); if op == OP_CLOSURE || op == OP_TBC { return false } }
+    true
+}
+/// Whether OP_CLOSE in function `p` can only be for the closing value of a generic `for`, and that has none.
+fn Vm.simple_close(mut vm: Vm, p: u32, o: u64, abs: u64) -> bool {
+    if !vm.closes_none(p) { return false }
     let v = vm.at(abs + 2)
     let _ = vm.tr.get(o + 2, v)
     v.tag <= FALSE
@@ -466,6 +483,17 @@ fn Trace.get(mut t: Trace, slot: u64, v: Value) -> u32 {
 }
 fn Trace.set(mut t: Trace, slot: u64, r: u32) { while t.now.len() <= slot { t.now.push(0) }; t.now[slot] = r }
 
+/// Whether the number `v`, which is about to be loaded, should be a float in its table from now on. In the old modes
+/// nobody can tell, and it was one at other times.
+fn Vm.as_float(vm: Vm, v: Value) -> bool {
+    if !vm.tr.mixed || v.tag != INT || !vm.old_here() { return false }
+    for pc in vm.mixed { if pc.to_u64() == vm.tr.pc { return true } }
+    false
+}
+/// Loads `v` from `place`.
+fn Vm.rec_load(mut vm: Vm, place: u32, v: Value) -> u32 {
+    vm.tr.emit(IR_LOAD, v.tag, place, 0, if v.tag == FLT && vm.tr.mixed && vm.old_here() { 1 } else { 0 })
+}
 /// The value of string `key` in table `r`, which is `id`, through `__index`.
 fn Vm.rec_field(mut vm: Vm, r0: u32, id0: u64, key: u64) -> u32 {
     let r = r0
@@ -475,8 +503,9 @@ fn Vm.rec_field(mut vm: Vm, r0: u32, id0: u64, key: u64) -> u32 {
         let at = vm.t.v[id].find(STR, key)
         if at != NONE && vm.t.v[id].nodes[at].vt.to_u32() != NIL {
             let v = vm.t.v[id].nodes[at].val()
+            if vm.as_float(v) { v = Value.float(v.as_int().to_f64()); let _ = vm.t.v[id].set(Value.obj(STR, key.to_u32()), v) }
             let n = vm.rec_node(r, id, at, key)
-            return vm.tr.emit(IR_LOAD, v.tag, n, 0, 0)
+            return vm.rec_load(n, v)
         }
         let _ = vm.tr.emit(IR_LACKS, 0, r, 0, key)
         let m = vm.t.v[id].meta
@@ -493,6 +522,29 @@ fn Vm.rec_field(mut vm: Vm, r0: u32, id0: u64, key: u64) -> u32 {
     }
     vm.tr.stop("long __index chain")
     0
+}
+/// Part `r` of a string as a string of its own. That is only looked for: if there is none yet, the interpreter makes it.
+fn Vm.rec_made(mut vm: Vm, r: u32) -> u32 needs { Native } {
+    let x = vm.tr.ir[r]
+    if x.op != IR_SNEW { return r }
+    let span = vm.tr.ir[x.b]
+    let text = vm.tr.emit(IR_STEXT, INT, x.a, 0, 0)
+    let less = vm.tr.k(Value.int(-1))
+    let from = vm.tr.emit(IR_ADD, INT, span.a, less, 0)
+    let start = vm.tr.emit(IR_ADDR, INT, text, from, 1)
+    let pool = vm.tr.k(Value.int(VM_ENTS - area(CALL)))
+    let words = [start, span.b, pool]
+    for i in 0..3 { let _ = vm.tr.emit(IR_CARG, 0, words[i], 0, i + 1) }
+    let y = vm.tr.emit(IR_CCALL, STR, 0, 0, Native.b_at(4))
+    let zero = vm.tr.k(Value.int(0))
+    if vm.tr.on { let _ = vm.tr.emit(IR_NE, INT, y, zero, 0) }
+    for i in 0..vm.tr.now.len() { if vm.tr.now[i] == r { vm.tr.now[i] = y } }
+    y
+}
+/// Where table `r` has key `k`, which can be another one each time.
+fn Vm.rec_find(mut vm: Vm, r: u32, kr: u32, k: Value) -> u32 {
+    let node = vm.tr.emit(IR_FIND, 0, r, kr, k.tag.to_u64())
+    vm.tr.emit(IR_HERE, 0, node, 0, 0)
 }
 /// Node `at` of table `id`, which has `key`.
 fn Vm.rec_node(mut vm: Vm, r: u32, id: u64, at: u32, key: u64) -> u32 {
@@ -609,7 +661,7 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
             for x in vm.tr.inner { if x == pc.to_u32() { short = true } }
             if !short { vm.tr.stop("a loop inside"); return }
         }
-        if pc.to_u32() == vm.tr.head { vm.tr.close(); return }
+        if pc.to_u32() == vm.tr.head { if vm.tr.nested { vm.tr.stop("around") } else { vm.tr.close() }; return }
     }
     vm.tr.pc = pc.to_u32()
     let i = vm.code[pc]
@@ -682,6 +734,7 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
             if n != NONE && vm.t.v[t.bits].nodes[n].vt.to_u32() != NIL { ref = vm.rec_node(r, t.bits, n, key); let _ = vm.tr.emit(IR_THERE, 0, ref, 0, 0) }
             else if vm.tr.new_table(r) { ref = vm.tr.emit(IR_NEWKEY, STR, r, 0, key) }
             else { vm.tr.stop("new key"); return }
+            if !vm.tr.new_table(r) { x = vm.rec_made(x) }
             let _ = vm.tr.emit(IR_STORE, 0, ref, x, 0)
         }
         OP_GETTABLE | OP_GETI => {
@@ -696,6 +749,24 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
             if t.tag != TAB { vm.tr.stop("index of something else"); return }
             let r = vm.tr.get(o + b, t)
             let kr = if i_op(i) == OP_GETI { vm.tr.k(k) } else { vm.tr.get(o + c, k) }
+            kr = vm.rec_made(kr)
+            if (k.tag == STR || k.tag == TAB || k.tag == FN) && vm.tr.ir[kr].op != IR_K && !vm.tr.new_table(r) {
+                let v = vm.t.v[t.bits].get(k)
+                if !v.is_nil() {
+                    if vm.as_float(v) { v = Value.float(v.as_int().to_f64()); let _ = vm.t.v[t.bits].set(k, v) }
+                    let at = vm.rec_find(r, kr, k)
+                    let x = vm.rec_load(at, v)
+                    vm.tr.set(o + a, x)
+                    return
+                }
+                if vm.t.v[t.bits].meta == 0 {
+                    let _ = vm.tr.emit(IR_META, 0, r, 0, 0)
+                    let _ = vm.tr.emit(IR_GONE, 0, r, kr, 0)
+                    let nil = vm.tr.k(VNIL)
+                    vm.tr.set(o + a, nil)
+                    return
+                }
+            }
             if k.tag == STR {
                 let ck = vm.tr.k(k)
                 let _ = vm.tr.emit(IR_EQ, 0, kr, ck, 0)
@@ -715,8 +786,9 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
                 return
             }
             if v.is_nil() || k.bits - 1 >= vm.t.v[t.bits].dense() { vm.tr.stop("no such element"); return }
+            if vm.as_float(v) { v = Value.float(v.as_int().to_f64()); vm.t.v[t.bits].put(k.bits - 1, v) }
             let e = vm.rec_elem(r, kr)
-            let x = vm.tr.emit(IR_LOAD, v.tag, e, 0, 0)
+            let x = vm.rec_load(e, v)
             vm.tr.set(o + a, x)
         }
         OP_SETTABLE | OP_SETI => {
@@ -730,9 +802,21 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
                 vm.rec_poke(t, r, k, kr, v, x)
                 return
             }
-            if t.tag != TAB || !k.is_num() { vm.tr.stop("store to something else"); return }
+            if t.tag != TAB || !(k.is_num() || k.tag == STR || k.tag == TAB || k.tag == FN) { vm.tr.stop("store to something else"); return }
             let r = vm.tr.get(o + a, t)
             let kr = if i_op(i) == OP_SETI { vm.tr.k(k) } else { vm.tr.get(o + b, k) }
+            if !k.is_num() {
+                let v = if i_k(i) { vm.k[kb + i_c(i)] } else { vm.at(abs + c) }
+                let x = if i_k(i) { vm.tr.k(v) } else { vm.tr.get(o + c, v) }
+                kr = vm.rec_made(kr)
+                x = vm.rec_made(x)
+                if v.is_nil() { vm.tr.stop("store of nil"); return }
+                if vm.tr.new_table(r) || vm.t.v[t.bits].get(k).is_nil() { vm.tr.stop("new key"); return }
+                let at = vm.rec_find(r, kr, k)
+                let _ = vm.tr.emit(IR_THERE, 0, at, 0, 0)
+                let _ = vm.tr.emit(IR_STORE, 0, at, x, 0)
+                return
+            }
             let whole = vm.rec_index(k, kr)
             k = whole.0
             kr = whole.1
@@ -740,7 +824,7 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
             let v = if i_k(i) { vm.k[kb + i_c(i)] } else { vm.at(abs + c) }
             let x = if i_k(i) { vm.tr.k(v) } else { vm.tr.get(o + c, v) }
             if v.is_nil() { vm.tr.stop("store of nil"); return }
-            if !vm.tr.new_table(r) { vm.rec_fits(x, v) }
+            if !vm.tr.new_table(r) { vm.rec_fits(x, v); x = vm.rec_made(x) }
             if k.bits - 1 == vm.t.v[t.bits].dense() && !vm.tr.new_table(r) && vm.t.v[t.bits].meta == 0 && vm.t.v[t.bits].nodes.len() == 0 {
                 // When there is no room, the next round is likely to have some.
                 if vm.tr.from != 0 && k.bits > vm.t.v[t.bits].room() { vm.tr.stop("no room"); return }
@@ -832,6 +916,22 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
             if (x.tag == UDATA || y.tag == UDATA) && (vm.is_cdata(x) || vm.is_cdata(y)) { vm.rec_wide_cmp(2, IR_EQ, x, rx, y, ry); return }
             // Of different types: what they are is known.
             if x.tag != y.tag || x.tag <= TRUE { return }
+            if vm.tr.ir[rx].op == IR_SNEW && vm.tr.ir[ry].op == IR_K && vm.s.len(y.bits) == 1 {
+                // One character: no string is needed for that.
+                let part = vm.tr.ir[rx]
+                let span = vm.tr.ir[part.b]
+                let one = vm.tr.k(Value.int(1))
+                let single = vm.s.len(x.bits) == 1
+                vm.rec_cmp(IR_EQ, span.b, one, single)
+                if !single { return }
+                let text = vm.tr.emit(IR_STEXT, 0, part.a, 0, 0)
+                let byte = vm.tr.emit(IR_BYTE, INT, text, span.a, 0)
+                let c = vm.tr.k(Value.int(vm.s.view(y.bits)[0].to_i64()))
+                vm.rec_cmp(IR_EQ, byte, c, x.bits == y.bits)
+                return
+            }
+            rx = vm.rec_made(rx)
+            ry = vm.rec_made(ry)
             let _ = vm.tr.emit(if x.bits == y.bits { IR_EQ } else { IR_NE }, 0, rx, ry, 0)
             if x.bits != y.bits && x.tag == TAB { let _ = vm.rec_event(M_EQ, f, o, x, rx, y, ry, C_TEST, if i_k(i) { 1 } else { 0 }) }
             else if x.bits != y.bits && x.tag == UDATA { vm.tr.stop("different objects") }
@@ -928,7 +1028,9 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
         OP_CALL | OP_TAILCALL => vm.rec_call(i, f, o, abs),
         OP_RETURN0 | OP_RETURN1 | OP_RETURN => {
             let n: u64 = if i_op(i) == OP_RETURN0 { 0 } else if i_op(i) == OP_RETURN1 { 1 } else if i_b(i) != 0 { i_b(i) - 1 } else if vm.tr.open != 0 { vm.tr.open.to_u64() - o - a } else { vm.tr.stop("open results"); return }
-            if (i_op(i) == OP_RETURN && i_k(i)) || vm.tr.levels.len() == 0 { vm.tr.stop("return"); return }
+            if vm.tr.levels.len() == 0 { vm.tr.stop("return"); return }
+            // A generic `for` with something to close does not get here.
+            if i_op(i) == OP_RETURN && i_k(i) && !vm.closes_none(vm.clos[f.cl].proto) { vm.tr.stop("return that closes"); return }
             let vals: Vec<u32> = []
             for x in 0..n { let v = vm.at(abs + a + x); vals.push(vm.tr.get(o + a + x, v)) }
             let l = vm.tr.levels[vm.tr.levels.len() - 1]
@@ -963,7 +1065,7 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
             if vm.tr.from == 0 {
                 let many = if x.tag != INT { SHORT_LOOP } else if step.bits.to_i64() > 0 { (n.bits - x.bits) / step.bits } else { (x.bits - n.bits) / (0 - step.bits) }
                 let runs = if step.bits.to_i64() > 0 { x.bits.to_i64() <= n.bits.to_i64() } else { x.bits.to_i64() >= n.bits.to_i64() }
-                if x.tag != INT || (runs && many >= SHORT_LOOP) { vm.tr.stop("a long loop inside"); return }
+                if x.tag != INT || (runs && many >= SHORT_LOOP) { vm.stop_long(); return }
                 vm.tr.inner.push(pc.to_u32() + 1)
             }
             let rx = vm.tr.get(o + a, vm.at(abs + a)); let rn = vm.tr.get(o + a + 1, vm.at(abs + a + 1)); let rs = vm.tr.get(o + a + 2, vm.at(abs + a + 2))
@@ -1046,7 +1148,7 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
         OP_TFORPREP => {
             if vm.tr.from == 0 {
                 let t = vm.at(abs + a + 1)
-                if t.tag != TAB || vm.t.v[t.bits].slots() + vm.t.v[t.bits].nodes.len() > SHORT_LOOP { vm.tr.stop("a long loop inside"); return }
+                if t.tag != TAB || vm.t.v[t.bits].slots() + vm.t.v[t.bits].nodes.len() > SHORT_LOOP { vm.stop_long(); return }
                 vm.tr.inner.push(pc.to_u32() + 1)
             }
             let (v, k) = (vm.at(abs + a + 3), vm.at(abs + a + 2))
@@ -1872,6 +1974,10 @@ fn Vm.rec_enter(mut vm: Vm, fun: Value, r: u32, args: Vec<u32>, level: Level) {
     if vm.hot[p].flags & F_SLOW != 0 { vm.tr.stop("jit.off"); return }
     vm.tr.protos.push(p)
     if vm.tr.levels.len() >= 8 { vm.tr.stop("deep calls"); return }
+    // Each time around, a recursive function would have its own paths for all the ways through it.
+    let again: u32 = if vm.clos[vm.x.frames[vm.tr.depth].cl].proto == p { 1 } else { 0 }
+    for x in vm.tr.levels { if vm.clos[x.cl].proto == p { again += 1 } }
+    if again > RECURSE { vm.tr.stop("recursion"); return }
     if vm.protos[p].nups > 0 {
         let c = vm.tr.k(fun)
         let _ = vm.tr.emit(IR_EQ, 0, r, c, 0)

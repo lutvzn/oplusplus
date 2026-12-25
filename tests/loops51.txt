@@ -52,3 +52,20 @@ true	true	false
 1200	2
 1400	7
 2172000
+k0=120 k10=120 k11=120 k12=120 k1=160 k2=120 k3=120 k4=120 k5=120 k6=120 k7=120 k8=120 k9=120
+131300	101	1002	103
+79901	80334	400	401	399
+173 100 9 53175 0
+44113	22	300	299	298
+1954720	2000	1990	600
+1	17	1590	,| |s| |h|a|t	 	nil	300	nil
+3	40	4764	t's|'s |s h| ha|hat|at,|t, 	t, 	nil	nil	120
+5	47	7930	t's h|'s ha|s hat| hat,|hat, |cat's|at's 	hat, 	nil	nil	nil
+7	51	11088	t's hat|'s hat,|s hat, |e cat's| cat's |cat's h|at's ha	s hat, 	60	nil	nil
+9	53	14238	t's hat, |the cat's|he cat's |e cat's h| cat's ha|cat's hat|at's hat,	t's hat, 	nil	nil	nil
+11	53	17380	 the cat's |the cat's h|he cat's ha|e cat's hat| cat's hat,|cat's hat, |< the cat's	cat's hat, 	nil	nil	nil
+30	30	120	1
+570
+793728	10918.4
+8150	1
+172740

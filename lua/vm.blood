@@ -354,6 +354,8 @@ pub struct Vm {
     pub wide: Vec<u32>
     /// In the old modes: loops, by their heads, and slots that become floats in them. Whole numbers there count as floats.
     pub floats: Vec<(u32, u64)>
+    /// In the old modes: loops, by their heads, where numbers from tables are whole at times, and the instructions that load those.
+    pub mixed: Vec<u32>
 }
 
 // Metamethod numbers; the first six can be known absent (`Table.absent`).
@@ -414,7 +416,7 @@ pub fn Vm.blank(stack: u64) -> Vm {
         globals: 0, registry: 0, loaded: 0
         gc: Gc.new()
         lib: Lib.new()
-        hosts: 0, mode: LUA55, capi: Capi.new(), tr: Trace.new(), traces: [], tried: [], wide: [], floats: []
+        hosts: 0, mode: LUA55, capi: Capi.new(), tr: Trace.new(), traces: [], tried: [], wide: [], floats: [], mixed: []
     }
 }
 
@@ -765,6 +767,12 @@ pub fn Vm.machine(mut vm: Vm, at: u64) -> u32 needs { Sys } {
     if out >> 40 == 0 { vm.trace_exit(out); return 0 }
     // A hot loop, about to go round.
     let top = vm.x.frames.len() - 1
+    if out >> 40 == 3 {
+        let i = vm.traces[(out & 0xffffffff) >> 16].hits + (out & 0xffff).to_u32()
+        vm.trace_exit(out & 0xffffffff)
+        vm.trace_side(i, top)
+        return 2
+    }
     if out >> 40 == 1 { vm.trace_start(out & 0xffffffff, top) } else { vm.trace_side((out & 0xffffffff).to_u32(), top) }
     2
 }

@@ -93,8 +93,30 @@ static void loop_put(uint64_t *c) { c[0] = opp_b_from(c[1], c[2], c[3]); }
 static void loop_int(uint64_t *c) { c[0] = put_int(c[1], (int64_t)c[2]); }
 static void loop_skip(uint64_t *c) { c[0] = opp_b_skip(c[1], (int64_t)c[2]); }
 static void loop_reset(uint64_t *c) { c[0] = opp_b_reset(c[1]); }
+/* `Strs` and `StrEnt` of lua/strs.blood, with a `Vec` as its address, length and capacity; `Bytes` has one more field. */
+typedef struct { uint64_t off; uint32_t len, hash, next; uint8_t mark, live, word; } Ent;
+typedef struct { Ent *ents; uint64_t a, b; const uint8_t *blob; uint64_t c, d, e0; const uint32_t *buckets; uint64_t nbuckets, e; uint32_t free; uint64_t f[7]; uint8_t born; } Strs;
+/* The string with the `c[2]` bytes at `c[1]`, or 0 if there is none yet. As `Strs.intern`; the pool is `c[3]` bytes from `c`. */
+static void loop_text(uint64_t *c) {
+  const uint64_t mul = 0x9E3779B97F4A7C15u;
+  Strs *s = (Strs *)((char *)c + (int64_t)c[3]);
+  const uint8_t *d = (const uint8_t *)(uintptr_t)c[1];
+  uint64_t n = c[2], h = n * mul, w;
+  if (n >= 8) {
+    for (uint64_t i = 0; i + 8 <= n; i += 8) { memcpy(&w, d + i, 8); h = (h ^ w) * mul; h ^= h >> 32; }
+    memcpy(&w, d + n - 8, 8); h = (h ^ w) * mul;
+  } else if (n >= 4) {
+    uint32_t x, y; memcpy(&x, d, 4); memcpy(&y, d + n - 4, 4); h = (h ^ (x | (uint64_t)y << 32)) * mul;
+  } else if (n > 0) h = (h ^ (d[0] | (uint64_t)d[n / 2] << 8 | (uint64_t)d[n - 1] << 16)) * mul;
+  uint32_t id = s->buckets[(h >> 32) & (s->nbuckets - 1)];
+  for (; id; id = s->ents[id].next) {
+    Ent *e = s->ents + id;
+    if (e->hash == (uint32_t)(h >> 32) && e->len == n && !memcmp(s->blob + e->off, d, n)) { if (s->born) e->mark = s->born; break; }
+  }
+  c[0] = id;
+}
 uint64_t opp_b_at(uint32_t which) {
-  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset };
+  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text };
   return (uint64_t)(uintptr_t)all[which];
 }
 
