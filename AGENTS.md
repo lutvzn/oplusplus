@@ -280,6 +280,10 @@ result (`single`). words 1.27x, rx 1.25x, inspect 1.11x, others up to 1.08x
 `find`, `gsub`, `gmatch`, `format`, `match`, whose code is in Blood; `insert`
 when a list has to grow, `tostring` of tables, `next`, `concat`, `sort`.
 
+A wrong result from `79a8c82` on, found by a random program: `c + 1` then `+ 65537` is made one sum, which counts on the look at
+`c` that comes with `c + 1` (`k` = 5). If nothing else read `c + 1`, `Out.one` left out the look too, and sums past 2^53 were not
+rounded. Only in the old modes. An instruction with a way out must not be left out because its result is not needed.
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in

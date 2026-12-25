@@ -976,3 +976,9 @@ do -- built-in functions with machine code of their own, in functions and as a l
   if debug.setmetatable then local function t(x) return tostring(x) end for i = 1, 100 do t(i) t(i + .5) end debug.setmetatable(1, { __metatable = "n" }) print(t(5), getmetatable(5)) debug.setmetatable(1, nil) print(t(5)) end
   tostring = function() return "mine" end print(fs[1](4), (fs[2](4)))
 end
+do -- a loop made for small numbers and then entered with ones near 2^53: `c + 1 + 65537` is one sum, but `c` still has to be looked at.
+  local function f(n, c, a) for i = 0, n do c = c + 1 c = c + 65537 a = a + 1 end return c, a end
+  local function g(n, c, a) for i = 0, n do c = c - 1 c = c - 65537 a = a - 1 end return c, a end
+  f(300, 7, 3) g(300, 7, 3) local function p(...) print(("%.17g %.17g"):format(...)) end
+  p(f(150, 0x1fffffffffffff, 1e15)) p(g(150, -0x1fffffffffffff, -1e15)) p(f(150, 9007199254671000, 1e15)) p(f(150, 70368744177664, 1e15))
+end
