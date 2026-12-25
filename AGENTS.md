@@ -55,7 +55,9 @@ elimination (`lj_opt_fold.c`), alias analysis, forwarding and dead stores
 a smaller subset in `Trace.emit`, `Trace.lives`, `Out.one` and `places`.
 That this explains the gaps is not shown.
 
-By benchmark:
+By benchmark, in user cycles. Elapsed time gives nearly the same (medians of 15
+runs, 2026-12-25): only programs with much memory differ, as the kernel's share
+is not in user cycles.
 
 - **recursive-ack (0.75x, was 0.64x), recursive-fib (0.72x, was 0.68x):**
   no trace starts, since neither has a loop. Profiled: all of it is in
@@ -133,9 +135,14 @@ By benchmark:
   (`Trace.has`), as in `lj_opt_dse_ahstore`. LuaJIT does all of it in floats
   and has no check for `x*x`. Left: the check that `x*x` stays a whole number,
   the size and end of the list, which are loaded and written for each element.
-  The 1.13x is user cycles, as everywhere here. In elapsed time LuaJIT is still
-  ahead, 50.7 to 53.8 ms (medians of 30): O++ has 24,000 page faults, LuaJIT
-  16,600, and the kernel's share is not in user cycles.
+  The 1.13x is user cycles, as in the rest of this list. In elapsed time LuaJIT
+  was ahead until the list no longer got copied on its way from 32 to 64 MB:
+  Blood's runtime raises glibc's `M_MMAP_THRESHOLD` to 32 MB, so `realloc`
+  could not move the pages. The tool now keeps glibc's adaptive threshold
+  (`opp_s_keep_malloc`): 54.3 to 41.7 ms, LuaJIT 50.4. Fixed thresholds were
+  worse: 1 MB made lists of 200,000 that come and go take 1.9 times as long,
+  16 MB slowed nsieve and euler14-bit by 7%. `libopp` still copies, as malloc
+  belongs to the host program there.
 - **scimark-sor (0.94x):** not rechecked. Cross-iteration forwarding closed
   most of the gap.
 

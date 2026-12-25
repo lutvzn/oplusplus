@@ -224,6 +224,18 @@ void opp_s_trim(void) {
   malloc_trim(0);
 #endif
 }
+/* With the first large block, Blood's runtime tells glibc to keep blocks up to 32 MB in the heap, where one that grows past
+   that is copied. glibc's own way, which adapts to what the program frees, moves the pages. The runtime leaves it alone if
+   this variable is there: call with 1 before that block and with 0 after it. */
+void opp_s_keep_malloc(int32_t on) {
+#ifdef __GLIBC__
+  static int ours;
+  if (on) ours = !getenv("GLIBC_TUNABLES") && !setenv("GLIBC_TUNABLES", "", 0);
+  else if (ours) unsetenv("GLIBC_TUNABLES");
+#else
+  (void)on;
+#endif
+}
 /* Unlike Blood's own exit, runs what C modules registered with `atexit`. */
 void opp_s_exit(int32_t code) { exit(code); }
 

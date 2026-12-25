@@ -295,7 +295,9 @@ pub fn main() -> u8 needs { std.sys.Host } {
             std.sys.Stdio.eprintln("usage: $prog [options] [script [args]]\n$USAGE")
             return 1
         }
+        opp.native.Sys.keep_malloc(1)
         let vm = opp.Vm.with_reserve(o.reserve)
+        opp.native.Sys.keep_malloc(0)
         vm.limit_memory(o.memory << 20)
         if std.sys.Stdio.is_tty(1) { vm.lib.files[1].how = 2 }
         let ok = session(mut vm, argv, o)

@@ -14,6 +14,7 @@ pub extern service Sys {
     priv fn popen(@ptr cmd: [u8], write: i32, @ptr mut fd: [i32]) -> u64 = "opp_s_popen";
     priv fn pclose(p: u64) -> i32 = "opp_s_pclose";
     priv fn trim() = "opp_s_trim";
+    fn keep_malloc(on: i32) = "opp_s_keep_malloc";
     /// Unlike `std.sys.Process.exit`, runs what C modules registered with `atexit`.
     fn exit(code: i32) = "opp_s_exit";
     priv fn c_state(id: u64) -> u64 = "opp_c_state";

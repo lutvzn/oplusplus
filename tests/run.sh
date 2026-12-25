@@ -52,6 +52,10 @@ for b in out/opp out/opp-eager; do timeout 60 $b tests/cmod.lua 2>&1 | cmp - "$W
 unset LUA_CPATH
 tests/interrupt.sh out/opp out/opp-eager || bad=1
 for b in out/opp out/opp-eager; do for t in memory gc; do timeout 60 $b tests/$t.lua || bad=1; done; timeout 60 $b -m 64 tests/limit.lua || bad=1; done
+# A list that grows to 64 MB moves there: with a copy it is 98 MB at the most. And what the tool sets for that is gone again.
+echo 'local l = {} for i = 1, 8e6 do l[i] = i end assert(os.getenv("GLIBC_TUNABLES") == nil)
+local f = io.open("/proc/self/status") if f then local kb = tonumber(f:read("*a"):match("VmHWM:%s*(%d+)")) assert(kb < 85000, kb) end' > "$W/big.lua"
+for b in out/opp out/opp-eager; do env -u GLIBC_TUNABLES timeout 60 $b --luajit "$W/big.lua" || { echo "FAIL a large list with $b"; bad=1; }; done
 # Address space: none reserved, more than usual, and much code where little can be had.
 for b in out/opp out/opp-eager; do
   echo 'assert(...) local f = assert(load(("local t = { a = 1, 2.5 } t.a = t.a + 1\n"):rep(150):gsub("^", "return function() ") .. " end")) for i = 1, 400 do f = assert(load(("function f(a) return { a, a + 1.5 } end\n"):rep(400))) end print("ok")' > "$W/res.lua"
