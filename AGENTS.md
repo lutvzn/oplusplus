@@ -175,6 +175,14 @@ JIT commits after it changed little. Against LuaJIT they are at 0.61x, or 0.78x
 without middleclass (0.005x: LuaJIT compiles all of it). Much of their time is
 in `Vm.run`, `Vm.native`, `Strs.intern` and `Match.go`, not in machine code.
 
+The event system (0.12x, now ahead) was all `...`: recording stopped at every
+function that has it. The number of arguments is always the same in a loop's
+code, so `...` is values like any other (`OP_VARARGPREP` and `OP_VARARG` in
+`Vm.record`). With more arguments than parameters the function's registers are
+above them, `Level.gap` slots further up than usual. `select` with a number from
+1 on or `'#'` is recorded too. Not yet: a loop inside a function with `...` that
+is hot by itself, and returns from one that the recording began in.
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in

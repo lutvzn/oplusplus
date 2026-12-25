@@ -1304,3 +1304,48 @@ do -- Results of another type than the calls before gave, and of none.
   local function deep(n) if n == 0 then return 0 end return (deep(n - 1)) + 1 end print(deep(15000))
   local function gc(n) if n < 1 then collectgarbage() return {} end local k, a = { n }, gc(n - 1) a[#a + 1] = k[1] return a end for i = 1, 20 do gc(12) end print(table.concat(gc(12), " "))
 end
+do -- Loops through functions with `...`: more arguments than parameters move the function's registers.
+  local unpack = table.unpack or unpack
+  local function show(...) local t = {} for i = 1, select("#", ...) do t[i] = tostring((select(i, ...))) end return table.concat(t, ",") end
+  local function sum(...) local a, b, c = ... return (a or 1) + (b or 2) + (c or 3) end
+  local function fwd(k, ...) return sum(...) + k end
+  local function tail(k, ...) return sum(k, ...) end
+  local function many(...) return ... end
+  local function mid(a, ...) local x, y = many(...) return x, a, y end
+  local function none(...) end
+  local function named(a, b, ...) a = a + 1 local n = select("#", ...) return a, b, n, ... end
+  local function up(a, ...) local x = ... local f = function() a = a + x return a end f() return f() + select("#", ...) end
+  local function pack(...) return { ... } end
+  local function bad(k, ...) if k == 77 then error("at 77") end return ... end
+  local r = 0
+  for i = 1, 300 do
+    r = r + sum() + sum(i) + sum(i, 1) + sum(i, 1, 2) + sum(i, 1, 2, 3, 4) + fwd(1) + fwd(1, i) + fwd(i, 2, 3, 4) + tail(i, 5) + tail(i, 5, 6, 7)
+    local x, y, z = mid(i, 4, 5, 6) r = r + x * 2 + y + z
+    none(i, r) none()
+    local a, b, c, d, e = named(i, 2, 3) r = r + a + b + c + d + (e or 9)
+    a, b, c, d, e = named(i) r = r + a + (b or 5) + c + (d or 1)
+    a, b, c, d, e = named(i, 1, 2, 3, 4) r = r + c + d + e
+    r = r + up(i, 2) + up(i, 3, 4) + #pack(i, i, i) + pack(1, i)[2] + #pack()
+    r = r + select("#") + select("#", nil, nil) + select(2, i, 7, 8) + (select(-1, i, 6))
+    if i % 100 == 0 then print(r, show(i, nil, "x"), show(), show(nil)) end
+  end
+  -- The same call with another number of arguments each time, or other types.
+  local s = "" for i = 1, 400 do local t = {} for k = 1, i % 7 do t[k] = k % 3 == 0 and k .. "" or k end local a, b, c = many(unpack(t)) r = r + fwd(unpack(t, 1, i % 7 > 0 and i % 7 or 1) or 0) + (a or 0) + (b or 0) + (c or 0) if i > 392 then s = s .. show(unpack(t)) .. ";" end end print(r, s)
+  for i = 70, 200 do local ok, v = pcall(bad, i % 100, i, i + 1) if not ok then print(i, (tostring(v):gsub("^.*: ", ""))) end r = r + (ok and v or 0) end print(r)
+  -- Leaving in the middle, inside several of them, and coming back.
+  local trace = 0 local function leave(k, ...) if k % 50 == 0 then trace = trace + select("#", ...) + #tostring(k) end return k, ... end
+  local function outer(...) local a, b, c = leave(...) local d = select("#", leave(...)) return a + (b or 0) + (c or 0) + d end
+  for i = 1, 500 do r = r + outer(i, 1) + outer(i, 1, 2, 3) + outer(i) end print(r, trace)
+  -- Methods, `__call`, `__index` functions and coroutines.
+  local O = setmetatable({ n = 0 }, { __call = function(self, ...) self.n = self.n + select("#", ...) return ... end, __index = function(t, ...) return select("#", ...) end })
+  function O:add(...) local a, b = ... self.n = self.n + a + (b or 0) return self end
+  for i = 1, 300 do O:add(i):add(i, 2, 3) local a, b = O(i, 5) r = r + a + b + O[i] end print(r, O.n)
+  local co = coroutine.wrap(function(...) local n = select("#", ...) while true do local a, b = coroutine.yield(n, ...) n = n + (a or 0) + select("#", many(a, b)) end end)
+  co(1, 2) for i = 1, 200 do r = r + co(i, i) end print(r)
+  -- What the debug library sees of them from inside, and what stays alive.
+  local seen = {} local function look(a, ...) if a % 90 == 0 then local n, v = debug.getlocal(1, -2) seen[#seen + 1] = tostring(n) .. tostring(v) .. debug.getinfo(1, "l").currentline collectgarbage() end local t = { a, ... } return #t end
+  for i = 1, 300 do r = r + look(i, {}, i) + look(i, "s" .. i, i, {}) end print(r, #seen, seen[1], seen[2])
+  local function deep(n, ...) if n == 0 then return select("#", ...) end return deep(n - 1, n, ...) end for i = 1, 60 do r = r + deep(i % 12, i) end print(r, deep(150))
+  local function rec(n, ...) if n < 1 then return ... end return rec(n - 1, ...) end for i = 1, 200 do local a, b, c = rec(i % 5, i, 2, 3) r = r + a + b + c end print(r)
+  local list = {} for i = 1, 6 do list[i] = function(...) r = r + select("#", ...) * i return i, ... end end for i = 1, 200 do for k = 1, #list do local a, b = list[k](i, k) r = r + a + b end end print(r)
+end

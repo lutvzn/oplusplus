@@ -150,6 +150,8 @@ pub struct Level {
     pub base: u32, pub want: i32, pub pc: u32, pub cl: u32, pub n: u32, pub tail: bool
     /// Where the results go, as in `Frame`; `C_PCALL` stands for the frame of the `pcall` below it too.
     pub cont: u8, pub cdst: u32, pub ext: u8
+    /// With more arguments than parameters, a vararg function's registers are this far above the first argument.
+    pub gap: u32
 }
 
 pub struct Trace {
@@ -1106,6 +1108,7 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
             vm.tr.levels.truncate(vm.tr.levels.len() - 1)
             let want = if l.want < 0 { n } else { l.want.to_u64() }
             // What the call had in its registers is gone.
+            o -= l.gap.to_u64()
             let own = if l.cont == C_PCALL { o - 2 } else { o - 1 }
             for x in own..vm.tr.now.len() { vm.tr.now[x] = 0 }
             if l.cont == C_STORE { let r = if n > 0 { vals[0] } else { vm.tr.k(VNIL) }; vm.tr.set(l.cdst.to_u64(), r); vm.tr.open = 0; return }
@@ -1235,7 +1238,7 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
                 let r = vm.tr.get(o + a, fun)
                 let args: Vec<u32> = []
                 for x in [1u64, 3] { let v = vm.at(abs + a + x); args.push(vm.tr.get(o + a + x, v)) }
-                vm.rec_enter(fun, r, args, Level { base: (o + a + 4).to_u32(), want: i_c(i).to_i32(), pc: f.pc, cl: 0, n: 0, tail: false, cont: C_CALL, cdst: 0, ext: 0 })
+                vm.rec_enter(fun, r, args, Level { base: (o + a + 4).to_u32(), want: i_c(i).to_i32(), pc: f.pc, cl: 0, n: 0, tail: false, cont: C_CALL, cdst: 0, ext: 0, gap: 0 })
                 return
             }
             let (rk, rv) = vm.rec_next(o + a, abs + a)
@@ -1253,6 +1256,31 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
             let v = vm.at(abs + a + 3)
             let r = vm.tr.get(o + a + 3, v)
             if vm.tr.from == 0 && vm.at(abs + a).tag == FN && vm.tr.ir[r].t.to_u32() == NIL { vm.tr.stop("last round") }
+        }
+        OP_VARARGPREP => {
+            let h = vm.hot[vm.clos[f.cl].proto]
+            if vm.tr.levels.len() == 0 || h.flags & F_VATAB != 0 { vm.tr.stop("vararg function"); return }
+            let last = vm.tr.levels.len() - 1
+            let (n, np) = (vm.tr.levels[last].n.to_u64(), h.params.to_u64())
+            let nil = vm.tr.k(VNIL)
+            if n > np {
+                // As `Vm.vararg_prep` does it. How many arguments there are is always the same here.
+                for x in 0..np { let r = vm.tr.get(o + x, vm.at(abs + x)); vm.tr.set(o + n + x, r); vm.tr.set(o + x, nil) }
+                vm.tr.levels[last].base += n.to_u32()
+                vm.tr.levels[last].gap = n.to_u32()
+                vm.tr.levels[last].n = (n - np).to_u32()
+                vm.tr.set(o + n + np, nil)
+            } else { vm.tr.levels[last].n = 0; vm.tr.set(o + np, nil) }
+        }
+        OP_VARARG => {
+            if vm.tr.levels.len() == 0 || i_k(i) { vm.tr.stop("vararg function"); return }
+            let n = f.nvar.to_u64()
+            let count = if i_c(i) == 0 { n } else { i_c(i) - 1 }
+            let all: Vec<u32> = []
+            for x in 0..count { all.push(if x < n { vm.tr.get(o - n + x, vm.at(abs - n + x)) } else { vm.tr.k(VNIL) }) }
+            if i_c(i) == 0 { for x in o + a..vm.tr.now.len() { vm.tr.now[x] = 0 } }
+            for x in 0..count { vm.tr.set(o + a + x, all[x]) }
+            vm.tr.open = if i_c(i) == 0 { (o + a + n).to_u32() } else { 0 }
         }
         _ => vm.tr.stop("instruction ${i_op(i)}"),
     }
@@ -1443,7 +1471,7 @@ fn Vm.rec_event(mut vm: Vm, ev: u64, f: Frame, o: u64, x: Value, rx: u32, y: Val
     }
     if m.is_nil() { return false }
     let at = o + vm.hot[vm.clos[f.cl].proto].stack.to_u64()
-    vm.rec_enter(m, r, [rx, ry], Level { base: at.to_u32() + 1, want: 1, pc: f.pc, cl: 0, n: 2, tail: false, cont, cdst, ext: 0 })
+    vm.rec_enter(m, r, [rx, ry], Level { base: at.to_u32() + 1, want: 1, pc: f.pc, cl: 0, n: 2, tail: false, cont, cdst, ext: 0, gap: 0 })
     true
 }
 /// The same for an instruction that calculates; false if it is one with numbers.
@@ -1568,7 +1596,7 @@ fn Vm.rec_c_field(mut vm: Vm, i: u64, f: Frame, o: u64, v: Value, r: u32, key: V
     if h.tag == TAB { let x = vm.rec_field(c, h.bits, key.bits); vm.tr.set(a, x); return }
     let rk = vm.tr.k(key)
     let at = o + vm.hot[vm.clos[f.cl].proto].stack.to_u64()
-    vm.rec_enter(h, c, [r, rk], Level { base: at.to_u32() + 1, want: 1, pc: f.pc, cl: 0, n: 2, tail: false, cont: C_STORE, cdst: a.to_u32(), ext: 0 })
+    vm.rec_enter(h, c, [r, rk], Level { base: at.to_u32() + 1, want: 1, pc: f.pc, cl: 0, n: 2, tail: false, cont: C_STORE, cdst: a.to_u32(), ext: 0, gap: 0 })
 }
 /// `r` as a field with this `code` would have it: a whole number is cut to its size.
 fn Vm.rec_narrow(mut vm: Vm, r0: u32, code: u64) -> u32 {
@@ -1942,7 +1970,7 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
         let args: Vec<u32> = []
         for x in 1..n { let v = vm.at(abs + a + 1 + x); args.push(vm.tr.get(o + a + 1 + x, v)) }
         let _ = vm.tr.emit(IR_DEPTH, 0, 0, 0, vm.tr.pcalls())
-        vm.rec_enter(g, rg, args, Level { base: (o + a + 2).to_u32(), want, pc: f.pc, cl: 0, n: 0, tail: false, cont: C_PCALL, cdst: 0, ext: 0 })
+        vm.rec_enter(g, rg, args, Level { base: (o + a + 2).to_u32(), want, pc: f.pc, cl: 0, n: 0, tail: false, cont: C_PCALL, cdst: 0, ext: 0, gap: 0 })
         return
     }
     let args: Vec<u32> = []
@@ -2056,6 +2084,12 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
             v = vm.rec_string(id, abs + a, args, want)
             if vm.tr.wait != 0 || !vm.tr.on { vm.tr.want = want; if vm.tr.wait != 0 { vm.tr.wait = (o + a).to_u32() + 1 }; return }
         }
+        if id == N_SELECT && n >= 1 && (x.tag == INT || x.tag == STR) && want == 1 {
+            if x.tag == INT && x.bits.to_i64() < 1 { vm.tr.stop("select from the end"); return }
+            if x.tag == STR && (vm.s.len(x.bits) == 0 || vm.bytes(x)[0] != '#') { vm.tr.stop("select of something else"); return }
+            vm.rec_same(x, args[0])
+            v = if x.tag == STR { vm.tr.k(Value.int(n.to_i64() - 1)) } else if x.bits < n { args[x.bits] } else { vm.tr.k(VNIL) }
+        }
         if v == 0 { vm.tr.stop("built-in function $id"); return }
         vm.rec_result(o + a, want, v)
         return
@@ -2076,7 +2110,7 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
         if m.is_nil() { vm.tr.stop("call of something else"); return }
         let all: Vec<u32> = [r]
         for x in 0..n { all.push(args[x]) }
-        vm.rec_enter(m, rm, all, Level { base: (o + a + 1).to_u32(), want, pc: f.pc, cl: 0, n: 0, tail: false, cont: C_CALL, cdst: 0, ext: 1 })
+        vm.rec_enter(m, rm, all, Level { base: (o + a + 1).to_u32(), want, pc: f.pc, cl: 0, n: 0, tail: false, cont: C_CALL, cdst: 0, ext: 1, gap: 0 })
         return
     }
     if tail {
@@ -2086,7 +2120,7 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
         vm.rec_enter(fun, r, args, l)
         return
     }
-    vm.rec_enter(fun, r, args, Level { base: (o + a + 1).to_u32(), want, pc: f.pc, cl: 0, n: 0, tail: false, cont: C_CALL, cdst: 0, ext: 0 })
+    vm.rec_enter(fun, r, args, Level { base: (o + a + 1).to_u32(), want, pc: f.pc, cl: 0, n: 0, tail: false, cont: C_CALL, cdst: 0, ext: 0, gap: 0 })
 }
 /// A return from the function that the recording began in. What comes after it begins with nothing in registers, and is
 /// recorded as the way out of `IR_POP`.
@@ -2126,6 +2160,8 @@ fn Vm.rec_enter(mut vm: Vm, fun: Value, r: u32, args: Vec<u32>, level: Level) {
         vm.clos[fun.bits].traced = true
     } else { let _ = vm.tr.emit(IR_PROTO, 0, r, 0, p.to_u64()) }
     vm.tr.open = 0
+    l.base -= l.gap
+    l.gap = 0
     let to = l.base.to_u64() - 1
     for x in to..vm.tr.now.len() { vm.tr.now[x] = 0 }
     vm.tr.set(to, r)
@@ -2133,7 +2169,6 @@ fn Vm.rec_enter(mut vm: Vm, fun: Value, r: u32, args: Vec<u32>, level: Level) {
     // A tail call takes the caller's place, once it is sure to happen.
     if l.tail { vm.tr.levels.truncate(vm.tr.levels.len() - 1) }
     vm.tr.levels.push(l)
-    if vm.hot[p].flags & F_VARARG != 0 { vm.tr.stop("vararg function"); return }
     let nil = vm.tr.k(VNIL)
     let x = n
     while x < vm.hot[p].params.to_u64() { vm.tr.set(to + 1 + x, nil); x += 1 }
