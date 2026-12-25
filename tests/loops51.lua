@@ -903,3 +903,20 @@ end
 do -- Random fractions as text.
   local h, r = 0, 12345 for i = 1, 400000 do r = (r * 1103515245 + 12345) % 2147483648 local k = i % 6 local x = (r % 200000 - 100000) / 10 ^ k if i % 97 == 0 then x = r / 7 end local s = "v" .. x .. tostring(-x) h = (h * 31 + s:byte(#s) + s:byte(2) * #s + s:byte((#s + 1) / 2 - (#s + 1) / 2 % 1)) % 1000003 end print(h)
 end
+do -- Loops that add keys to tables: strings, tables and functions as keys, with collisions, growth, keys that are there or were removed, and with what the loop knows of the table changing.
+  local function sum(t) local n, s = 0, 0 for k, v in pairs(t) do n = n + 1 s = s + (type(v) == "number" and v or 1) end return n .. ":" .. s end
+  local objs = {} for i = 1, 3000 do objs[i] = i % 3 == 0 and function() return i end or { i } end
+  local seen = {} for r = 1, 3 do for i = 1, 3000 do local o = objs[i] seen[o] = (seen[o] or 0) + i end end print(sum(seen), seen[objs[1]], seen[objs[3000]])
+  local w = {} for i = 1, 5000 do w["k" .. i] = i end for i = 1, 5000, 3 do w["k" .. i] = nil end for i = 1, 5000 do w["k" .. i] = (w["k" .. i] or 0) + i end print(sum(w), w.k1, w.k2)
+  local order = {} for i = 1, 40 do order["p" .. i] = i end local a = {} for r = 1, 60 do for k, v in pairs(order) do a[k .. r % 7] = v + r end end print(sum(a), a.p40)
+  -- A key that was not there appears under the loop's feet, also through another name, and in a metatable.
+  local x, y, miss, hit = {}, nil, 0, 0 y = x for i = 1, 20 do x["f" .. i] = i end for i = 1, 400 do if x.late == nil then miss = miss + 1 else hit = hit + x.late end if i >= 300 then y[i % 2 == 0 and "late" or "other"] = i end if x.late then hit = hit + 1 end end print(miss, hit, sum(x))
+  local mt = {} for i = 1, 20 do mt["f" .. i] = i end local obj, got = setmetatable({}, mt), 0 for i = 1, 400 do if i == 350 then mt[("__in"):rep(1) .. "dex"] = { zip = 5 } end got = got + (obj.zip or 0) end print(got)
+  local t, was = {}, 0 for i = 1, 30 do t["q" .. i] = i end for i = 1, 300 do t.q5 = i local k = i % 2 == 0 and "q5" or "z" .. i t[k] = -i was = was + t.q5 end print(was, sum(t))
+  local vals = { 1.5, "s", true, false, print, {}, 2 ^ 53 } local v = {} for i = 1, 2000 do v["v" .. i] = vals[i % 7 + 1] end local c = {} for i = 1, 2000 do local q = tostring(type(v["v" .. i])) .. tostring(v["v" .. i] == vals[i % 7 + 1]) c[q] = (c[q] or 0) + 1 end print(c.numbertrue, c.stringtrue, c.booleantrue, c.functiontrue, c.tabletrue)
+  local log = {} local watched = setmetatable({}, { __newindex = function(_, k) log[#log + 1] = k end }) for i = 1, 200 do watched["w" .. i] = i end print(#log, next(watched))
+  local late = {} for i = 1, 200 do late["a" .. i] = i if i == 150 then setmetatable(late, { __newindex = function(s, k, z) rawset(s, k, z * 2) end }) end end print(late.a149, late.a151)
+  local g = 0 for i = 1, 60 do local big = {} for j = 1, 300 do big["g" .. j % 200] = { j } end g = g + #big.g7 if i % 20 == 0 then collectgarbage() end end print(g)
+  local keep = {} for i = 1, 20000 do keep["key" .. i] = { i } if i % 500 == 0 then collectgarbage("step", 50) end end local all = 0 for i = 1, 20000 do all = all + keep["key" .. i][1] end print(all)
+  local metas = { {}, {}, setmetatable({}, { __metatable = "locked" }), {} } setmetatable(metas[2], { a = 3 }) local m = 0 for i = 1, 400 do local q = getmetatable(metas[i % 4 + 1]) if q == "locked" then m = m + 100 elseif q then m = m + q.a end if i == 300 then setmetatable(metas[1], { a = 7 }) end end print(m)
+end

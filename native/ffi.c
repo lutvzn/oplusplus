@@ -189,6 +189,39 @@ static void loop_rep(uint64_t *c) {
   else if (len) for (uint64_t i = 0; i < n; i++) memcpy(to + i * len, from, len);
   c[0] = text_id(s, to, len * n);
 }
+/* `Table` and `Node` of lua/table.blood. */
+typedef struct { uint64_t kb, vb; uint32_t next; uint8_t kt, vt; } Node;
+typedef struct { void *arr; uint64_t len, cap; Node *nodes; uint64_t nnodes, ncap; uint32_t n, last_free, meta; uint8_t absent, mark, live, bits; } Table;
+/* t[k] = v without a metatable, as `Table.set`, for a key that is an object: table `c[2]` of those `c[1]` bytes from `c`, key
+   `c[3]`, value `c[4]`, and their types in `c[5]`. 0 if there is no room, or if another key would have to move: loops may
+   have its address. */
+static void loop_key(uint64_t *c) {
+  Table *t = *(Table **)((char *)c + (int64_t)c[1]) + c[2];
+  uint8_t kt = (uint8_t)c[5], vt = (uint8_t)(c[5] >> 8);
+  Node *a = t->nodes, *home;
+  uint64_t mask = t->nnodes - 1;
+  c[0] = 0;
+  if (!t->nnodes) return;
+  t->absent = 0;
+#define HOME(k) (((k) * 0x9E3779B97F4A7C15u >> 32) & mask)
+  home = a + HOME(c[3]);
+  for (Node *x = home;; x = a + x->next) {
+    if (x->kb == c[3] && x->kt == kt) { x->vb = c[4]; x->vt = vt; c[0] = 1; return; }
+    if (x->next == UINT32_MAX) break;
+  }
+  if (home->vt) {
+    Node *f = NULL;
+    if (a + HOME(home->kb) != home) return;
+#undef HOME
+    while (t->last_free && !f) if (!a[--t->last_free].kt) f = a + t->last_free;
+    if (!f) return;
+    f->next = home->next;
+    home->next = (uint32_t)(f - a);
+    home = f;
+  }
+  home->kb = c[3]; home->vb = c[4]; home->kt = kt; home->vt = vt;
+  c[0] = 1;
+}
 /* The number that the `c[2]` bytes at `c[1]` say: a float if `c[3]`, else an integer. NaN or INT64_MIN if they are not simply that.
    Up to 15 digits and a division are exact enough to give the nearest float. */
 static void loop_num(uint64_t *c) {
@@ -213,7 +246,7 @@ static void loop_num(uint64_t *c) {
   memcpy(c, &v, 8);
 }
 uint64_t opp_b_at(uint32_t which) {
-  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text, loop_num, loop_join, loop_rep };
+  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text, loop_num, loop_join, loop_rep, loop_key };
   return (uint64_t)(uintptr_t)all[which];
 }
 

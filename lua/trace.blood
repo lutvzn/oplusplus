@@ -123,7 +123,7 @@ pub const IR_TRUNC: u8 = 75
 /// `a` is word `k & 255` of the call that comes next, as a float of 4 bytes if `k` has 256; then that call, through the
 /// function at `k`; and that C cannot call Lua.
 pub const IR_CARG: u8 = 76
-/// In `k` of a comparison: whether a string was made.
+/// In `k` of a comparison: whether a string was made, or there was room for a key.
 pub const NO_TEXT: u64 = 9
 pub const IR_CCALL: u8 = 77
 pub const IR_QUIET: u8 = 78
@@ -133,6 +133,8 @@ pub const IR_GONE: u8 = 79
 pub const IR_FROM: u8 = 80
 /// Back to there: the results are in the snapshot, by their place from the function's own slot on. Always the last.
 pub const IR_POP: u8 = 81
+/// The call before it has set key `b` of table `a`, which may be a new one.
+pub const IR_KEYED: u8 = 82
 
 @derive(Copy)
 pub struct Ins { pub op: u8, pub t: u8, pub a: u32, pub b: u32, pub k: u64, pub snap: u32 }
@@ -263,6 +265,7 @@ fn Trace.latest(t: Trace, a: u32) -> u32 {
         let i = std.num.max(reads, writes)
         let o = t.ir[i]
         if i == reads { reads = t.prev[i] } else { writes = t.prev[i] }
+        if (x.op == IR_NODE || x.op == IR_HERE) && t.newest(IR_KEYED) > i { return 0 }
         if o.a == a { return i }
         if x.op == IR_ELEM && t.ir[o.a].op == IR_ELEM {
             let other = t.ir[o.a]
@@ -466,7 +469,7 @@ fn Trace.emit(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
                 if o.k == k { let v = if o.op == IR_UP { i } else { o.b }; if t.ir[v].t.to_u32() != ty { t.stop("type changed") }; return v }
             }
         }
-        IR_CARG | IR_CCALL | IR_POKE | IR_STORE | IR_PUSH | IR_NEW | IR_NEWKEY | IR_SETMETA | IR_SETUP => {}
+        IR_KEYED | IR_CARG | IR_CCALL | IR_POKE | IR_STORE | IR_PUSH | IR_NEW | IR_NEWKEY | IR_SETMETA | IR_SETUP => {}
         _ => {
             // A key can only appear, and a metatable change, through what is recorded here.
             // Storing nil could make a key go away: `record` gives up on that.
@@ -474,9 +477,9 @@ fn Trace.emit(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
             match op {
                 IR_THERE => for y in [IR_LOAD, IR_STORE] { let i = t.newest(y); while i != 0 { if t.ir[i].a == a { return 0 }; i = t.prev[i] } }
                 IR_LEN | IR_ALEN => from = t.newest(IR_PUSH),
-                IR_GONE => from = std.num.max(t.newest(IR_STORE), std.num.max(t.newest(IR_PUSH), t.newest(IR_NEWKEY))),
+                IR_GONE => from = std.num.max(t.newest(IR_STORE), std.num.max(t.newest(IR_PUSH), std.num.max(t.newest(IR_KEYED), t.newest(IR_NEWKEY)))),
                 IR_META => { from = t.newest(IR_SETMETA); while from != 0 && t.new_table(t.ir[from].a) { from = t.prev[from] } }
-                IR_LACKS => { from = t.newest(IR_NEWKEY); while from != 0 && (t.new_table(t.ir[from].a) || t.ir[from].k != k) { from = t.prev[from] } }
+                IR_LACKS => { from = t.newest(IR_NEWKEY); while from != 0 && (t.new_table(t.ir[from].a) || t.ir[from].k != k) { from = t.prev[from] }; from = std.num.max(from, t.newest(IR_KEYED)) }
                 _ => (),
             }
             let i = t.newest(op)
@@ -592,6 +595,23 @@ fn Vm.rec_field(mut vm: Vm, r0: u32, id0: u64, key: u64) -> u32 {
     }
     vm.tr.stop("long __index chain")
     0
+}
+/// `t[k] = v` for a key that is not there yet. For more room the interpreter does it: not worth it for small tables, which
+/// need that most of the time.
+fn Vm.rec_key(mut vm: Vm, t: Value, r: u32, k: Value, kr: u32, v: Value, x0: u32) needs { Native } {
+    let n = vm.t.v[t.bits].nodes.len()
+    if vm.tr.new_table(r) || vm.t.v[t.bits].meta != 0 || n < 8 || vm.t.v[t.bits].last_free == 0 { vm.tr.stop("new key"); return }
+    let x = vm.rec_made(x0)
+    let _ = vm.tr.emit(IR_META, 0, r, 0, 0)
+    let tabs = vm.tr.k(Value.int(VM_TABS - area(CALL)))
+    let types = vm.tr.k(Value.int((k.tag | v.tag << 8).to_i64()))
+    let words = [tabs, r, kr, x, types]
+    for i in 0..5 { let _ = vm.tr.emit(IR_CARG, 0, words[i], 0, i + 1) }
+    let y = vm.tr.emit(IR_CCALL, INT, 0, 0, Native.b_at(8))
+    let zero = vm.tr.k(Value.int(0))
+    if !vm.tr.on { return }
+    let _ = vm.tr.emit(IR_NE, INT, y, zero, NO_TEXT)
+    let _ = vm.tr.emit(IR_KEYED, 0, r, kr, 0)
 }
 /// Whether loop_join of native/ffi.c can write this number.
 @overflow(wrap)
@@ -872,7 +892,7 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
             let ref: u32 = 0
             if n != NONE && vm.t.v[t.bits].nodes[n].vt.to_u32() != NIL { ref = vm.rec_node(r, t.bits, n, key); let _ = vm.tr.emit(IR_THERE, 0, ref, 0, 0) }
             else if vm.tr.new_table(r) { ref = vm.tr.emit(IR_NEWKEY, STR, r, 0, key) }
-            else { vm.tr.stop("new key"); return }
+            else { let kr = vm.tr.k(vm.k[kb + i_b(i)]); vm.rec_key(t, r, vm.k[kb + i_b(i)], kr, v, x); return }
             if !vm.tr.new_table(r) { x = vm.rec_made(x) }
             let _ = vm.tr.emit(IR_STORE, 0, ref, x, 0)
         }
@@ -958,7 +978,7 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
                 kr = vm.rec_made(kr)
                 x = vm.rec_made(x)
                 if v.is_nil() { vm.tr.stop("store of nil"); return }
-                if vm.tr.new_table(r) || vm.t.v[t.bits].get(k).is_nil() { vm.tr.stop("new key"); return }
+                if vm.tr.new_table(r) || vm.t.v[t.bits].get(k).is_nil() { vm.rec_key(t, r, k, kr, v, x); return }
                 let at = vm.rec_find(r, kr, k)
                 let _ = vm.tr.emit(IR_THERE, 0, at, 0, 0)
                 let _ = vm.tr.emit(IR_STORE, 0, at, x, 0)
@@ -2114,6 +2134,19 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
             return
         }
         let x = if n > 0 { vm.at(abs + a + 1) } else { VNIL }
+        // `getmetatable`
+        if id == 4 && x.tag == TAB && !vm.tr.new_table(args[0]) {
+            let m = vm.t.v[x.bits].meta
+            let _ = vm.tr.emit(IR_META, 0, args[0], 0, m.to_u64())
+            let y = vm.tr.k(if m == 0 { VNIL } else { Value.obj(TAB, m) })
+            if m != 0 {
+                let name = vm.mm[M_METATABLE].to_u64()
+                if !vm.t.v[m].get_str(name).is_nil() { vm.tr.stop("__metatable"); return }
+                let _ = vm.tr.emit(IR_LACKS, 0, y, 0, name)
+            }
+            vm.rec_result(o + a, want, y)
+            return
+        }
         let v: u32 = 0
         if id >= N_BUF && id < N_BUF + 18 {
             v = vm.rec_buffer(id - N_BUF, abs + a + 1, args)

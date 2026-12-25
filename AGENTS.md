@@ -217,6 +217,17 @@ are 1.2 to 3 times as fast, but none of the 20 programs changed by more than abo
 `table.sort`, other iterators). LuaJIT leaves out strings that nobody needs
 (`"a" .. b` in a loop that only takes its length), and we make them.
 
+New keys that are strings, tables or functions are now added in loops
+(`Vm.rec_key`, `loop_key` in `native/ffi.c`), and `getmetatable` of a table is
+recorded. If the table has to grow, or another key would have to move, the
+interpreter does it: loops may have that key's address. `IR_KEYED` says that what
+was known to be missing may be there now. Tables with fewer than 8 nodes still
+stop the recording, as they grow most of the time (probably why JSON still stops). Only
+`lru` gained (1.09x to 1.12x). Loops that do nothing else got 1.1x: compiled code
+adds a key in 25 ns anyway. inspect's `countCycles` stops at other things: it
+calls itself, and its values have several types. How often a reason to stop comes
+up says little about what it costs. Look at where the time goes first.
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in
