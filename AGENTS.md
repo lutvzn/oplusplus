@@ -71,8 +71,31 @@ By benchmark:
   (`Closure.traced`), and it can still be collected. Tried and taken out:
   liveness across branches and calls, as in LuaJIT's `snap_usedef`, for what
   exits write. 12% fewer stores, but only 1% faster, and md5 and chameneos
-  got 3 to 4% slower. Left: `group:intersect` calls itself, and its return and
-  the `ipairs` step after it run in `jit.blood` code, outside traces.
+  got 3 to 4% slower.
+  The main difference left is returns. `group:intersect` loops over its
+  children and calls itself. LuaJIT records through the return into the
+  caller (`IR_RETF` in `lj_record_ret`: a guard on the caller, then the frame
+  is dropped): 45 of its 126 traces do that, and 100 link to the one `ipairs`
+  loop. O++ stops with "return" when `tr.levels` is empty (`OP_RETURN` in
+  `lua/trace.blood`), so the return and the next `ipairs` step run in
+  `jit.blood` code. A scratch LuaJIT with only that turned off (`NYIRETL`
+  instead of `IR_RETF`), `ray 5`, five runs each:
+
+  | | Cycles | Instructions | Stores |
+  | --- | ---: | ---: | ---: |
+  | LuaJIT | 1766M | 6.8G | 210M |
+  | LuaJIT without it | 2423M | 9.6G | 495M |
+  | O++ (`8cce647`, untuned) | 2796M | 12.6G | 1301M |
+
+  So it is worth up to about 60% of the gap; less is likely, as LuaJIT then
+  falls back to its interpreter and O++ to compiled code. Extra instructions
+  with one LuaJIT optimization off (one run each): fold 26%, fwd 16%, cse 15%,
+  loop 12%, abc 6%, sink 0%. How much weaker O++'s versions are is not measured.
+  Next, not started: let side traces record through a return. Returns from
+  calls made in the trace work already; new are dropping a frame that the
+  trace did not make, and exits after that, which are the main risk. Keep it
+  only if `ray` clearly gains. Whether it helps `recursive-ack` and
+  `recursive-fib` is not known.
 - **md5 (0.86x, was 0.59x):** three causes. The byte loop was recorded while
   its list was being filled, so later rounds, which overwrite, left it each
   time; `Vm.usual` now records it anew (also nsieve, 0.83x to 0.93x). Every
