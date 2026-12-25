@@ -1218,3 +1218,13 @@ do -- Work that is the same in each round, stores of a value that is there alrea
   for r = 1, 80 do sq(-9, 9) end
   print(sq(-20, 20), sq(94906260, 94906280))
 end
+do -- Pieces of every length up to 40, found again by compiled code: they are the same strings as the ones made elsewhere.
+  local text = ("The quick brown fox jumps over the lazy dog, 0123456789 times."):rep(3)
+  local sub = string.sub
+  for len = 1, 40 do
+    local seen, same = {}, 0
+    for i = 1, 60 do seen[table.concat({ text:byte(i, i + len - 1) }, ",")] = true; seen[string.char(text:byte(i, i + len - 1))] = i end
+    for r = 1, 4 do for i = 1, 60 do if seen[sub(text, i, i + len - 1)] then same = same + 1 end end end
+    assert(same == 240, len)
+  end
+end

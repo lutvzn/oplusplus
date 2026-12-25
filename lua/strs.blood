@@ -79,7 +79,8 @@ priv fn hash_bytes(d: [u8]) -> u32 {
     } else {
         h = (h ^ (std.bytes.load_u32_le(d, 0).to_u64() | (std.bytes.load_u32_le(d, n - 4).to_u64() << 32))) * HASH_MUL
     }
-    (h >> 32).to_u32()
+    // The last characters are only in the upper bits by now, and buckets go by the lower ones. As in loop_text.
+    ((h >> 32) ^ (h >> 48)).to_u32()
 }
 
 @inline(always)

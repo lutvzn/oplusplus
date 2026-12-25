@@ -107,7 +107,9 @@ static void loop_text(uint64_t *c) {
     memcpy(&w, d + n - 8, 8); h = (h ^ w) * mul;
   } else if (n > 4) {
     uint32_t x, y; memcpy(&x, d, 4); memcpy(&y, d + n - 4, 4); h = (h ^ (x | (uint64_t)y << 32)) * mul;
-  } else {
+  }
+  if (n > 4) h ^= h >> 48 << 32;
+  else {
     /* Same reversible short-string hash as hash_bytes and Gen.short_sub. */
     uint32_t x = 0;
     if (n == 4) memcpy(&x, d, 4);

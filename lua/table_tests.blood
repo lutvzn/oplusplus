@@ -12,6 +12,21 @@ test "interning" {
     assert s.count == 1 && s.intern(b"hello") == a
 }
 
+test "similar strings do not share a bucket" {
+    for kind in 0..4 {
+        let s = Strs.new()
+        for i in 10000..30000 { let _ = s.intern(if kind == 0 { "$i" } else if kind == 1 { "k$i" } else if kind == 2 { "item_$i" } else { "user.name_$i" }) }
+        let most: u64 = 0
+        for b in 0..s.buckets.len() {
+            let n: u64 = 0
+            let id = s.buckets[b]
+            while id != 0 { n += 1; id = s.ents[id].next }
+            most = std.num.max(most, n)
+        }
+        assert most <= 12
+    }
+}
+
 test "tables agree with a map" (seed: u64) {
     let t = Table.new()
     let m: Map<i64, i64> = Map.new()

@@ -143,13 +143,21 @@ is not in user cycles.
   worse: 1 MB made lists of 200,000 that come and go take 1.9 times as long,
   16 MB slowed nsieve and euler14-bit by 7%. `libopp` still copies, as malloc
   belongs to the host program there.
+- **k-nucleotide (0.97x, was 0.76x):** the hash of strings longer than 4 bytes
+  ended in a multiplication, after which the last characters are only in its
+  upper bits, but buckets go by the lower ones. `GGTAAA` and `GGTAAC` shared
+  one, and 50,000 keys like `item_00042` had 50 strings to look at for each
+  one found, now 1.4. Up to 2.1 times as fast for 20,000 such keys, the same
+  for 200,000, and up to 23% slower for 500,000: the old hash put neighbours
+  next to each other in memory. Twice as many buckets did not help. The hash
+  is in `hash_bytes` and `loop_text`, which must agree. Left: cache misses in
+  the string pool, and LuaJIT still makes such keys 2 to 3 times as fast.
 - **scimark-sor (0.94x):** not rechecked. Cross-iteration forwarding closed
   most of the gap.
 
 Next, if continuing: look first at how much time is outside machine code
 (`perf report -s sym`), and at whether a hot loop is left every round; that is
-how coroutine-ring and md5 were found. `ray` is about 95% machine code. Sharing snapshots inside loops is not tried yet. `k-nucleotide` spends 40% in `loop_text`, mostly on cache misses in
-the string table. Keep LuaJIT-specific number/bit rules guarded by mode.
+how coroutine-ring and md5 were found. `ray` is about 95% machine code. Sharing snapshots inside loops is not tried yet. Keep LuaJIT-specific number/bit rules guarded by mode.
 
 ## Goal and working tree
 
