@@ -534,6 +534,13 @@ Next, if continuing: look first at how much time is outside machine code
 (`perf report -s sym`), and at whether a hot loop is left every round; that is
 how coroutine-ring and md5 were found. `ray` is about 95% machine code. Sharing snapshots inside loops is not tried yet. Keep LuaJIT-specific number/bit rules guarded by mode.
 
+## Bytecode is checked when it is loaded
+
+`sound` in `lua/verify.blood` refuses binary chunks that our compiler could not have made, as machine code trusts the instructions. Whoever adds an instruction, gives a
+bit of one a meaning, or changes how loops, constructors or `...` are compiled has to teach it that, or valid chunks no longer load (`tests/bytecode.lua`). It was tried
+on 15,250 valid chunks in the three modes and on about 20,000 damaged ones without a crash; before the last rules about 25 in 7,200 crashed. Two things it does not see:
+upvalues that are still open when a loop or a constructor reuses their register, and wrong types that the interpreter would report anyway.
+
 ## Goal and working tree
 
 Improve the weakest O++ results on https://oplusplus.org/#benchmarks

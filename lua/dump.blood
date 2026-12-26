@@ -1,6 +1,6 @@
 /// Binary chunks: `string.dump` and loading them back. The header is the reference's, so tools
 /// recognise it, but the version byte's format and all that follows are O++'s own.
-/// As in the reference, only the shape is checked: a chunk made by hand can still stop the program.
+/// Unlike the reference, `sound` checks the code too, as machine code trusts it.
 namespace opp
 
 priv const HEAD: [u8; 40] = [
@@ -51,7 +51,7 @@ pub fn Vm.dump(vm: Vm, main: u32, strip: bool, mut out: std.bytes.Bytes) {
         for i in 0..h.nk {
             let v = vm.unwide(vm.k[h.k + i])
             b.push_byte(v.tag.to_u8())
-            if v.tag == STR { b.push_u32_le(d.str(v.bits.to_u32())) } else if v.is_num() || v.tag >= K_I64 { b.push_u64_le(v.bits) }
+            if v.tag == STR { b.push_u32_le(d.str(v.bits.to_u32())) } else if v.is_num() || v.tag == NAT || v.tag >= K_I64 { b.push_u64_le(v.bits) }
         }
         b.push_u32_le(p.nkids)
         for i in 0..p.nkids.to_u64() { b.push_u32_le(place.get(vm.kid(p, i)) ?? 0) }
@@ -135,8 +135,10 @@ pub fn undump(mut strs: Strs, s: [u8]) -> Vec<Body> fails { std.Malformed } {
         for _i in 0..c.count(s, 8)? { p.code.push(c.word(s, 8)?) }
         for _i in 0..c.count(s, 1)? {
             let tag = c.byte(s)?.to_u32()
-            if tag > STR && tag < K_I64 || tag > K_IMAG { fail std.Malformed { at: c.at } }
-            let bits: u64 = if tag == STR { c.str(s, names)?.to_u64() } else if tag == INT || tag == FLT || tag >= K_I64 { c.word(s, 8)? } else { 0 }
+            if tag > STR && tag < K_I64 && tag != NAT || tag > K_IMAG { fail std.Malformed { at: c.at } }
+            let bits: u64 = if tag == STR { c.str(s, names)?.to_u64() } else if tag == INT || tag == FLT || tag == NAT || tag >= K_I64 { c.word(s, 8)? } else { 0 }
+            // LuaJIT mode's bit operators are calls of these.
+            if tag == NAT && (bits <= N_BIT.to_u64() || bits > N_BIT.to_u64() + 7) { fail std.Malformed { at: c.at } }
             p.k.push(Value { bits, tag })
         }
         for _i in 0..c.count(s, 4)? {
@@ -147,6 +149,8 @@ pub fn undump(mut strs: Strs, s: [u8]) -> Vec<Body> fails { std.Malformed } {
         for _i in 0..c.count(s, 7)? { p.ups.push(UpDesc { name: c.str(s, names)?, in_stack: c.byte(s)? != 0, idx: c.byte(s)?, kind: c.byte(s)?, fixed: 0 }) }
         for _i in 0..c.count(s, 4)? { p.lines.push(c.word(s, 4)?.to_u32()) }
         for _i in 0..c.count(s, 12)? { p.locs.push(LocVar { name: c.str(s, names)?, from: c.word(s, 4)?.to_u32(), to: c.word(s, 4)?.to_u32() }) }
+        p.flags &= ~F_SLOW
+        if !sound(p, list) { fail std.Malformed { at: c.at } }
         list.push(move p)
     }
     list

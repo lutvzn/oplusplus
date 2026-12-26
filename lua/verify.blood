@@ -1,0 +1,184 @@
+/// Checks the code of a binary chunk before it may run. The interpreter and the compilers trust what the compiler of source
+/// text always does, and machine code reads and writes registers without looking, so a damaged chunk could do anything.
+/// The rules: registers, constants, upvalues and jumps exist; what belongs together (a test and its jump, a call and what
+/// takes all its results, the parts of a loop) is together; loops are entered at their start; nothing in one writes its counter.
+namespace opp
+
+priv fn str_const(b: Body, k: u64) -> bool { k < b.k.len() && b.k[k].tag == STR }
+priv fn num_const(b: Body, k: u64) -> bool { k < b.k.len() && (b.k[k].is_num() || b.k[k].tag >= K_I64) }
+/// Whether instruction `i` leaves a list of values that only the next one knows the end of.
+priv fn leaves_open(i: u64) -> bool {
+    let op = i_op(i)
+    op == OP_TAILCALL || ((op == OP_CALL || op == OP_VARARG) && i_c(i) == 0)
+}
+/// Whether it takes such a list.
+priv fn takes_open(i: u64) -> bool {
+    let op = i_op(i)
+    (op == OP_CALL || op == OP_TAILCALL || op == OP_RETURN || op == OP_SETLIST) && i_b(i) == 0
+}
+/// Where the jump of `i` at `pc` goes; `pc` + 1 if it has none.
+priv fn jump_to(i: u64, pc: u64) -> i64 {
+    let next = pc.to_i64() + 1
+    match i_op(i) {
+        OP_JMP | OP_FORLOOP | OP_TFORLOOP | OP_TFORPREP => next + i_sbx(i),
+        OP_FORPREP => next + i_sbx(i) + 1,
+        OP_LFALSESKIP => next + 1,
+        _ => next,
+    }
+}
+
+/// The end of the registers that only the loop which `i` prepares may write.
+priv fn own(i: u64) -> u64 { i_a(i).to_u64() + (if i_op(i) == OP_FORPREP { 3 } else { 4 }) }
+/// The registers that `i` may write: from the first one to before the second one.
+priv fn writes(i: u64) -> (u64, u64) {
+    let a = i_a(i).to_u64()
+    match i_op(i) {
+        // A call and what works as one use all from there on.
+        OP_CALL | OP_TAILCALL | OP_CONCAT | OP_VARARG | OP_TFORPREP | OP_TFORCALL => (a, 256),
+        OP_LOADNIL => (a, a + i_b(i) + 1),
+        OP_FORPREP => (a, a + 3),
+        OP_SELF => (a, a + 2),
+        op => (a, if sets_a(op) { a + 1 } else { a }),
+    }
+}
+
+/// Whether `i` has one operand of 32 bits, and whether it has a `k`.
+priv fn op_wide(op: u8) -> bool {
+    match op { OP_LOADI | OP_LOADF | OP_LOADK | OP_JMP | OP_FORLOOP | OP_FORPREP | OP_TFORPREP | OP_TFORLOOP | OP_CLOSURE | OP_ERRNNIL => true, _ => false }
+}
+priv fn has_k(op: u8) -> bool {
+    match op { OP_SETTABUP | OP_SETTABLE | OP_SETI | OP_SETFIELD | OP_RETURN | OP_TAILCALL | OP_VARARG => true, _ => is_test(op) }
+}
+/// Whether the operands of `b.code[pc]` are there.
+priv fn fits(b: Body, all: [Body], pc: u64) -> bool {
+    let i = b.code[pc]
+    let (a, x, y, regs, nk) = (i_a(i).to_u64(), i_b(i), i_c(i), b.stack.to_u64(), b.k.len())
+    let ups = b.ups.len()
+    // Bits without a meaning have to be clear: the compilers use some of them.
+    if op_wide(i_op(i)) { if i >> 48 != 0 { return false } } else if i_op(i) != OP_SETLIST && ((i >> 49) & 127 != 0 || (i_k(i) && !has_k(i_op(i)))) { return false }
+    if i_op(i) == OP_JMP && a != 0 { return false }
+    // A register, or a constant if the instruction says so.
+    let last = if i_k(i) { y < nk } else { y < regs }
+    match i_op(i) {
+        OP_SETTABUP => a < ups && str_const(b, x) && last,
+        OP_JMP | OP_RETURN0 | OP_VARARGPREP => true,
+        OP_RETURN => if x == 0 { a < regs } else { a + x - 1 <= regs },
+        _ if a >= regs => false,
+        OP_LOADI | OP_LOADF | OP_LOADFALSE | OP_LFALSESKIP | OP_LOADTRUE | OP_CLOSE | OP_TBC | OP_TEST | OP_RETURN1 => true,
+        OP_EQI | OP_LTI | OP_LEI | OP_GTI | OP_GEI => true,
+        OP_MOVE | OP_ADDI | OP_SHLI | OP_SHRI | OP_UNM | OP_BNOT | OP_NOT | OP_LEN | OP_EQ | OP_LT | OP_LE | OP_TESTSET | OP_GETI => x < regs,
+        OP_LOADK => i_bx(i) < nk,
+        OP_LOADNIL => a + x < regs,
+        OP_GETUPVAL | OP_SETUPVAL => x < ups,
+        OP_GETTABUP => x < ups && str_const(b, y),
+        OP_GETTABLE | OP_ADD | OP_SUB | OP_MUL | OP_MOD | OP_POW | OP_DIV | OP_IDIV | OP_BAND | OP_BOR | OP_BXOR | OP_SHL | OP_SHR => x < regs && y < regs,
+        OP_GETFIELD => x < regs && str_const(b, y),
+        OP_SELF => a + 1 < regs && x < regs && str_const(b, y),
+        OP_SETTABLE => x < regs && last,
+        OP_SETI => last,
+        OP_SETFIELD => str_const(b, x) && last,
+        OP_NEWTABLE => x <= 32,
+        OP_ADDK | OP_SUBK | OP_MULK | OP_MODK | OP_POWK | OP_DIVK | OP_IDIVK | OP_BANDK | OP_BORK | OP_BXORK => x < regs && num_const(b, y),
+        OP_EQK => x < nk,
+        OP_CONCAT => x >= 2 && a + x <= regs,
+        OP_CALL => a + x <= regs && a + y <= regs + 1,
+        OP_TAILCALL => a + x <= regs,
+        OP_FORLOOP | OP_FORPREP => a + 2 < regs,
+        OP_TFORPREP | OP_TFORLOOP => a + 3 < regs,
+        OP_TFORCALL => a + 5 < regs && y >= 1 && a + 3 + y <= regs,
+        OP_SETLIST => a + x < regs,
+        OP_CLOSURE => {
+            if i_bx(i) >= b.kids.len() { return false }
+            for u in all[b.kids[i_bx(i)].to_u64()].ups { if u.idx.to_u64() >= (if u.in_stack { regs } else { ups }) { return false } }
+            true
+        }
+        OP_VARARG => b.flags & F_VARARG != 0 && a + y <= regs + 1 && (!i_k(i) || x < regs),
+        OP_GETVARG => b.flags & F_VARARG != 0 && x < regs && y < regs,
+        OP_ERRNNIL => i_bx(i) <= nk,
+        _ => false,
+    }
+}
+
+/// Whether function `b` may run. `all` has its inner functions.
+pub fn sound(b: Body, all: [Body]) -> bool {
+    let n = b.code.len()
+    if n == 0 || b.params > b.stack || b.flags > 63 || b.k.len() > 0x7fffffff { return false }
+    if b.lines.len() != 0 && b.lines.len() != n { return false }
+    for l in b.locs { if l.from > l.to || l.to.to_u64() > n { return false } }
+    // The code cannot run past its end.
+    let end = i_op(b.code[n - 1])
+    if end != OP_RETURN && end != OP_RETURN0 && end != OP_RETURN1 && end != OP_JMP { return false }
+    // The innermost loop around each instruction, by where it is prepared; `n` for none.
+    let inside: Vec<u64> = []
+    let open: Vec<(u64, u64)> = []
+    // The earliest place that each instruction is jumped to from, from 1: 0 for a jump back, `n` + 1 for none.
+    let joins = Vec.filled<u64>(n, n + 1)
+    for pc in 0..n {
+        let to = jump_to(b.code[pc], pc)
+        if to < 0 || to >= n.to_i64() || to == pc.to_i64() + 1 { continue }
+        let t = to.to_u64()
+        joins[t] = std.num.min(joins[t], if t > pc { pc + 1 } else { 0 })
+    }
+    // Where the table in each register was made, from 1, if it is surely still there; 0 if not. `OP_SETLIST` counts on it.
+    let made = Vec.filled<u64>(256, 0)
+    // And how many list entries it has.
+    let filled = Vec.filled<u64>(256, 0)
+    for pc in 0..n {
+        let i = b.code[pc]
+        let op = i_op(i)
+        if joins[pc] <= n { for j in 0..b.stack.to_u64() { if made[j] > joins[pc] { made[j] = 0 } } }
+        if !fits(b, all, pc) { return false }
+        if (op == OP_VARARGPREP) != (pc == 0 && b.flags & F_VARARG != 0) { return false }
+        if is_test(op) && i_op(b.code[pc + 1]) != OP_JMP { return false }
+        if (pc > 0 && leaves_open(b.code[pc - 1])) != takes_open(i) { return false }
+        if takes_open(i) && i_a(i).to_u64() + (if op == OP_RETURN { 0 } else { 1 }) > i_a(b.code[pc - 1]).to_u64() { return false }
+        let to = jump_to(i, pc)
+        if to < 0 || (to >= n.to_i64() && (op < OP_RETURN || op > OP_RETURN1)) { return false }
+        while open.len() > 0 && open[open.len() - 1].1 < pc { open.truncate(open.len() - 1) }
+        // What counts a loop is its own.
+        let (low, end) = writes(i)
+        for l in open { let at = i_a(b.code[l.0]).to_u64(); if low < end && low < own(b.code[l.0]) && end > at && pc != l.1 && !(pc + 1 == l.1 && op == OP_TFORCALL) { return false } }
+        if op == OP_SETLIST {
+            let t = i_a(i).to_u64()
+            if made[t] == 0 || i_c32(i) != filled[t] { return false }
+            filled[t] += i_b(i)
+        }
+        for j in low..std.num.min(end, b.stack.to_u64()) { made[j] = 0 }
+        if op == OP_NEWTABLE { made[low] = pc + 1; filled[low] = 0 }
+        // Nor may an inner function have them.
+        if op == OP_CLOSURE { for u in all[b.kids[i_bx(i)].to_u64()].ups { if u.in_stack { for l in open { if u.idx >= i_a(b.code[l.0]) && u.idx.to_u64() < i_a(b.code[l.0]).to_u64() + 2 { return false } } } } }
+        inside.push(if open.len() > 0 { open[open.len() - 1].0 } else { n })
+        if op == OP_FORPREP || op == OP_TFORPREP {
+            // It goes to the loop's last part, which comes back to right behind it.
+            let last = if op == OP_FORPREP { to.to_u64() - 1 } else { to.to_u64() + 1 }
+            if last <= pc || last >= n || (open.len() > 0 && last > open[open.len() - 1].1) { return false }
+            let j = b.code[last]
+            if i_a(j) != i_a(i) || jump_to(j, last) != pc.to_i64() + 1 { return false }
+            if op == OP_FORPREP { if i_op(j) != OP_FORLOOP { return false } } else {
+                let c = b.code[last - 1]
+                if last < pc + 2 || i_op(j) != OP_TFORLOOP || i_op(c) != OP_TFORCALL || i_a(c) != i_a(i) { return false }
+            }
+            open.push((pc, last))
+        } else if op == OP_FORLOOP || op == OP_TFORLOOP || op == OP_TFORCALL {
+            if open.len() == 0 { return false }
+            let (from, last) = open[open.len() - 1]
+            if last != (if op == OP_TFORCALL { pc + 1 } else { pc }) || i_a(b.code[from]) != i_a(i) { return false }
+        }
+    }
+    for pc in 0..n {
+        let i = b.code[pc]
+        let op = i_op(i)
+        let to = jump_to(i, pc).to_u64()
+        if to == pc + 1 { continue }
+        if takes_open(b.code[to]) { return false }
+        // From a loop's preparation to its end, and from there back, was checked above.
+        if op == OP_FORPREP || op == OP_TFORPREP || op == OP_FORLOOP || op == OP_TFORLOOP { continue }
+        let p = inside[to]
+        if p < n {
+            // Into a loop only from inside it.
+            let last = if i_op(b.code[p]) == OP_FORPREP { jump_to(b.code[p], p) - 1 } else { jump_to(b.code[p], p) + 1 }
+            if pc <= p || pc.to_i64() > last { return false }
+        }
+    }
+    true
+}

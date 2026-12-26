@@ -50,7 +50,7 @@ pub fn Vm.ffi_hook(mut vm: Vm, name: str) -> Value needs { Sys } fails { Throw }
 /// Makes C data of the marked constants of the functions just loaded.
 pub fn Vm.wide_constants(mut vm: Vm, f: Value, placed: [u32]) needs { Sys } fails { Throw } {
     let any = false
-    for id in placed { let h = vm.hot[id]; for j in h.k..h.k + h.nk { if vm.k[j].tag >= K_I64 { any = true } } }
+    for id in placed { let h = vm.hot[id]; for j in h.k..h.k + h.nk { if vm.k[j].tag >= K_I64 || vm.k[j].tag == NAT { any = true } } }
     if !any { return }
     if !vm.mode.binary { fail vm.throw_str("bad binary format (LuaJIT's numbers)") }
     let pin = vm.pin(f)

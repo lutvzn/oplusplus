@@ -518,7 +518,7 @@ pub fn Vm.varargs(mut vm: Vm, fi: u64, to: u64, want: i64, tab: u64) needs { Sys
     let f = vm.x.frames[fi]
     let n = f.nvar.to_u64()
     if tab != 0 {
-        let v = vm.t.v[vm.at(tab).bits].get_str(vm.mm[S_N].to_u64())
+        let v = if vm.at(tab).tag == TAB { vm.t.v[vm.at(tab).bits].get_str(vm.mm[S_N].to_u64()) } else { VNIL }
         if v.tag != INT || v.bits > 0x3fffffff { fail vm.rt_error("vararg table has no proper 'n'") }
         n = v.bits
     }
