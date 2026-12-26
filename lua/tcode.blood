@@ -1173,7 +1173,7 @@ priv fn Out.one(mut o: Out, i: u64) {
             if y.op == IR_K { o.j.movi(RCX, y.k - 1) } else { let b = o.gpr(x.b, RCX); o.j.lea(RCX, b, -1) }
             if o.packed {
                 // The slot may be there already, as the second half of the last cell.
-                let have = o.j.label()
+                let have = o.j.label(); let done = o.j.label()
                 o.j.ldw(RDX, RAX, T_N)
                 o.j.rr(true, X_CMP, RCX, RDX)
                 o.leave(CC_NE, x.snap)
@@ -1187,10 +1187,13 @@ priv fn Out.one(mut o: Out, i: u64) {
                 o.j.mov(RDX, RCX)
                 o.j.slot(true, RDX)
                 o.j.m(0, true, 0xc7, 0, RDX, 8); o.j.i32(-1)
-                let done = o.j.label()
                 o.j.odd(0x80, 1, T_ODD)
                 o.j.jmp(done)
                 o.j.bind(have)
+                // After entries were cleared it can be any other slot, and `T_ODD` stays: the hash part may have the key after it.
+                o.j.ri(true, X_SUB, RDX, 1)
+                o.j.rr(true, X_CMP, RCX, RDX)
+                o.j.jcc(CC_NE, done)
                 o.j.odd(0x80, 4, ~T_ODD)
                 o.j.bind(done)
             } else {

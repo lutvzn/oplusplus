@@ -321,6 +321,9 @@ Of the 20 programs only `lru` gained (1.09x). Try small tests in a function too,
 nothing, or in a list without a metatable stores nil whatever is there. Left: new number keys in a table whose entries are in the hash part, as when it was
 not filled in order (`loop_key` takes strings, tables and functions only). None of the 20 programs gained.
 
+A wrong flag, from the edit distance work (`21f0bc2`) on, and easy to reach from `893b5dd` on: `IR_PUSH` into a cleared list always cleared `T_ODD`, so the list
+seemed one longer, a key could be in both parts, and `pairs` never ended. `tests/fuzz/clears.py` finds this, about 1 in 1,000 programs, as a timeout.
+
 A crash, in version 0.3 too: a table that is only made in a loop and is in itself (`local t = {} t.y = t`) made `Trace.used` call itself
 without end. `Trace.holds` finds it now, and the table is really made. `tests/fuzz/objects.py` finds this. `made.py` had made empty programs
 in the container, whose Python is older, and those are all the same: `fuzz.sh` now says when a generator fails.

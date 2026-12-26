@@ -1588,3 +1588,9 @@ do -- nil stored where there may be nothing: lists, their ends, fields, other ke
   local log = 0 local m = setmetatable({}, { __newindex = function(t, k, v) log = log + (v == nil and 1 or 100) end }) local function meta(t, n) for i = 1, n do t.x = nil t[i % 5 + 1] = nil t["a" .. i % 3] = nil end return log end print(meta({}, 300), meta(m, 300), meta({ 1, 2, 3 }, 300))
   local function late(n) local t = {} log = 0 for i = 1, n do t.x = nil t[1] = nil t[50] = nil if i == n - 10 then setmetatable(t, getmetatable(m)) end end return log end print(late(500))
 end
+do -- a cleared list that is filled again while the hash part has the key after its end: no key may be there twice.
+  local s, c = 0, 0 for n = 14, 400, 8 do
+    local f = (loadstring or load)("local a, n = {}, ... for i = 1, n do a[1] = nil if i % 2 == 0 then a[i % 4 + 1] = i end end return a")
+    for r = 1, 3 do local k, m = 0 for k in next, f(n) do s = s + k c = c + 1 if c > 9999 then break end end end
+  end print(s, c)
+end
