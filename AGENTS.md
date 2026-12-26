@@ -410,6 +410,16 @@ table, ask what the interpreter may move or add while they do.
 Not as LuaJIT, in the interpreter too: `tonumber` with a base takes no `0x` and no fraction, and wraps large values instead of
 rounding them; `string.format` rejects `%03s`; some arithmetic errors do not name the variable.
 
+Batch 4 (2026-12-26, 0.65 to 0.71, left there). Now in compiled code: `string.char` with up to six whole numbers (base64
+encoding 138 to 88 ms) and `string.find` of one class or set, as `"%S"` (dkjson 108 to 80 ms). Adding a side trace rebuilt the
+lists of what all loops of its function keep alive, which grew with the square of their number (libdeflate 5%). A `find` that
+found nothing gave `nil`s with old bits, which compared as unequal: `nil` has no bits.
+
+Left: libdeflate spends about a third of its time compiling. Many copies of a function with variables of their own, as methods
+made by a constructor, are slow: with 100 heaps a small program is 4 times LuaJIT's time, with 8 half of it. The compiled
+function leaves at the upvalue that differs on each call. Stopping loops from pasting it did not help, nor did its guard on the
+upvalue. `return unpack(t)` leaves machine code, and loops inside functions with `...` are not compiled (glue).
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in
