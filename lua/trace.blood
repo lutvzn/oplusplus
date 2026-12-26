@@ -2362,6 +2362,30 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
             vm.rec_result(o + a, want, args[0])
             return
         }
+        // `unpack(t)` of a short list: each element is loaded, and another length leaves.
+        if fun.bits.to_u32() == N_UNPACK && n == 1 && !tail && vm.at(abs + a + 1).tag == TAB && vm.t.v[vm.at(abs + a + 1).bits].meta == 0 {
+            let t = vm.at(abs + a + 1).bits
+            let len = vm.t.v[t].len()
+            if len > 8 || len > vm.t.v[t].dense() || o + a + len == 0 { vm.tr.stop("unpack of a long list"); return }
+            let _ = vm.tr.emit(IR_META, 0, args[0], 0, 0)
+            let now = vm.tr.emit(IR_LEN, INT, args[0], 0, 0)
+            let was = vm.tr.k(Value.int(len.to_i64()))
+            vm.rec_cmp(IR_EQ, now, was, true)
+            let got: Vec<u32> = []
+            for x in 0..len {
+                let v = vm.t.v[t].get_int(x.to_i64() + 1)
+                if v.is_nil() { vm.tr.stop("no such element"); return }
+                if vm.as_float(v) { v = Value.float(v.as_int().to_f64()); vm.t.v[t].put(x, v) }
+                let k = vm.tr.k(Value.int(x.to_i64() + 1))
+                let e = vm.rec_elem(args[0], k)
+                got.push(vm.rec_load(e, v))
+            }
+            for x in o + a..vm.tr.now.len() { vm.tr.now[x] = 0 }
+            let kept: u64 = if want < 0 { len } else { want.to_u64() }
+            for x in 0..kept { let v = if x < len { got[x] } else { vm.tr.k(VNIL) }; vm.tr.set(o + a + x, v) }
+            vm.tr.open = if want < 0 { (o + a + len).to_u32() } else { 0 }
+            return
+        }
         let id = fun.bits.to_u32()
         if (id == N_PAIRS || id == 5) && n >= 1 && want > 0 && vm.at(abs + a + 1).tag == TAB && !vm.tr.new_table(args[0]) {
             if id == N_PAIRS {

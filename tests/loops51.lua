@@ -1708,3 +1708,32 @@ do -- a sum past 2^53 is rounded before a constant is taken off it again, in a l
   print(f(150, -3, 2, 2))
   print(f(150, -3, 2, 2))
 end
+
+-- `unpack` of a short list in a loop: lists that change, grow, lose an element or have a metatable.
+do
+local unpack = unpack or table.unpack
+local function f(...) return select('#', ...), ... end
+local function g(a, b, c) return tostring(a) .. tostring(b) .. tostring(c) end
+local lists = { {1,2,3}, {"a","b"}, {}, {1.5}, {true,false,true}, {10,20,30,40,50,60,70,80}, {1,2,3,4,5,6,7,8,9}, setmetatable({4,5},{}), {[1]=1,[2]=2,x=3}, {n=1} }
+for round = 1, 3 do
+  for li = 1, #lists do
+    local t = lists[li]
+    local r = {}
+    for i = 1, 200 do
+      if i == 150 and li == 1 then t[4] = 4 end
+      if i == 170 and li == 1 then t[4] = nil t[3] = "x" end
+      if i == 180 and li == 2 then t[2] = nil end
+      if i == 190 and li == 2 then t[2] = 7 end
+      local a, b, c = unpack(t)
+      local d = unpack(t)
+      r[#r+1] = g(unpack(t)) .. " " .. tostring(a) .. tostring(b) .. tostring(c) .. tostring(d) .. " " .. tostring((f(unpack(t))))
+      local u = { unpack(t) }
+      r[#r+1] = #u
+    end
+    local h = 0
+    local s = table.concat(r, ";")
+    for i = 1, #s do h = (h * 31 + s:byte(i)) % 1000000007 end
+    print(round, li, h, r[1], r[#r-1])
+  end
+end
+end

@@ -13,11 +13,16 @@ def args(inside, names, lo=0, hi=5):
     out = [r.choice(names if names and r.random() < 0.5 else LITERALS) for _ in range(r.randint(lo, hi))]
     if inside and r.random() < 0.6: out.append(r.choice(["...", "...", "...", "(...)", "select(2, ...)", "unpack({...}, 1, 2)"]))
     elif funcs and r.random() < 0.15: out.append(f"{r.choice(funcs)}({', '.join(r.choice(LITERALS) for _ in range(r.randint(0, 3)))})")
+    if r.random() < 0.25: out.append("unpack(L)")
     return ", ".join(out)
 
 
 def statement(names, vararg):
     k = r.random()
+    # A list that `unpack` reads, which grows and shrinks but has no holes.
+    if r.random() < 0.08: return f"if i % {r.choice([3, 7, 41])} == 0 then L[#L + 1] = {r.choice(['i', '2.5', repr('x')])} end if #L > {r.randint(2, 6)} then L = {{ i }} end"
+    if r.random() < 0.05: return f"if i % {r.choice([5, 11, 37])} == 0 then L[#L] = nil end"
+    if r.random() < 0.06: return f"local w1, w2, w3 = unpack(L) acc = acc + num(w1) + num(w3)"
     if k < 0.2 and vararg:
         new = [f"v{r.randint(1, 6)}" for _ in range(r.randint(1, 4))]
         names += new
@@ -53,7 +58,7 @@ def function(n):
     funcs.append(f"g{n}")
 
 
-print("local i, acc = 0, 0 local unpack = table.unpack or unpack")
+print("local i, acc = 0, 0 local unpack = table.unpack or unpack local L = { 1, 2 }")
 print("local function num(x) if type(x) == 'number' and x == x and x > -1e6 and x < 1e6 then return x elseif x then return 1 end return 0 end")
 print("local function show(...) local t = {} for k = 1, select('#', ...) do local x = select(k, ...) t[k] = type(x) == 'table' and 'T' or type(x) == 'number' and ('%.6g'):format(x) or tostring(x) end return table.concat(t, ' ') end")
 for n in range(r.randint(2, 6)): function(n)
