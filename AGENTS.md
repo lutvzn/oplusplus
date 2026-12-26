@@ -370,6 +370,14 @@ has C data later was left each round, as ways out that make something do not cou
 Also as LuaJIT now: `bit` functions with a float next to a 64-bit integer take all of its bits. Left, per hash, 1.2 to 5 times LuaJIT's time: `blake2s`, `sha512` and `blake2b` most.
 None of the other nine libraries, the 20 programs or the 29 benchmarks changed.
 
+LuLPeg (0.09x to 0.32x, 2026-12-26) keeps its sets of characters in a C struct of booleans whose metatype has an `__index` function, as it uses the FFI if there is one.
+A number key on such a struct went through three Lua functions of the FFI each time, and loops stopped there; now `Vm.own_index` gives the `__index` function for
+it, in all loops. A loop that had read a *false* C boolean was rejected: the opposite comparison got `k` = 1, which on `IR_EQ` also means a string that must not
+change. And a way out after such a read now goes on after it, so the C data that was read from is not made just to leave. A loop rebuilt because a list outgrew it
+is rebuilt at most 3 times, not 30. Left, against LuaJIT (3x): loops are rebuilt for many function identity guards, `unpack` with 3 arguments and `tonumber`
+leave the loop. Also tried: side code for ways out that make something (CNEW and tables), so that they count and get traces of their own. No gain on LuLPeg
+or small loops that make tables, so it was not kept.
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in
