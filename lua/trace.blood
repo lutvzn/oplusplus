@@ -2447,9 +2447,9 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
             let _ = vm.tr.emit(IR_META, 0, args[0], 0, m.to_u64())
             let y = vm.tr.k(if m == 0 { VNIL } else { Value.obj(TAB, m) })
             if m != 0 {
+                // A `__metatable` field stands in for the metatable.
                 let name = vm.mm[M_METATABLE].to_u64()
-                if !vm.t.v[m].get_str(name).is_nil() { vm.tr.stop("__metatable"); return }
-                let _ = vm.tr.emit(IR_LACKS, 0, y, 0, name)
+                if vm.t.v[m].get_str(name).is_nil() { let _ = vm.tr.emit(IR_LACKS, 0, y, 0, name) } else { y = vm.rec_field(y, m.to_u64(), name) }
             }
             vm.rec_result(o + a, want, y)
             return

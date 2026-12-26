@@ -5089,7 +5089,7 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.j.movi(R9, STR.to_u64())
             s.raw_key()
             s.j.test(false, RDX)
-            s.leave(CC_NE)
+            s.j.jcc(CC_NE, done) // a `__metatable` field stands in for it
             s.table_of(a + 1)
             s.j.ldw(RCX, RAX, T_META)
             s.j.movi(RDX, TAB.to_u64())

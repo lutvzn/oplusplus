@@ -2336,3 +2336,33 @@ for round = 1, 4 do
   vals[#vals + 1] = nil
 end
 end
+
+-- A `__metatable` field is what `getmetatable` gives.
+do
+  local protected = { __metatable = "locked" }
+  local own = {} own.__metatable = own
+  local no = { __metatable = false }
+  local num = { __metatable = 7 }
+  local plain = {}
+  local list = { setmetatable({}, protected), setmetatable({}, own), setmetatable({}, no), setmetatable({}, num), setmetatable({}, plain), {} }
+  local function kind(v)
+    local m = getmetatable(v)
+    if m == "locked" then return 1 elseif m == own then return 2 elseif m == false then return 3 elseif m == 7 then return 4 elseif m == plain then return 5 elseif m == nil then return 6 end
+    return 7
+  end
+  for round = 1, 6 do
+    local t = {}
+    for i = 1, 600 do t[#t + 1] = kind(list[(i + round) % #list + 1]) end
+    local s = 0
+    for i = 1, #t do s = (s * 8 + t[i]) % 100003 end
+    print(round, s)
+    local one = list[(round - 1) % #list + 1]
+    local u = 0
+    for i = 1, 300 do u = u + kind(one) end
+    print(u)
+    if round == 2 then protected.__metatable = 7 end
+    if round == 3 then plain.__metatable = "locked" end
+    if round == 4 then protected.__metatable = nil; own.__metatable = own end
+    if round == 5 then num.__metatable = protected end
+  end
+end
