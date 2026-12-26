@@ -2366,3 +2366,32 @@ do
     if round == 5 then num.__metatable = protected end
   end
 end
+
+-- Objects that a loop makes and keeps: fields are added after `setmetatable`, and one constructor makes several kinds.
+do
+  local C = {} C.__index = C
+  setmetatable(C, { __call = function(self, x, y) local o = setmetatable({}, self) o:init(x, y) return o end })
+  function C:init(x, y) self.x = x self.y = y or x end
+  local D = setmetatable({}, { __index = C }) D.__index = D
+  local function mk(x) return setmetatable({ x = x }, D) end
+  local function five(i) local t = {} t.a = i t.b = i + 1 t.c = "s" t.d = i % 3 == 0 t.e = i * 2 return t end
+  local function nine(i) local t = {} t.a, t.b, t.c, t.d, t.e, t.f, t.g, t.h, t.i = i, i, i, i, i, i, i, i, i return t end
+  for round = 1, 4 do
+    local all, s = {}, 0
+    for i = 1, 400 do
+      all[#all + 1] = C(i, i % 7 > 0 and i * 2 or nil)
+      local d = mk(i) d.y = i + 1 d.z = d.x + d.y all[#all + 1] = d
+      local f = five(i) all[#all + 1] = f
+      if i % 50 == 0 then f.extra = i; f[1] = i end
+    end
+    for i = 1, #all do local o = all[i] s = (s + (o.x or o.a) + (o.y or o.b) + (o.z or 0) + (o.e or 0) + (o.extra or 0) + (o[1] or 0)) % 1000003 end
+    print(round, #all, s)
+    local keep, u = {}, 0
+    for i = 1, 300 do keep[#keep + 1] = nine(i) end
+    for i = 1, #keep do local n = 0 for k, v in pairs(keep[i]) do n = n + v end u = u + n end
+    print(u)
+    local last = all[#all - 1] local keys = {}
+    for k in pairs(last) do keys[#keys + 1] = tostring(k) end
+    table.sort(keys) print(table.concat(keys, " "))
+  end
+end

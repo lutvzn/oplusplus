@@ -14,6 +14,11 @@ def new(d=0):
     return '{}'
 def place(): return r.choice(['keep[i % 5 + 1]', 'keep[#keep + 1]', 'keep[%d]' % r.randint(1, 5), 'map["k" .. i % 6]', 'box.x', 'box.y', 'up', 'o.next', 'o[1]', 'o.x'])
 def stat(d=0):
+    # A constructor: the fields are added after the table is there, sometimes more than a small table has room for.
+    if r.random() < .15:
+        names = r.sample('xyzwvabcd', r.randint(1, 9))
+        made = r.choice(['{}', 'setmetatable({}, V)', 'setmetatable({}, V)', 'setmetatable({}, mt)', '{ x = i }'])
+        return 'local t = %s %s %s = t %s' % (made, ' '.join('t.%s = %s' % (f, val()) for f in names), place(), r.choice(['', 'note(t)', 't.%s = i' % r.choice('xyzq')]))
     k = r.random()
     if k < .4: return '%s = %s' % (place(), new())
     # Not after a nil in the list: any border may be its length then.

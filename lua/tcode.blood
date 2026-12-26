@@ -1216,7 +1216,7 @@ priv fn Out.one(mut o: Out, i: u64) {
         IR_MAKE => {
             // As `Gen.new_table` does it. The interpreter gets more of them, or collects.
             let nh = x.k & 255
-            let na = x.k >> 8
+            let na = x.k >> 8 & 0xffffff
             let out = x.snap | UNCOUNTED
             o.j.ld(RAX, RBX, VM_FRESH)
             o.j.rm(true, X_CMP, RAX, RBX, VM_LIMIT)
@@ -1985,7 +1985,7 @@ pub fn Vm.forget_loops(mut vm: Vm, p: u32) {
     vm.wide.retain(|w| w < h.code || w >= h.code + h.ncode)
     vm.floats.retain(|w| w.0 < h.code || w.0 >= h.code + h.ncode)
     vm.mixed.retain(|w| w < h.code || w >= h.code + h.ncode)
-    vm.real.retain(|w| w < h.code || w >= h.code + h.ncode)
+    vm.real.retain(|w| w / 16 < h.code || w / 16 >= h.code + h.ncode)
     vm.backs.retain(|w| w.0 < h.code.to_u64() || w.0 >= (h.code + h.ncode).to_u64())
     for i in 0..vm.traces.len() { if vm.traces[i].head >= h.code && vm.traces[i].head < h.code + h.ncode { vm.jat[vm.traces[i].head] = 0; vm.traces[i].head = NONE } }
 }

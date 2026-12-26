@@ -333,8 +333,15 @@ priv fn Trace.holds(t: Trace, r: u32, x: u32) -> bool {
     }
     false
 }
-/// New table `r` has to be made: the next recording does that.
-pub fn Trace.needs(mut t: Trace, r: u32) { if t.ir[r].op == IR_NEW && t.ir[r].t.to_u32() == TAB { t.need.push((t.ir[r].k >> 32).to_u32()) } }
+/// New table `r` has to be made: the next recording does that, with room for the fields that it has by now. What is
+/// remembered is where it is made, times 16, plus that room.
+pub fn Trace.needs(mut t: Trace, r: u32) {
+    if t.ir[r].op != IR_NEW || t.ir[r].t.to_u32() != TAB { return }
+    let n: u32 = 0
+    for i in r.to_u64()..t.ir.len() { if t.ir[i].op == IR_NEWKEY && t.ir[i].a == r { n += 1 } }
+    let room: u32 = if n <= 2 { n } else if n <= 4 { 4 } else { 8 }
+    t.need.push((t.ir[r].k >> 32).to_u32() * 16 + room)
+}
 
 /// How far into its array element `r` is, or 1 if that is no constant.
 @overflow(wrap)
@@ -669,7 +676,16 @@ fn Vm.rec_key(mut vm: Vm, t: Value, r: u32, k: Value, kr: u32, v: Value, x0: u32
     // A metatable without `__newindex` changes nothing about this.
     let m = vm.t.v[t.bits].meta
     let told = m != 0 && vm.t.v[m].get_str(vm.mm[M_NEWINDEX].to_u64()).tag != NIL
-    if vm.tr.new_table(r) || told || (n < 8 && vm.tr.ir[r].op != IR_MAKE) || vm.t.v[t.bits].last_free == 0 { vm.tr.stop("new key"); return }
+    // A table that the loop made has the room that it was made with.
+    let full = if vm.tr.ir[r].op != IR_MAKE { n < 8 || vm.t.v[t.bits].last_free == 0 } else {
+        let used: u64 = 0
+        for i in r.to_u64()..vm.tr.ir.len() { if vm.tr.ir[i].op == IR_KEYED && vm.tr.ir[i].a == r { used += 1 } }
+        let room = vm.tr.ir[r].k & 255
+        // The same instruction makes tables that get more fields: the next recording makes it with more room.
+        if used >= room && used < 8 { vm.tr.need.push((vm.tr.ir[r].k >> 32).to_u32() * 16 + (if used < 2 { used.to_u32() + 1 } else if used < 4 { 4 } else { 8 })); vm.tr.stop("a table was needed"); return }
+        used >= room
+    }
+    if vm.tr.new_table(r) || told || full { vm.tr.stop("new key"); return }
     let x = vm.rec_made(x0)
     let _ = vm.tr.emit(IR_META, 0, r, 0, m.to_u64())
     if m != 0 { let mk = vm.tr.k(Value.obj(TAB, m)); let _ = vm.tr.emit(IR_LACKS, 0, mk, 0, vm.mm[M_NEWINDEX].to_u64()) }
@@ -1254,10 +1270,10 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
         }
         OP_NEWTABLE => {
             let real = false
-            for p in vm.real { if p == vm.tr.pc { real = true } }
             let nh = if i_b(i) == 0 { 0 } else { 1u64 << (i_b(i) - 1) }
+            for p in vm.real { if p / 16 == vm.tr.pc { real = true; nh = std.num.max(nh, (p & 15).to_u64()) } }
             if real && (nh > 8 || i_c(i) > 16) { vm.tr.stop("a large table is needed"); return }
-            let r = if real { vm.tr.emit(IR_MAKE, TAB, 0, 0, i_c(i) << 8 | nh) } else { vm.tr.emit(IR_NEW, TAB, 0, 0, vm.tr.pc.to_u64() << 32 | i_c(i) << 8 | i_b(i)) }
+            let r = if real { vm.tr.emit(IR_MAKE, TAB, 0, 0, vm.tr.pc.to_u64() << 32 | i_c(i) << 8 | nh) } else { vm.tr.emit(IR_NEW, TAB, 0, 0, vm.tr.pc.to_u64() << 32 | i_c(i) << 8 | i_b(i)) }
             vm.tr.set(o + a, r)
         }
         OP_ADDI => vm.rec_num(IR_ADD, i, o, abs, Value.int(i_sc(i))),
