@@ -186,17 +186,7 @@ fn Vm.ffi(mut vm: Vm, a: Args, op: u32) -> u64 needs { Sys } fails { Throw } {
             vm.ret(a, s)
         }
         10 => { let s = vm.need_str(a, 1)?; let p = vm.c_text(s.bits); vm.ret(a, Value.int(p.to_i64())) }
-        11 => {
-            let u = vm.arg(a, 1).bits
-            let f = vm.arg(a, 2)
-            vm.uds[u].user.clear()
-            if !f.none_or_nil() {
-                vm.shade(f)
-                vm.uds[u].user.push(f)
-                if !vm.uds[u].fin && !vm.gc.closing { vm.uds[u].fin = true; vm.gc.fin.push(vm.arg(a, 1)) }
-            }
-            0
-        }
+        11 => { vm.set_gc(vm.arg(a, 1), vm.arg(a, 2)); 0 }
         12 => vm.ffi_call(a)?,
         13 => {
             let h = Native.c_open(vm.text(vm.need_str(a, 1)?.bits.to_u32()), !vm.arg(a, 2).falsy() && vm.arg(a, 2).tag != ABSENT)
@@ -745,12 +735,21 @@ pub fn Vm.is_type(vm: Vm, t: u32, v: Value) -> Option<bool> {
 }
 /// The names of the fields of a struct `t` that values in this order go to, and those by name; 0 if it is not that simple.
 pub fn Vm.plan_of(vm: Vm, t: u32) -> (u32, u32) {
+    let (plan, f) = vm.layout_of(t)
+    if plan == 0 || !vm.finalizer_of(f).is_nil() { return (0, 0) }
+    (plan, f)
+}
+/// The `__gc` of the metatype whose struct has its fields in `f`, or nil.
+fn Vm.finalizer_of(vm: Vm, f: u32) -> Value {
+    let m = vm.t.v[f].get_int(S_META)
+    if m.tag != TAB { VNIL } else { vm.t.v[m.bits].get_str(vm.mm[M_GC].to_u64()) }
+}
+/// As `plan_of`, for those with `__gc` too.
+fn Vm.layout_of(vm: Vm, t: u32) -> (u32, u32) {
     let f = vm.fields_of(t)
     if f == 0 || vm.t.v[t].get_int(C_POINTER).tag == TRUE { return (0, 0) }
     let p = vm.t.v[f].get_int(S_PLAN)
     if p.tag != TAB { return (0, 0) }
-    let m = vm.t.v[f].get_int(S_META)
-    if m.tag == TAB && vm.t.v[m.bits].get_str(vm.mm[M_GC].to_u64()).tag != NIL { return (0, 0) }
     (p.bits.to_u32(), f)
 }
 /// An empty struct of type `t`, whose fields are in `f`.
@@ -777,6 +776,16 @@ fn Vm.c_array(mut vm: Vm, t: u32, n: u64, a: Args) -> Value needs { Sys } fails 
     if a.n == 1 { let bits = to_mem(vm.arg(a, 1), kind); for i in 0..n / step { Native.f_poke(at + i * step, kind, bits) } }
     v
 }
+/// `ffi.gc(v, f)`: `f` is called with `v` once nothing else reaches it.
+fn Vm.set_gc(mut vm: Vm, v: Value, f: Value) {
+    let u = v.bits
+    vm.uds[u].user.clear()
+    if !f.none_or_nil() {
+        vm.shade(f)
+        vm.uds[u].user.push(f)
+        if !vm.uds[u].fin && !vm.gc.closing { vm.uds[u].fin = true; vm.gc.fin.push(v) }
+    }
+}
 /// New data of type `t` with the values in `a`, or nil.
 fn Vm.c_make(mut vm: Vm, t: u32, a: Args) -> Value needs { Sys } fails { Throw } {
     // A string where a `const char*` or the like is wanted.
@@ -798,7 +807,7 @@ fn Vm.c_make(mut vm: Vm, t: u32, a: Args) -> Value needs { Sys } fails { Throw }
     }
     let flat = vm.t.v[t].get_int(C_FLAT)
     if flat.tag == INT && a.n <= 1 { return vm.c_array(t, flat.bits, a)? }
-    let (plan, f) = vm.plan_of(t)
+    let (plan, f) = vm.layout_of(t)
     if plan == 0 || a.n > 8 { return VNIL }
     let spots: [u64; 8] = [0; 8]
     for i in 0..a.n {
@@ -815,6 +824,8 @@ fn Vm.c_make(mut vm: Vm, t: u32, a: Args) -> Value needs { Sys } fails { Throw }
     let r = vm.c_block(t, f)
     if vm.uds[r.bits].data == 0 { fail vm.error("not enough memory") }
     for i in 0..a.n { let kind = (spots[i] & 255).to_u32(); Native.f_poke(vm.uds[r.bits].data + (spots[i] >> 16), kind, if vm.arg(a, i + 1).tag == UDATA { vm.uds[vm.arg(a, i + 1).bits].data } else { to_mem(vm.arg(a, i + 1), kind) }) }
+    let fin = vm.finalizer_of(f)
+    if !fin.is_nil() { vm.set_gc(r, fin) }
     r
 }
 /// Pointer of type `t` to C's copy of string `id`.

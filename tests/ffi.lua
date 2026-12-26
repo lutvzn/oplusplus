@@ -323,3 +323,13 @@ do
   print(pcall(function() b.a = ffi.cast("const void *", raw) end))
   print(pcall(function() b.a = ffi.cast("int *", raw) end))
 end
+
+-- A struct with `__gc`: it runs, with fields set from the constructor, however the struct is made.
+do
+  local n, sum = 0, 0
+  local G = ffi.metatype("struct { int x; void *p; }", { __gc = function(s) n, sum = n + 1, sum + s.x end })
+  local vp = ffi.cast("void *", 0)
+  for i = 1, 3000 do local a, b = G(i, vp), ffi.new(G, 2 * i) end
+  collectgarbage() collectgarbage()
+  print(n, sum)
+end
