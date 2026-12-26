@@ -239,12 +239,14 @@ priv fn in_set(c: u8, p: [u8], pi0: u64, end: u64) -> bool {
 
 /// What a set was found to hold, a bit for each byte.
 pub struct Start {
-    /// The set as it is in the pattern, and whether it came up again after that, when `has` is made.
+    /// The set as it is in the pattern. Once it has looked at 256 bytes, `has` is made: that costs as much, and two patterns
+    /// that take turns here would otherwise make it again and again.
     text: std.bytes.Bytes
     ready: bool
+    looked: u64
     has: [u64; 4]
 }
-pub fn Start.new() -> Start { Start { text: std.bytes.Bytes.new(), ready: false, has: [0; 4] } }
+pub fn Start.new() -> Start { Start { text: std.bytes.Bytes.new(), ready: false, looked: 0, has: [0; 4] } }
 
 pub const ANYWHERE: u64 = 0xffffffffffffffff
 /// See `Vm.skip`.
@@ -270,21 +272,24 @@ fn Start.skip(mut t: Start, s: [u8], p: [u8], si: u64, pi0: u64) -> u64 {
     let ep = if known { pi + n } else { class_end(p, pi) catch { BadPattern { .. } => return ANYWHERE } }
     if ep < p.len() && (p[ep] == '*' || p[ep] == '?' || p[ep] == '-') { return ANYWHERE }
     if c == '[' {
-        if known {
-            if !t.ready {
-                t.ready = true
-                t.has = [0; 4]
-                for b in 0u64..256 { if in_set(b.to_u8(), p, pi, ep - 1) { t.has[b >> 6] |= 1 << (b & 63) } }
-            }
+        if !known {
+            t.text.clear()
+            t.text.push_bytes(p[pi..ep])
+            t.ready = false
+            t.looked = 0
+        } else if !t.ready && t.looked >= 256 {
+            t.ready = true
+            t.has = [0; 4]
+            for b in 0u64..256 { if in_set(b.to_u8(), p, pi, ep - 1) { t.has[b >> 6] |= 1 << (b & 63) } }
+        }
+        if t.ready {
             while i < s.len() && t.has[s[i].to_u64() >> 6] >> (s[i].to_u64() & 63) & 1 == 0 { i += 1 }
             return if i < s.len() { i } else { s.len() + 1 }
         }
-        t.text.clear()
-        t.text.push_bytes(p[pi..ep])
-        t.ready = false
     }
     if c != '%' && c != '[' && c != '.' { if i < s.len() { i = std.bytes.find_byte(s, i, s.len(), c) } }
     else { while i < s.len() && !one(s[i], p, pi, ep) { i += 1 } }
+    if c == '[' { t.looked += i - si }
     if i < s.len() { i } else { s.len() + 1 }
 }
 
