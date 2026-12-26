@@ -210,3 +210,30 @@ do -- a metatype's `__index` function with number keys, and C booleans that loop
   local P = ffi.typeof("$ *", Set) local p, t = ffi.cast(P, sets[1]), 0
   for i = 1, 100 do t = t + p[0].upper + (p[0][3] and 1 or 0) end print(t, p[0][99], p[0].other)
 end
+do -- 64-bit integers stored into smaller whole numbers of C data
+  local ok, ffi = pcall(require, "ffi")
+  if ok then
+    local bit = require "bit"
+    local kinds = { "int8_t", "uint8_t", "int16_t", "uint16_t", "int32_t", "uint32_t", "int64_t", "uint64_t", "double", "float", "bool", "char" }
+    local values = { 0LL, 1LL, -1LL, 0x7fLL, 0x80LL, 0x1FFLL, 0x12345678LL, 0x123456789abcdefLL, -0x123456789abcLL, 0xffffffffffffffffULL, 0x8000000000000000ULL }
+    for _, k in ipairs(kinds) do
+      local a, s = ffi.new(k .. "[16]"), ffi.new("struct { " .. k .. " x; int y; }")
+      local out = {}
+      for i = 1, 200 do
+        local v = values[i % #values + 1] + i % 3
+        local ok1 = pcall(function() a[i % 16] = v; s.x = v end)
+        out[#out + 1] = ok1 and tostring(a[i % 16]) .. tostring(s.x) or "no"
+      end
+      for i = 0, 3000 do a[i % 16] = bit.bxor(i, 5) + 0LL; s.y = i + 0x100000000LL end
+      local t = {} for i = 0, 15 do t[#t + 1] = tostring(a[i]) end
+      print(k, #table.concat(out), table.concat(out, ",", 1, 30), table.concat(t, ","), s.y)
+    end
+    local w = ffi.new("uint32_t[64]")
+    local r = 0
+    for n = 1, 300 do
+      for i = 16, 63 do w[i] = w[i - 16] + w[i - 7] + bit.rshift(w[i - 2], 3) + n + 0LL end
+      r = (r + w[63]) % 1000003
+    end
+    print(r)
+  end
+end

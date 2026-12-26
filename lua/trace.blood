@@ -2022,7 +2022,8 @@ fn Vm.rec_poke(mut vm: Vm, v: Value, r: u32, key: Value, kr: u32, x: Value, rx0:
     if s.how == 1 && x.tag == UDATA {
         if vm.uds[x.bits].meta != s.ty { vm.tr.stop("store of other C data"); return }
         rx = vm.rec_data(x, rx)
-    } else if !x.is_num() || (s.how == 1 && vm.t.v[s.ty].get_int(6).tag != INT) { vm.tr.stop("store of something else"); return }
+    } else if vm.takes_low_bits(s, x) { rx = vm.rec_data(x, rx) }
+    else if !x.is_num() || (s.how == 1 && vm.t.v[s.ty].get_int(6).tag != INT) { vm.tr.stop("store of something else"); return }
     else if s.kind == 8 || s.kind == 9 { rx = vm.rec_float(rx) }
     else { rx = vm.rec_trunc(rx) }
     if vm.tr.on { let _ = vm.tr.emit(IR_POKE, 0, at, rx, s.kind.to_u64() | d.to_u64() << 8) }

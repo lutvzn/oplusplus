@@ -447,6 +447,9 @@ priv fn Vm.c_made(mut vm: Vm) needs { Sys } fails { Throw } {
     if vm.t.fresh > vm.t.limit { let top = vm.scratch(); vm.collect_at(top)? }
 }
 
+/// Whether `x` is a 64-bit integer and `s` a smaller or equal whole number, which takes its low bits.
+pub fn Vm.takes_low_bits(vm: Vm, s: Spot, x: Value) -> bool { s.how == 0 && s.kind <= 7 && s.kind != M_BOOL && vm.wide_type(x) != 0 }
+
 /// `v[key] = x`, the same way.
 pub fn Vm.c_store(mut vm: Vm, v: Value, key: Value, x: Value) -> bool needs { Native } {
     let s = match vm.spot(v, key) { .Some(q) => q, .None => { return false } }
@@ -454,6 +457,7 @@ pub fn Vm.c_store(mut vm: Vm, v: Value, key: Value, x: Value) -> bool needs { Na
     let bits: u64 = 0
     if x.is_num() && s.kind != M_BOOL && (s.how == 0 || (vm.t.v[s.ty].get_int(C_WIDE_INT).tag == INT && (x.tag == INT || std.f64.abs(to_float(x)) < 9.0e18))) { bits = to_mem(x, s.kind) }
     else if s.how == 1 && vm.is_cdata(x) && vm.uds[x.bits].meta == s.ty { bits = vm.uds[x.bits].data }
+    else if vm.takes_low_bits(s, x) { bits = vm.uds[x.bits].data }
     else { return false }
     let at = vm.spot_at(s, v, key)
     Native.f_poke(at, s.kind, bits)
