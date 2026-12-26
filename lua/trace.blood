@@ -2067,10 +2067,22 @@ fn Vm.rec_peek(mut vm: Vm, v: Value, r: u32, key: Value, kr: u32, to: u64) needs
     vm.tr.set(to, x)
 }
 @overflow(wrap)
-fn Vm.rec_poke(mut vm: Vm, v: Value, r: u32, key: Value, kr: u32, x: Value, rx0: u32) {
+fn Vm.rec_poke(mut vm: Vm, v: Value, r: u32, key: Value, kr: u32, x: Value, rx0: u32) needs { Native } {
     let rx = rx0
     let s = match vm.spot(v, key) { .Some(q) => q, .None => { vm.tr.stop("store to userdata"); return } }
-    if s.fixed || s.how == 2 || s.kind == 10 { vm.tr.stop("store to C data"); return }
+    if s.fixed || (s.how == 2 && !vm.copies_struct(s, x)) || s.kind == 10 { vm.tr.stop("store to C data"); return }
+    if s.how == 2 {
+        // As `c_store`, through `loop_move` of native/ffi.c.
+        vm.rec_type(x, rx)
+        let (at, d) = vm.rec_spot(s, v, r, key, kr)
+        if !vm.tr.on { return }
+        let from = vm.rec_data(x, rx)
+        let to = if d == 0 { at } else { let c = vm.tr.k(Value.int(d)); vm.tr.emit(IR_ADD, INT, at, c, 0) }
+        let n = vm.tr.k(Value.int(s.step))
+        let limit = vm.tr.k(Value.int(-1))
+        if vm.tr.on { vm.rec_buffer_call(16, [to, from, n, limit]) }
+        return
+    }
     if vm.tr.ir[r].op == IR_NEW && kr == 0 && s.how == 0 && x.is_num() {
         vm.rec_type(v, r)
         let place = vm.tr.new_field(r, s.place())

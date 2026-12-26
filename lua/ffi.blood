@@ -470,18 +470,22 @@ pub fn Vm.fits_pointer(vm: Vm, x: Value, ty: u32) -> bool {
     from == ty || (vm.t.v[from].get_int(C_VOIDP).tag == TRUE && vm.t.v[ty].get_int(C_POINTER).tag == TRUE)
 }
 
+/// Whether `x` is a struct that goes into element `s` byte for byte: one of the same type. Its value and its reference
+/// types have the same table of field names, and so have pointers to it.
+pub fn Vm.copies_struct(vm: Vm, s: Spot, x: Value) -> bool {
+    if !s.item || !vm.is_cdata(x) { return false }
+    let fields = vm.t.v[s.ty].get_int(C_FIELDS)
+    let from = vm.t.v[vm.uds[x.bits].meta]
+    let same = from.get_int(C_FIELDS)
+    fields.tag == TAB && same.tag == TAB && same.bits == fields.bits && from.get_int(C_POINTER).tag != TRUE
+}
+
 /// `v[key] = x`, the same way.
 pub fn Vm.c_store(mut vm: Vm, v: Value, key: Value, x: Value) -> bool needs { Native } {
     let s = match vm.spot(v, key) { .Some(q) => q, .None => { return false } }
     if s.fixed { return false }
     if s.how == 2 {
-        // An element that is a struct takes another one of the same type, byte for byte. Its value and its reference types
-        // have the same table of field names, and so have pointers to it.
-        if !s.item || !vm.is_cdata(x) { return false }
-        let fields = vm.t.v[s.ty].get_int(C_FIELDS)
-        let from = vm.t.v[vm.uds[x.bits].meta]
-        let same = from.get_int(C_FIELDS)
-        if fields.tag != TAB || same.tag != TAB || same.bits != fields.bits || from.get_int(C_POINTER).tag == TRUE { return false }
+        if !vm.copies_struct(s, x) { return false }
         Native.f_copy(vm.spot_at(s, v, key), vm.uds[x.bits].data, s.step.to_u64())
         return true
     }
