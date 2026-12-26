@@ -59,6 +59,9 @@ def stmt(d=0):
         lambda: f'p{j}[{index()}] = {small()}', lambda: f't.n[i % 4] = {small()}', lambda: f'local q = p{j} + {pick(["i % 8", "3"])} m = m + (tonumber(q[1]) % 50)',
         lambda: f'local q = S({small()}) q.{f} = {wide(1) if is_wide(t) else small()} m = m + tonumber(q.{f}) % 9' + (' last = q' if chance(.3) else ''), lambda: 'C.memset(str, 65 + i % 9, 7)',
         lambda: 'local q = ffi.cast("uint8_t *", str) n = q[i % 5]', lambda: f'b.f[{index()}] = {pick(["i % 3 == 0", "false", "true", "n > 3"])}', lambda: f'local x = b[i % {R.randint(2, 40)}] m = m + (x and 1 or x == false and 2 or 3)']
+    cdata = lambda: pick([f'a{j} + i % 4', f'p{j} + {pick(["i % 4", "3"])}'])
+    c += [lambda: f'ffi.copy(a{j} + {pick(["i % 8", "0"])}, {cdata()}, {pick(["4", "i % 5", "8"])})', lambda: f'ffi.copy(p{j}, {pick([chr(34)+"abcdefgh"+chr(34), "str"])}, {pick(["4", "i % 5", "6"])})',
+        lambda: f'if {cdata()} {pick(["==", "~="])} {pick([cdata(), "nil", f"a{j}", f"p{j}"])} then n = n + 1 end', lambda: f'ffi.copy(str, p{j} + i % 2, i % 8)']
     if d < 2: c += [lambda: f'if {cond()} then {stmt(d+1)} else {stmt(d+1)} end'] * 3
     return pick(c)()
 p('local int64 = ffi.typeof "int64_t" local T0, T1, T2, T3, T4, T5 = ffi.typeof "int8_t", ffi.typeof "uint8_t", ffi.typeof "int16_t", ffi.typeof "uint16_t", ffi.typeof "int32_t", ffi.typeof "uint32_t"')
