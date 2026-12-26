@@ -504,7 +504,7 @@ fn Trace.emit(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
                     from = clear
                 }
                 IR_LEN | IR_ALEN => from = std.num.max(t.newest(IR_PUSH), clear),
-                IR_AMONG | IR_FIRST | IR_STEP | IR_NOMORE => from = clear,
+                IR_AMONG | IR_FIRST | IR_STEP | IR_NOMORE => from = std.num.max(clear, t.newest(IR_KEYED)),
                 IR_GONE => from = std.num.max(t.newest(IR_STORE), std.num.max(t.newest(IR_PUSH), std.num.max(t.newest(IR_KEYED), t.newest(IR_NEWKEY)))),
                 IR_META => { from = t.newest(IR_SETMETA); while from != 0 && (t.new_table(t.ir[from].a) || a < t.ir[from].a) { from = t.prev[from] } }
                 IR_LACKS => { from = t.newest(IR_NEWKEY); while from != 0 && (t.new_table(t.ir[from].a) || t.ir[from].k != k) { from = t.prev[from] }; from = std.num.max(from, t.newest(IR_KEYED)) }
@@ -639,6 +639,8 @@ fn Vm.rec_key(mut vm: Vm, t: Value, r: u32, k: Value, kr: u32, v: Value, x0: u32
     let zero = vm.tr.k(Value.int(0))
     if !vm.tr.on { return }
     let _ = vm.tr.emit(IR_NE, INT, y, zero, NO_TEXT)
+    // A number that belongs in the list.
+    if k.tag == INT { let two = vm.tr.k(Value.int(2)); let _ = vm.tr.emit(IR_NE, INT, y, two, 0) }
     let _ = vm.tr.emit(IR_KEYED, 0, r, kr, 0)
 }
 /// Whether loop_join of native/ffi.c can write this number.
@@ -1058,10 +1060,18 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
                 return
             }
             if k.bits - 1 >= vm.t.v[t.bits].dense() {
-                if vm.tr.new_table(r) || vm.t.v[t.bits].get_int(k.bits.to_i64()).is_nil() || vm.too_soon() { vm.tr.stop("new element"); return }
+                let gone = vm.t.v[t.bits].get_int(k.bits.to_i64()).is_nil()
+                if vm.tr.new_table(r) || (gone && k.bits - 1 <= vm.t.v[t.bits].slots()) || vm.too_soon() { vm.tr.stop("new element"); return }
+                let plain = vm.t.v[t.bits].meta == 0
+                // It is likely to be a list soon, which this would not be for.
+                let n = vm.t.v[t.bits].nodes.len()
+                if gone && n <= 64 && k.bits - 1 < n * 2 { vm.tr.stop("new element"); return }
+                if gone && (!plain || vm.t.v[t.bits].find(INT, k.bits) == NONE) { vm.rec_key(t, r, k, kr, v, x); return }
                 let at = vm.rec_find(r, kr, k)
-                let _ = vm.tr.emit(IR_THERE, 0, at, 0, 0)
+                // An entry that was cleared still has its place.
+                let _ = if plain { vm.tr.emit(IR_META, 0, r, 0, 0) } else { vm.tr.emit(IR_THERE, 0, at, 0, 0) }
                 let _ = vm.tr.emit(IR_STORE, 0, at, x, 0)
+                if plain { let _ = vm.tr.emit(IR_KEYED, 0, r, kr, 0) }
                 return
             }
             // Without a metatable, there may be nil. Having a look at what is there is faster, though: it gets the memory sooner.

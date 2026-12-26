@@ -1059,6 +1059,18 @@ do -- nil stored where there may be nothing: lists, their ends, fields, other ke
   local log = 0 local m = setmetatable({}, { __newindex = function(t, k, v) log = log + (v == nil and 1 or 100) end }) local function meta(t, n) for i = 1, n do t.x = nil t[i % 5 + 1] = nil t["a" .. i % 3] = nil end return log end print(meta({}, 300), meta(m, 300), meta({ 1, 2, 3 }, 300))
   local function late(n) local t = {} log = 0 for i = 1, n do t.x = nil t[1] = nil t[50] = nil if i == n - 10 then setmetatable(t, getmetatable(m)) end end return log end print(late(500))
 end
+do -- new number keys: in the hash part, moving to the list, past a cleared end, two names, metatables, and large numbers.
+  local function fill(n, m, a) local t, c, h = {}, 0, 0 for i = 1, n do local k = i * a % m if not t[k] then t[k] = i c = c + 1 else h = (h * 3 + t[k]) % 1000003 end end for i = 0, m do h = (h * 3 + (t[i] or 1)) % 1000003 end return ("%d %d"):format(c, h) end print(fill(3000, 1009, 7919), fill(3000, 4001, 31), fill(3000, 1000003, 7919), fill(2000, 50, 7))
+  local function two(n) local t, h = {}, 0 local u = t for i = 1, n do local k = i * 611 % 1777 + 5000 t[k] = i u[k] = i + 1 h = (h * 3 + t[k]) % 1000003 t[k + 1] = nil if t[k + 1] == nil then h = h + 1 end end local c = 0 for _ in pairs(t) do c = c + 1 end return ("%d %d"):format(c, h) end print(two(2500))
+  local function list(n) local t, h = {}, 0 for i = n, 1, -1 do t[i] = i end for i = 1, n do t[#t + 1] = i t[-i] = i h = (h * 3 + #t + t[-i]) % 1000003 end return ("%d"):format(h) end print(list(700))
+  local function kinds(n) local t, o, h = {}, { 7 }, 0 for i = 1, n do local k = i * 100 t[k] = i % 3 == 0 and "s" .. i or i % 3 == 1 and i + 0.5 or o if i % 90 == 0 then collectgarbage() end end for i = 1, n do local v = t[i * 100] h = (h * 3 + (type(v) == "string" and #v or type(v) == "table" and v[1] or v * 2)) % 1000003 end return ("%d"):format(h) end print(kinds(600))
+  local function late(n) local t, c = {}, 0 for i = 1, n do if i == n - 20 then setmetatable(t, { __newindex = function(_, k, v) c = c + v end }) end t[i * 1000] = i end return ("%d"):format(c), t[(n - 21) * 1000], t[n * 1000] end print(late(900))
+  local function large(n) local t, h = {}, 0 for i = 1, n do local k = i * 77 t[k] = i > n - 9 and 2 ^ 50 + i or i h = (h * 3 + t[k] % 1000) % 1000003 end return ("%d"):format(h) end print(large(900))
+end
+do -- entries of the hash part that are cleared and filled again, looked at with `next` too.
+  local function again(n) local t, h = {}, 0 for i = 1, 40 do t[i * 100] = i end for i = 1, n do local k = i * i % 41 * 100 t[k] = i % 3 ~= 0 and i or nil h = (h * 3 + (t[k] or 5)) % 1000003 if i % 50 == 0 then for _, v in pairs(t) do h = (h + v) % 1000003 end end end return ("%d"):format(h) end print(again(3000))
+  local function both(n) local t, h = { [500] = 1 }, 0 local u = t for i = 1, n do t[500] = nil local a = next(t) == nil u[500] = i local b = next(t) == 500 t[600] = i h = h + (a and 1 or 0) + (b and 1 or 0) + u[500] t[600] = nil end return ("%d"):format(h) end print(both(900))
+end
 do -- a cleared list that is filled again while the hash part has the key after its end: no key may be there twice.
   local s, c = 0, 0 for n = 14, 400, 8 do
     local f = (loadstring or load)("local a, n = {}, ... for i = 1, n do a[1] = nil if i % 2 == 0 then a[i % 4 + 1] = i end end return a")

@@ -12,6 +12,7 @@ local function note(x) local y = type(x) == "number" and x or type(x) == "table"
 
 def key():
     m = r.choice([5, 40, 100, 499])
+    if r.random() < .4: return r.choice(['i * 7919 %% %d' % r.choice([50, 1009, 4001]), 'i * 1000', '-i', 'i %% %d' % m, '(i * 31 %% %d) / 1' % r.choice([97, 2003]), '%d - i' % m, 'i * i', 'i + 0.5', '%d' % r.randint(-1, 9)])
     return r.choice(['"k" .. i %% %d' % m, 'objs[i %% %d + 1]' % m, '"c%d"' % r.randint(1, 6), '("a" .. i):sub(1, %d)' % r.randint(2, 4)])
 
 
@@ -39,5 +40,5 @@ for _ in range(r.randint(1, 4)):
     if r.random() < .3: print("  if i == %d then setmetatable(%s, { %s }) end" % (r.randint(50, 250), r.choice(["t1", "t2", "same"]), r.choice(["__index = t3", "__index = function(_, k) return #tostring(type(k)) end", "__newindex = function(s, k, v) n = n + 1 rawset(s, k, v) end", "7"])))
     print("end")
 print("""for _, t in ipairs { t1, t2, t3, same } do local c, s = 0, 0 for k, v in pairs(t) do c = c + 1
-  local x = type(k) == "string" and #k * 7 + k:byte(-1) or type(k) == "table" and k[1] or k() s = s + x * (type(v) == "number" and v * 2 or type(v) == "string" and #v or 3) end print(c, ("%.1f"):format(s)) end
+  local x = type(k) == "string" and #k * 7 + k:byte(-1) or type(k) == "table" and k[1] or type(k) == "number" and k or k() s = s + x * (type(v) == "number" and v * 2 or type(v) == "string" and #v or 3) end print(c, ("%.1f"):format(s)) end
 print(("%.1f"):format(n), ("%.1f"):format(h))""")

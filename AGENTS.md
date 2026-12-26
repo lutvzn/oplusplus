@@ -302,6 +302,16 @@ element") and at `h[i] = { nd, e.to }` (tables made in a loop can't be kept: "a 
 `t[1] = nil` around it costs us 3.2 to 6.8 ms and LuaJIT nothing, and storing a new table 3.2 to 7.9, LuaJIT about 5 to 6.6. Copies
 without the first two: 128 to 110 ms, LuaJIT 97 to 88. Without the first alone: 126.
 
+Profiled again on `893b5dd`, by piece of machine code (40 searches, 730 ms, LuaJIT 538): the loop down the heap 30%, and it is as tight as LuaJIT's; `run`'s own
+code and shared parts about 26%; adding to `d` in the interpreter and `Table` about 10%. Over 100 recordings stop at `d[e.to] = nd`, a new number key in the hash
+part. With `d` filled before: 136 to 113 ms, LuaJIT 98 to 89. So `loop_key` takes number keys too now
+(small loops 1.2 to 1.9x), and an entry of the hash part that was cleared is filled again without it (46 to 2 ms, LuaJIT 6). Dijkstra got only 1.04x of the hoped
+for 1.1 to 1.2x (0.72x to 0.75x; 1.08x in 5.5 mode), and none of the other 19 programs gained. In small tables, small numbers still stop the recording: such a
+table is often a list soon, and a loop recorded before that leaves each round (`pcall` got 5% slower).
+
+A wrong flag, from the edit distance work (`21f0bc2`) on, and easy to reach from `893b5dd` on: `IR_PUSH` into a cleared list always cleared `T_ODD`, so the list
+seemed one longer, a key could be in both parts, and `pairs` never ended. `tests/fuzz/clears.py` finds this, about 1 in 1,000 programs, as a timeout.
+
 Of the three, `t[k] = nil` is recorded now for entries that are there (`IR_CLEAR`: it moves the end of the list back, and what was known
 to be there is looked at again). The small loop: 7.0 to 3.8 ms, LuaJIT 4.9; Dijkstra and the other programs do not gain. Tables that loops
 make and store: the first recording finds that a table is needed (`Trace.needs`), the next one makes it with `IR_MAKE` from the free tables,
@@ -318,11 +328,7 @@ for an outer `a` and every store to a global, was only recorded for C data. Such
 Of the 20 programs only `lru` gained (1.09x). Try small tests in a function too, not just in the main chunk. Not yet: `setmetatable` for other tables.
 
 `pcall` (0.85x to 1.7x) was not the calls: `t[k] = nil` where there is nothing stopped the recording. Now that checks that nothing is there and does
-nothing, or in a list without a metatable stores nil whatever is there. Left: new number keys in a table whose entries are in the hash part, as when it was
-not filled in order (`loop_key` takes strings, tables and functions only). None of the 20 programs gained.
-
-A wrong flag, from the edit distance work (`21f0bc2`) on, and easy to reach from `893b5dd` on: `IR_PUSH` into a cleared list always cleared `T_ODD`, so the list
-seemed one longer, a key could be in both parts, and `pairs` never ended. `tests/fuzz/clears.py` finds this, about 1 in 1,000 programs, as a timeout.
+nothing, or in a list without a metatable stores nil whatever is there. None of the 20 programs gained.
 
 A crash, in version 0.3 too: a table that is only made in a loop and is in itself (`local t = {} t.y = t`) made `Trace.used` call itself
 without end. `Trace.holds` finds it now, and the table is really made. `tests/fuzz/objects.py` finds this. `made.py` had made empty programs
