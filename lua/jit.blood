@@ -1587,7 +1587,7 @@ priv fn single(id: u32, b: u64) -> bool {
         N_BYTE => b == 2 || b == 3,
         N_TYPE | N_GETMETATABLE | N_CHAR | N_TOSTRING | N_TONUMBER | N_UPPER | N_LOWER => b == 2,
         N_FMOD | N_RAWGET | N_REP => b == 3,
-        N_SUB => b == 4,
+        N_SUB => b == 3 || b == 4,
         _ => false,
     }
 }
@@ -1613,7 +1613,7 @@ priv fn plain_call(id: u32, i: u64) -> bool {
         N_PAIRS | N_EACH => b >= 2 && i_op(i) == OP_CALL && i_c(i) >= 2 && i_c(i) <= 5,
         N_ASSERT => b >= 2 && i_op(i) == OP_CALL && (i_c(i) == 1 || i_c(i) == 2),
         N_BYTE => (b == 2 || b == 3) && one,
-        N_SUB => b == 4 && one,
+        N_SUB => (b == 3 || b == 4) && one,
         N_TYPE => b == 2 && one,
         N_INSERT => b == 3 && i_op(i) == OP_CALL && i_c(i) == 1,
         N_REMOVE => b == 2 && (one || i_c(i) == 1),
@@ -2388,7 +2388,7 @@ priv fn Gen.call_type(mut s: Gen, i: u64, a: u64, t: Vec<u8>) -> u8 {
         }
         N_FMOD => if i_b(i) == 3 { arith_type(t[a + 1], t[a + 2]) } else { ANY },
         N_BYTE => if i_b(i) == 2 || i_b(i) == 3 { INT.to_u8() } else { ANY },
-        N_SUB => if i_b(i) == 4 { STR.to_u8() } else { ANY },
+        N_SUB => if i_b(i) == 3 || i_b(i) == 4 { STR.to_u8() } else { ANY },
         N_TYPE => if i_b(i) == 2 { STR.to_u8() } else { ANY },
         id if id != NONE && is_bit(id) => if bit_fits(id, i_b(i)) { INT.to_u8() } else { ANY },
         _ => ANY,
@@ -4553,7 +4553,7 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
         N_PAIRS | N_EACH => b >= 2 && want >= 1 && want <= 4 && !tail,
         N_ASSERT => b != 1 && (want == 0 || want == 1) && !tail,
         N_BYTE => ((b == 2 || b == 3) && want == 1) || (b == 4 && want > 1 && want <= 8 && !tail && a + 8 < 256),
-        N_SUB => b == 4 && want == 1,
+        N_SUB => (b == 3 || b == 4) && want == 1,
         N_TYPE | N_GETMETATABLE | N_CHAR | N_TOSTRING | N_TONUMBER | N_UPPER | N_LOWER => b == 2 && want == 1,
         N_RAWGET | N_REP => b == 3 && want == 1,
         N_FIND => b >= 3 && b <= 5 && (want == 1 || want == 2) && !tail,
@@ -4860,7 +4860,7 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.j.st(RBP, rb(a), RDX)
             s.tag(a, TAB)
         }
-        N_SUB => s.short_sub(a),
+        N_SUB => s.sub_string(a, b),
         N_CHAR => {
             s.need(a + 1, INT)
             s.get(RAX, a + 1)
@@ -5215,25 +5215,31 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
 
 /// Reuse an interned slice of one to four bytes. The interpreter handles
 /// allocation, clipping, negative indices and reviving strings during sweep.
-priv fn Gen.short_sub(mut s: Gen, a: u64) {
+priv fn Gen.sub_string(mut s: Gen, a: u64, b: u64) {
     s.not_in(GC_SWEEP)
-    s.need(a + 1, STR); s.need(a + 2, INT); s.need(a + 3, INT)
+    s.need(a + 1, STR); s.need(a + 2, INT)
+    if b == 4 { s.need(a + 3, INT) }
+    let other = s.j.label(); let done = s.j.label()
     s.string_of(a + 1)
     s.get(RDX, a + 2)
     s.j.ri(true, X_SUB, RDX, 1)
     s.j.ldw(RAX, RCX, 8)
     s.j.rr(true, X_CMP, RDX, RAX)
     s.leave(CC_AE)
-    s.get(RSI, a + 3)
-    s.j.rr(true, X_CMP, RSI, RAX)
-    s.leave(CC_A)
+    if b == 4 {
+        s.get(RSI, a + 3)
+        s.j.rr(true, X_CMP, RSI, RAX)
+        s.leave(CC_A)
+    } else { s.j.mov(RSI, RAX) }
     s.j.rr(true, X_SUB, RSI, RDX)
-    s.j.ri(true, X_CMP, RSI, 4)
-    s.leave(CC_A)
-    s.j.test(true, RSI)
-    s.leave(CC_E)
+    s.leave(CC_L)
     s.j.rm(true, X_ADD, RDX, RCX, 0)
     s.j.rm(true, X_ADD, RDX, RBX, VM_BLOB)
+    // Only a short one that is there already is found here; C makes the others.
+    s.j.ri(true, X_CMP, RSI, 4)
+    s.j.jcc(CC_A, other)
+    s.j.test(true, RSI)
+    s.j.jcc(CC_E, other)
     // The string of one byte needs no look.
     let longer = s.j.label(); let ready = s.j.label()
     s.j.ri(false, X_CMP, RSI, 1)
@@ -5277,7 +5283,7 @@ priv fn Gen.short_sub(mut s: Gen, a: u64) {
     let probe = s.j.label(); let found = s.j.label()
     s.j.bind(probe)
     s.j.test(false, RCX)
-    s.leave(CC_E)
+    s.j.jcc(CC_E, other)
     s.j.mx(0, true, 0x8d, RDI, RCX, RCX, 1)
     s.j.mx(0, true, 0x8d, RDI, RDX, RDI, 3)
     s.j.rm(true, X_CMP, RAX, RDI, 8)
@@ -5288,6 +5294,21 @@ priv fn Gen.short_sub(mut s: Gen, a: u64) {
     s.j.bind(ready)
     s.j.st(RBP, rb(a), RCX)
     s.tag(a, STR)
+    s.j.jmp(done)
+    s.j.bind(other)
+    s.string_of(a + 1)
+    s.get(RDX, a + 2)
+    s.j.ri(true, X_SUB, RDX, 1)
+    if b == 4 { s.get(RSI, a + 3) } else { s.j.ldw(RSI, RCX, 8) }
+    s.j.rr(true, X_SUB, RSI, RDX)
+    s.j.rm(true, X_ADD, RDX, RCX, 0)
+    s.j.rm(true, X_ADD, RDX, RBX, VM_BLOB)
+    s.pass_r(1, RDX)
+    s.pass_r(2, RSI)
+    s.pass_k(3, VM_ENTS - VM_AREA - CALL.to_i64() * 8)
+    s.helper(4)
+    s.made_text(a)
+    s.j.bind(done)
 }
 
 /// The C function for built-in function `id`.

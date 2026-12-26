@@ -1845,3 +1845,30 @@ do -- `__newindex` that appears in a metatable after stores went past it, also t
   end
   print(seen)
 end
+do -- substrings of all lengths, made in compiled functions
+  local ssub = string.sub
+  local function cut(s, i, j) local r = ssub(s, i, j) return r end
+  local function from(s, i) local r = s:sub(i) return r end
+  local s = "" for i = 1, 300 do s = s .. string.char(33 + i * 7 % 90) end
+  local acc, keep = {}, {}
+  for round = 1, 40 do
+    local n = 0
+    for i = 1, 290, 3 do
+      local a = cut(s, i, i + (i + round) % 13)
+      local b = from(s, i + round % 5)
+      local c = cut(s, i, i - 1) .. cut(s, 1, 1) .. cut(s .. round, i, i + 40)
+      n = (n + #a * 31 + #b + #c + a:byte(-1) + (b == s:sub(i + round % 5) and 1 or 0)) % 1000003
+      if i % 17 == 0 then keep[#keep + 1] = a .. b:sub(1, 9) end
+    end
+    acc[#acc + 1] = n
+    if round % 10 == 0 then collectgarbage() end
+  end
+  print(table.concat(acc, " "), #keep, keep[1], keep[#keep])
+  for _, args in ipairs{ {0, 3}, {-5, -1}, {5, 3}, {1, 1000}, {301, 305}, {-1000, 2}, {2.0, 6.0} } do
+    for i = 1, 30 do acc[i] = cut(s, args[1], args[2]) .. "|" .. from(s, args[1]):sub(1, 7) end
+    print(args[1], args[2], acc[30])
+  end
+  print(pcall(cut, s, 1.5, 2), pcall(cut, nil, 1, 2))
+  for i = 1, 200 do local t = cut(s, 1, 5 + i % 100) .. i; acc[i] = from(t, -12) end
+  print(acc[1], acc[200], select("#", from(s, 2)))
+end
