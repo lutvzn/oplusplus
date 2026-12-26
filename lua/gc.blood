@@ -556,6 +556,7 @@ fn Vm.atomic(mut vm: Vm, top: u64) {
     vm.clear_weak(true)
     // Types may go now, and their numbers to other tables.
     for i in SPOTS..SPOTS + 128 { vm.area[i] = 0 }
+    vm.texts.clear()
     vm.t.phase = GC_SWEEP
     vm.t.black = NO_MARK
     vm.t.born = vm.gc.mark
@@ -626,7 +627,7 @@ fn Vm.sweep(mut vm: Vm, most: u64) -> bool {
                     if vm.clos[i].mark == m { live += 64 } else {
                         vm.clos[i].live = false
                         vm.clos[i].up.clear()
-                        if !vm.clos[i].traced { vm.free_clos.push(i.to_u32()) }
+                        if !vm.clos[i].traced && !vm.clos[i].pasted { vm.free_clos.push(i.to_u32()) }
                     }
                 }
             },

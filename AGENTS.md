@@ -510,6 +510,16 @@ The check on 20 libraries that nobody had looked at (2026-12-26, measured once, 
 0.95x of before), lua-algorithms 0.45, lua-classy 0.54, cparser 0.70; not looked into. One, lua-template, did not run in either: `_ENV` was visible in the older modes, as the compiler
 calls the hidden place of the globals that. A program's own `_ENV` has another name now (`Comp.own_name`).
 
+The slowest of those 20, looked at then (2026-12-26, untuned builds, `j0` to `j5`, against LuaJIT; they are no unseen programs any more): liluat 0.33 to 0.65, lua-algorithms 0.45 to
+0.69, lua-classy 0.51 to 0.90, the 81 programs 0.836 to 0.840, none slower by more than 3%. They had nothing in common, but none of the four causes was about one library:
+- `setfenv` on a function that nothing had called yet threw away all machine code of the program: `debug.upvaluejoin` did, whenever the old variable was one that nothing assigns to, as every
+  chunk's `_ENV`. Now only if loops (`Closure.traced`) or other functions (`Closure.pasted`) know that very function. Such a function's number is not given to another one until all code goes.
+- A text that `load` gets again (the last 16, until a collection ends: `Vm.texts`) is not compiled again: a new function with the same code. Alone, either of the two made liluat slower or gained nothing.
+- A loop was not recorded if an inner `for` loop's first check could come out differently, though a `break` left that in its first round (shellsort). Now only `OP_FORLOOP` and loops that do not run count.
+- With the keys x, y, w and h a table of 4 nodes has one of them in another's place, so each new object left its loop: a key would have had to move, and loops may have its address. In hash parts
+  of up to `SMALL_HASH` nodes no key moves any more (`Table.place`, `loop_key` and `Asm`'s shared code must agree). For all sizes it made lookups in a table of 60,000 whole numbers 40% slower.
+Left: shellsort still takes 3.6 times LuaJIT's time; liluat's generated code gets a new `_ENV` for each page, so its loops are recorded again.
+
 `tests/fuzz.sh` gives each random program 2 GB: one of `mixed` adds to the list that it goes over, for ever. Without `LUAJIT` set, O++ is its own reference there, and three crashes count as "same".
 
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in

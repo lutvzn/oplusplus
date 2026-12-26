@@ -2503,3 +2503,78 @@ do
   end
   print(h, table.concat(out, " "))
 end
+
+-- The same text loaded again is another function, with its own variables and environment.
+do
+  local load = loadstring or load
+  local src = "local n = 0 for i = 1, 60 do n = n + (step or 1) end count = (count or 0) + n return function() n = n + 1 return n, count end"
+  local fs, r = {}, {}
+  for i = 1, 200 do
+    local f = load(src, "=again")
+    if setfenv and i % 3 == 0 then setfenv(f, { step = i % 5 }) end
+    local g = f()
+    g()
+    fs[i] = g
+    if i % 50 == 0 then collectgarbage() end
+  end
+  for i = 1, 200, 23 do r[#r + 1] = table.concat({ fs[i]() }, ":") end
+  print(table.concat(r, " "), count, load(src) ~= load(src), load("x =", "=a"), (select(2, load("x =", "=b"))))
+  count = nil
+end
+-- Functions that others call get another environment, or make way for ones with the same code.
+if setfenv then
+  local function get() return where end
+  local function sum(f) local s = 0 for i = 1, 100 do s = s + f() end return s end
+  local r = {}
+  for i = 1, 12 do setfenv(get, { where = i }) r[i] = sum(get) + get() end
+  print(table.concat(r, " "))
+end
+do
+  local function make(k) return function(x) return x + k end end
+  local function use(f, n) local s = 0 for i = 1, n do s = s + f(i) end return s end
+  local s = 0
+  for i = 1, 400 do s = s + use(make(i), 3) if i % 40 == 0 then collectgarbage() end end
+  print(s)
+end
+-- Inner loops that a `break` leaves, some at once and some later.
+do
+  local a, n = {}, 0
+  for i = 1, 90 do a[i] = i * 37 % 91 end
+  for h = 40, 1, -3 do for i = h + 1, 90 do for j = i, h + 1, -h do
+    n = n + 1
+    if a[j] < a[j - h] then a[j], a[j - h] = a[j - h], a[j] else break end
+  end end end
+  local bad = 0
+  for i = 2, 90 do if a[i] < a[i - 1] then bad = bad + 1 end end
+  print(n, bad, a[1], a[45], a[90])
+  local s = 0
+  for i = 1, 300 do for j = i % 7, 5 do s = s + j if j * i % 4 == 1 then break end end end
+  for i = 1, 300 do for j = 1, i % 4 do s = s + j end for j = 5, i % 9, -2 do if j == i % 5 then break end s = s + j * i end end
+  print(s)
+end
+-- Small tables whose keys take each other's places.
+do
+  local names = { "x", "y", "w", "h", "r", "a", "b", "id", "key", "next", "value", "left", "right", "size", "name", "kind" }
+  local sum = 0
+  for from = 1, #names do for n = 2, 9 do
+    local k = {}
+    for i = 1, n do k[i] = names[(from * 5 + i * 3) % #names + 1] end
+    local last
+    for i = 1, 70 do
+      local t = {}
+      for j = 1, n do t[k[j]] = i + j end
+      t[k[1]] = nil
+      t[k[n]] = i
+      t[k[2]] = t[k[2]] + 1
+      last = t
+    end
+    local c = 0
+    for _, v in pairs(last) do c = c + 1 sum = sum + v end
+    sum = sum * 3 % 1000003 + c
+  end end
+  print(sum)
+  local function P(x, y, w, h) local o = setmetatable({}, { __index = names }) o.x = x o.y = y o.w = w o.h = h return o end
+  local s = 0
+  for i = 1, 300 do local p = P(i, 2, 3, 4) s = s + p.x * p.h + p.y - p.w end
+  print(s)
+end

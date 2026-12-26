@@ -242,10 +242,9 @@ pub fn Vm.debug(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails { Throw
             let f = vm.arg(a, 1).bits
             let u = vm.clos[vm.arg(a, 3).bits].up[j]
             vm.shade_up(u)
-            let was = vm.clos[f].up[i]
-            vm.unfix(was)
             vm.clos[f].up[i] = u
-            if vm.clos[f].traced { vm.drop_code() }
+            // Code that knows this very function counts on its variables. There is none for a chunk that was just loaded.
+            if vm.clos[f].traced || vm.clos[f].pasted { vm.drop_code() }
             0
         }
         9 => {

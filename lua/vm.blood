@@ -255,8 +255,8 @@ pub const T_FAILED: u8 = 5
 pub struct Thread { pub x: Exec, pub status: u8, pub from: u32, pub err: Value, pub mark: u8, pub live: bool, pub idle: bool, pub lends: u8, pub at: u64, pub base: u64, pub epoch: u64, pub limits: [u64; 2] }
 
 @repr(C)
-/// `traced`: the code of a loop knows it by its number, which no other function gets then.
-pub struct Closure { pub up: Vec<u32>, pub proto: u32, pub mark: u8, pub live: bool, pub traced: bool }
+/// `traced`: the code of a loop knows it by its number, which no other function gets then. `pasted`: the code of another function does.
+pub struct Closure { pub up: Vec<u32>, pub proto: u32, pub mark: u8, pub live: bool, pub traced: bool, pub pasted: bool }
 
 /// An upvalue: open while `thr` names the thread whose stack slot `idx` holds it.
 @repr(C) @derive(Copy)
@@ -374,6 +374,8 @@ pub struct Vm {
     pub starts: Vec<Start>
     /// What the last `gsub` built its result in; empty while one is running.
     pub spare: std.bytes.Bytes
+    /// The last texts that `load` got, with their names and functions, until a collection ends.
+    pub texts: Vec<(u64, u64, u32)>
 }
 
 // Metamethod numbers; the first six can be known absent (`Table.absent`).
@@ -430,7 +432,7 @@ pub fn Vm.blank(stack: u64) -> Vm {
         basemeta: [0; 12]
         buf: std.bytes.Bytes.new()
         found: Match.new()
-        spare: std.bytes.Bytes.new()
+        spare: std.bytes.Bytes.new(), texts: []
         starts: [Start.new(), Start.new(), Start.new(), Start.new(), Start.new(), Start.new(), Start.new(), Start.new()]
         protos: [], thrs: [], uds: []
         free_clos: [], free_ups: [], free_uds: [], free_thrs: [], lent: Vec.filled<u32>(64, 0), lender: 0, free_protos: [], free_code: [], free_k: [], free_info: [], info: [], ties: [], free_ties: []
@@ -1118,7 +1120,7 @@ pub fn Vm.new_closure(mut vm: Vm, proto: u32) -> u32 {
         vm.clos[id].live = true
         id
     } else {
-        vm.clos.push(Closure { up: [], proto, mark: vm.t.born, live: true, traced: false })
+        vm.clos.push(Closure { up: [], proto, mark: vm.t.born, live: true, traced: false, pasted: false })
         (vm.clos.len() - 1).to_u32()
     }
 }
@@ -1412,8 +1414,13 @@ pub fn Vm.close_all(mut vm: Vm, level: u64, had: bool) -> bool needs { Sys } {
 /// Makes the function that the last load put in, with `env` as its first upvalue.
 priv fn Vm.main_of(mut vm: Vm, placed: Vec<u32>) -> Value {
     for i in 0..placed.len() { vm.t.fresh += vm.proto_size(placed[i].to_u64()) }
-    let p = vm.protos[placed[placed.len() - 1]]
-    let c = vm.new_closure(placed[placed.len() - 1])
+    vm.main_fn(placed[placed.len() - 1])
+}
+pub fn Vm.main_fn(mut vm: Vm, id: u32) -> Value {
+    let p = vm.protos[id]
+    let c = vm.new_closure(id)
+    vm.protos[id].many = vm.protos[id].made
+    vm.protos[id].made = true
     for i in 0..p.nups.to_u64() {
         let u = vm.cell(if i == 0 { Value.obj(TAB, vm.globals) } else { VNIL })
         vm.ups[u].fixed = i == 0 && vm.desc(p, 0).fixed == 1

@@ -93,13 +93,16 @@ fn Vm.finish_load(mut vm: Vm, a: Args, move src: std.bytes.Bytes, name: [u8], mo
         if !text && !binary { fail vm.throw_str("attempt to load a text chunk (mode is '${vm.text(mode.bits.to_u32())}')") }
     }
     let f = vm.load(move src, name, text, binary)?
+    vm.with_env(f, env)
+    vm.ret(a, f)
+}
+fn Vm.with_env(mut vm: Vm, f: Value, env: Value) {
     if env.tag != ABSENT && vm.clos[f.bits].up.len() > 0 {
         let u = vm.clos[f.bits].up[0]
         // It is new: no machine code knows it.
         vm.ups[u].fixed = false
         vm.set_up(u, env)
     }
-    vm.ret(a, f)
 }
 
 fn Vm.load_mode(mut vm: Vm, a: Args, i: u64) -> Value fails { Throw } {
@@ -114,9 +117,21 @@ fn Vm.b_load(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let src = std.bytes.Bytes.new()
     let name = std.bytes.Bytes.new()
     let v = vm.to_str(vm.arg(a, 1))
+    let known: (u64, u64) = (0, 0)
     if v.tag == STR {
-        src.push_bytes(vm.bytes(v))
         let n = if vm.arg(a, 2).none_or_nil() { v } else { vm.need_str(a, 2)? }
+        // Templates and the like load the same text again and again: that is another function with the same code.
+        if mode.is_nil() || std.bytes.find_byte_opt(vm.bytes(mode), 't') is .Some(_) {
+            for (text, name, p) in vm.texts {
+                if text != v.bits || name != n.bits { continue }
+                if vm.t.phase == GC_MARK { vm.mark_proto(p) }
+                let f = vm.main_fn(p)
+                vm.with_env(f, vm.arg(a, 4))
+                return vm.ret(a, f)
+            }
+            known = (v.bits, n.bits)
+        }
+        src.push_bytes(vm.bytes(v))
         name.push_bytes(vm.bytes(n))
     } else {
         let n = vm.opt_str(a, 2, b"=(load)")?
@@ -132,7 +147,13 @@ fn Vm.b_load(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
             src.push_bytes(vm.bytes(s))
         }
     }
-    try { vm.finish_load(a, move src, name, mode, vm.arg(a, 4))? } catch { Throw { .. } => { let e = vm.err; vm.ret2(a, VNIL, e) } }
+    let binary = src.len() > 0 && src.byte(0) == 27
+    let n = try { vm.finish_load(a, move src, name, mode, vm.arg(a, 4))? } catch { Throw { .. } => { let e = vm.err; return vm.ret2(a, VNIL, e) } }
+    if known.0 != 0 && !binary {
+        if vm.texts.len() == 16 { vm.texts.clear() }
+        vm.texts.push((known.0, known.1, vm.clos[vm.at(a.base - 1).bits].proto))
+    }
+    n
 }
 
 /// Reads a Lua file, or standard input for an empty path; its message on failure is in `err`.

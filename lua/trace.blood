@@ -1436,8 +1436,8 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
                 let runs = if up { x.bits.to_i64() <= n.bits.to_i64() } else { x.bits.to_i64() >= n.bits.to_i64() }
                 let at = vm.tr.ir.len()
                 vm.rec_cmp(if up { IR_LE } else { IR_GE }, rx, rn, runs)
-                vm.tr.same_way(at)
-                if !runs { vm.tr.leave_inner(); return }
+                // One that runs may be left by a `break` in its first round. `OP_FORLOOP` looks at whether it goes on.
+                if !runs { vm.tr.same_way(at); vm.tr.leave_inner(); return }
                 let count = if up { vm.tr.emit(IR_SUB, INT, rn, rx, 0) } else { vm.tr.emit(IR_SUB, INT, rx, rn, 0) }
                 if !fixed || (s != 1 && s != -1) {
                     if (n.bits - x.bits).to_i64() < 0 == up || s == std.i64.MIN { vm.tr.stop("long loop"); return }

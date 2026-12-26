@@ -580,6 +580,9 @@ priv fn Table.insert(mut t: Table, k: Value, v: Value) -> u64 {
     cost
 }
 
+/// In a hash part of up to this many nodes no key ever moves, so that loops, which have addresses of nodes, can add any key.
+/// A chain there can have keys of several slots, which would make lookups in large ones slower. As in `loop_key` of native/ffi.c.
+pub const SMALL_HASH: u64 = 64
 /// Puts a new key into a free node; false when there is none.
 priv fn Table.place(mut t: Table, k: Value, v: Value) -> bool {
     let len = t.nodes.len()
@@ -590,18 +593,17 @@ priv fn Table.place(mut t: Table, k: Value, v: Value) -> bool {
         let f = t.free_node()
         if f == NONE { return false }
         let home = slot_of(t.nodes[mp].kb, len)
-        if home != mp {
-            // The occupant is away from home: move it and take its place.
-            let p = home
-            while t.nodes[p].next.to_u64() != mp { p = t.nodes[p].next.to_u64() }
-            t.nodes[p].next = f
-            t.nodes[f] = t.nodes[mp]
-            next = NONE
-        } else {
+        if home == mp || len <= SMALL_HASH {
             t.nodes[f] = Node.new(k, v, next)
             t.nodes[mp].next = f
             return true
         }
+        // The occupant is away from home: move it and take its place.
+        let p = home
+        while t.nodes[p].next.to_u64() != mp { p = t.nodes[p].next.to_u64() }
+        t.nodes[p].next = f
+        t.nodes[f] = t.nodes[mp]
+        next = NONE
     }
     t.nodes[mp] = Node.new(k, v, next)
     true

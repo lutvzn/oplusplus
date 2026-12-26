@@ -718,16 +718,20 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64, fmod: u64) -> Vec<u8> {
     j.stb(RCX, N_KT, R9)
     j.stbi(RAX, T_ABSENT, 0)
     j.b(0xc3)
-    // A collision: only if the occupant is at home, take a free node and link it in after it.
+    // A collision: take a free node and link it in after the occupant. In a large table only if that is at home (`Table.place`).
+    let stays = j.label()
     j.bind(taken)
+    j.ld(RCX, RAX, T_NLEN)
+    j.ri(true, X_SUB, RCX, 1)
+    j.ri(true, X_CMP, RCX, SMALL_HASH.to_i64())
+    j.jcc(CC_B, stays)
     j.movi(RDX, 0x9E3779B97F4A7C15)
     j.m(0, true, 0x0faf, RDX, R10, 0)
     j.shift(true, 5, RDX, 32)
     j.rr(false, X_XOR, RDX, RDI)
-    j.ld(RCX, RAX, T_NLEN)
-    j.ri(true, X_SUB, RCX, 1)
     j.r(0, false, 0x85, RCX, RDX)
     j.jcc(CC_NE, give_up)
+    j.bind(stays)
     j.ldw(RDX, RAX, T_FREE)
     j.bind(seek)
     j.ri(false, X_SUB, RDX, 1)
@@ -2108,6 +2112,13 @@ pub fn Vm.drop_code(mut vm: Vm) {
     vm.traces.clear(); vm.cont.clear(); vm.hits.clear(); vm.side.clear(); vm.side_tries.clear(); vm.backs.clear(); vm.heads.clear()
     for i in 0..vm.hot.len() { vm.hot[i].entry = 0; vm.hot[i].heat = 0; vm.hot[i].misses = 0 }
     vm.jit.used = vm.jit.base
+    // Nothing knows a function by its number any more.
+    for i in 0..vm.clos.len() {
+        if !vm.clos[i].traced && !vm.clos[i].pasted { continue }
+        vm.clos[i].traced = false
+        vm.clos[i].pasted = false
+        if !vm.clos[i].live { vm.free_clos.push(i.to_u32()) }
+    }
 }
 
 /// Makes machine code for prototype `p`, which closure `cl` runs in a frame that starts at stack slot `base`.
@@ -2386,6 +2397,8 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
     }
     if Native.install(vm.jc[0], at, gen.j.buf) == 0 { vm.jit.off = true; return }
     vm.jit.used = at + gen.j.buf.len()
+    // The function's own code looks at its variables each time.
+    for i in 1..gen.inl.len() { let c = gen.inl[i].cl; vm.clos[c].pasted = true }
     for i in 0..n { if gen.env[i] != 0 { let u = gen.env[i] - 1; vm.ties[ties].fixed.push(u); if vm.t.phase == GC_MARK { vm.mark_up(u) } } }
     for i in 0..n { if gen.steady[i] != 0 { let u = gen.steady[i] - 1; vm.ties[ties].fixed.push(u); if vm.t.phase == GC_MARK { vm.mark_up(u) } } }
     vm.hot[p].misses = if gen.guessed { 0 } else { NONE }

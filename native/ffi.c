@@ -219,12 +219,12 @@ static void loop_rep(uint64_t *c) {
 typedef struct { uint64_t kb, vb; uint32_t next; uint8_t kt, vt; } Node;
 typedef struct { void *arr; uint64_t len, cap; Node *nodes; uint64_t nnodes, ncap; uint32_t n, last_free, meta; uint8_t absent, mark, live, bits; } Table;
 /* t[k] = v without a metatable, as `Table.set`, for a key that is an object or a whole number: table `c[2]` of those `c[1]` bytes from `c`, key
-   `c[3]`, value `c[4]`, and their types in `c[5]`. 0 if there is no room, or if another key would have to move: loops may
-   have its address. 2 for a number that belongs in the list. */
+   `c[3]`, value `c[4]`, and their types in `c[5]`. 0 if there is no room, or if
+   another key would have to move, which is so in large tables only: loops may have its address. 2 for a number that belongs in the list. */
 static void loop_key(uint64_t *c) {
   Table *t = *(Table **)((char *)c + (int64_t)c[1]) + c[2];
   uint8_t kt = (uint8_t)c[5], vt = (uint8_t)(c[5] >> 8);
-  Node *a = t->nodes, *home;
+  Node *a = t->nodes, *home, *f = NULL;
   uint64_t mask = t->nnodes - 1;
   c[0] = 2;
   if (kt == 3 && c[3] - 1 <= (t->bits & 2 ? t->len * 2 - t->bits / 8 : t->len)) return;
@@ -239,8 +239,7 @@ static void loop_key(uint64_t *c) {
   }
   /* A cleared entry keeps its key, as loops may have its address: the new one goes after it, like after a live one. */
   if (home->kt) {
-    Node *f = NULL;
-    if (a + HOME(home->kb) != home) return;
+    if (mask >= 64 && a + HOME(home->kb) != home) return; /* SMALL_HASH */
 #undef HOME
     while (t->last_free && !f) if (!a[--t->last_free].kt) f = a + t->last_free;
     if (!f) return;
