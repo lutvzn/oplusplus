@@ -1198,7 +1198,7 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
             let real = false
             for p in vm.real { if p == vm.tr.pc { real = true } }
             let nh = if i_b(i) == 0 { 0 } else { 1u64 << (i_b(i) - 1) }
-            if real && (nh > 4 || i_c(i) > 16) { vm.tr.stop("a large table is needed"); return }
+            if real && (nh > 8 || i_c(i) > 16) { vm.tr.stop("a large table is needed"); return }
             let r = if real { vm.tr.emit(IR_MAKE, TAB, 0, 0, i_c(i) << 8 | nh) } else { vm.tr.emit(IR_NEW, TAB, 0, 0, vm.tr.pc.to_u64() << 32 | i_c(i) << 8 | i_b(i)) }
             vm.tr.set(o + a, r)
         }

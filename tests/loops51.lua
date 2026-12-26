@@ -1092,3 +1092,43 @@ do -- `string.format` in itself, after an error, and `%q` with every byte.
   for i = 1, 3 do print(("%s-%d-%s-%5d|%x%c%%"):format("a", i, tostring(o), i, 255, 65), pcall(string.format, "%d %d", 1), (("%s"):rep(4)):format(tostring(o), ("%d"):format(i), "", ("x"):rep(20))) end
   print(pcall(string.format, "%"), pcall(string.format, "%y", 1), pcall(string.format, "%10q", "x"))
 end
+do -- objects with 5 to 8 fields, some of them nil; `...` passed on by a tail call; assert with an open list; joins of the same strings
+  local mt = { __index = function(_, k) return "no " .. k end }
+  local function new(a, b, c, d, e) local r = { a = a, b = b, c = c, d = d, e = e } return setmetatable(r, mt) end
+  local function big(i) return { a = i, b = nil, c = i, d = nil, e = i, f = nil, g = i % 2 == 0 and i or nil, h = "h" } end
+  local function pass(...) return new(...) end
+  local function sum(...) local n, s = select("#", ...), 0 for i = 1, n do s = s + (select(i, ...) or 0) end return n, s end
+  local function on(...) return sum(...) end
+  local function two(i) if i % 3 == 0 then return end return i, i + 1 end
+  local function first(...) return on(two(...)) end
+  local function check(i, ...) assert(i > 0, two(i)) local x = assert(i, two(i)) assert(...) return x end
+  local keep, count, n, s = {}, 0, 0, 0
+  for i = 1, 3000 do
+    local o = i % 7 == 0 and pass(i) or i % 5 == 0 and pass(i, nil, 3, nil, 5, 6, 7) or pass(i, 2, 3)
+    keep[i % 50 + 1] = o
+    if o.a ~= i or (i % 7 == 0 and o.b ~= "no b") then print("wrong", i) end
+    for k in pairs(o) do count = count + 1 end
+    for k, v in pairs(big(i)) do count = count + (v == "h" and 1 or 2) end
+    local x, y = on(two(i)) n = n + x s = s + y x, y = first(i) n = n + x s = s + y
+    s = s + check(i, i, "m")
+    if i % 1000 == 0 then collectgarbage() end
+  end
+  print(count, n, s, on(), select("#", on(two(3))))
+  print(pcall(check, 1), pcall(check, 1, nil, "why"), pcall(check, 1, false))
+  local t = {} for i = 1, 230 do t[i] = i end
+  local unpack = table.unpack or unpack
+  for i = 1, 300 do local a, b = on(unpack(t, 1, i % 230 + 1)) n = n + a s = s + b end
+  print(n, s)
+  -- numbers are no strings, whatever their bits are
+  local p, seen = {}, {} for i = 1, 40 do p[i] = "p" .. i end
+  local bad = 0
+  for r = 1, 60 do
+    for i = 1, 40 do
+      local a, b, c, d = p[i] .. p[41 - i], p[i] .. i, i .. p[i], i .. i
+      if a ~= "p" .. i .. "p" .. 41 - i or b ~= "p" .. i .. i or c ~= i .. "p" .. i or d ~= tostring(i) .. tostring(i) then bad = bad + 1 end
+      for k = 1, 400 do local v = k .. p[i] if v ~= tostring(k) .. "p" .. i then bad = bad + 1 end end
+    end
+    if r % 20 == 0 then collectgarbage() end
+  end
+  print(bad)
+end

@@ -147,6 +147,9 @@ static void loop_text(uint64_t *c) { c[0] = text_id((Strs *)((char *)c + (int64_
 static void loop_join(uint64_t *c) {
   Strs *s = (Strs *)((char *)c + (int64_t)c[1]);
   uint64_t n = c[2] & 7, old = c[2] & 8, end = s->end;
+  /* Two strings are often the same two as before: `JOINS` of `Vm.area` knows, and `c` is `CALL` there. */
+  uint64_t *was = c + (147 - 115) + ((c[3] * 31 + c[4]) & 63) * 2, both = (c[2] | 8) == 10 ? c[3] << 32 | c[4] : 0;
+  if (both && *was == both) { c[0] = was[1]; if (s->born) s->ents[c[0]].mark = s->born; return; }
   c[0] = 0;
   for (uint64_t i = 0; i < n; i++) {
     uint64_t v = c[3 + i], len;
@@ -176,6 +179,7 @@ static void loop_join(uint64_t *c) {
   }
   if (end - s->end > 0x7fffffff) return;
   c[0] = text_id(s, s->blob + s->end, end - s->end);
+  if (both && c[0]) { was[0] = both; was[1] = c[0]; }
 }
 /* String `c[2]` `c[3]` times; the pool is `c[1]` bytes from `c`. */
 static void loop_rep(uint64_t *c) {

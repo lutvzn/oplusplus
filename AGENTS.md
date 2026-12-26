@@ -309,11 +309,17 @@ part. With `d` filled before: 136 to 113 ms, LuaJIT 98 to 89. So `loop_key` take
 for 1.1 to 1.2x (0.72x to 0.75x; 1.08x in 5.5 mode), and none of the other 19 programs gained. In small tables, small numbers still stop the recording: such a
 table is often a list soon, and a loop recorded before that leaves each round (`pcall` got 5% slower).
 
-semver (0.82x to 0.88x), profiled in copies of the library with parts taken out: sorting was level, parsing took 2.8 ms against LuaJIT's 1.6. 28% of that was `..`:
+semver (0.82x to 1.11x), profiled in copies of the library with parts taken out: sorting was level, parsing took 2.8 ms against LuaJIT's 1.6. 28% of that was `..`:
 it builds its error messages for each number, needed or not, and each `..` outside of loops' own code left machine code. Now that calls `loop_join`
 (`Gen.join`), as `tostring` does. `string.format`: a specification that is one letter skips the parser, the buffer is kept (`vm.spare`), and `%q` copies runs:
 83 to 72 ns, and `%d.%d` 104 to 72 (LuaJIT 19, compiled). semver, serpent and JSON 1.07 to 1.10x, inspect 1.06x, lustache 1.05x, CSV 1.04x. Left in a join: about
-100 cycles, much of it the hash, with two waits for bytes that were just written. Left in semver: `format`, and the calls in `new`.
+100 cycles, much of it the hash, with two waits for bytes that were just written.
+
+To pass LuaJIT there, counting the instructions that the interpreter still ran for each version showed what to do: `{ ... }` with 5 to 8 fields, a field that is set
+to nil where nothing is (`g.place` gives the node `NOWHERE`), `return f(...)`, and `assert(x, f())` all left machine code. Now they do not. And the last 64 joins of two
+strings are remembered (`JOINS` in `Vm.area`, emptied when strings are freed): each `..` with the same two strings again takes no hash. Parsing 2.49 to 1.57 ms, LuaJIT
+1.58. Of the others, rx gained 1.16x and teal 1.11x (0.92x now). Offsets after `Vm.area` (`VM_CONT` to `VM_BLOB`) move when it grows. Left in semver: `match` and `format`,
+whose code is in Blood, so each call goes through the interpreter.
 
 A wrong flag, from the edit distance work (`21f0bc2`) on, and easy to reach from `893b5dd` on: `IR_PUSH` into a cleared list always cleared `T_ODD`, so the list
 seemed one longer, a key could be in both parts, and `pairs` never ended. `tests/fuzz/clears.py` finds this, about 1 in 1,000 programs, as a timeout.

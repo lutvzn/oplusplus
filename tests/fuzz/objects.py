@@ -9,7 +9,7 @@ def full(d=0):
 def new(d=0):
     k = r.random()
     if k < .45: return '{ %s }' % ', '.join((full if r.random() < .8 else val)(d) for _ in range(r.randint(1, 5)))
-    if k < .8: return '{ %s }' % ', '.join('%s = %s' % (f, val(d)) for f in r.sample('xyzwv', r.randint(1, 4)))
+    if k < .8: return '{ %s }' % ', '.join('%s = %s' % (f, val(d)) for f in r.sample('xyzwvab', r.randint(1, 7)))
     if k < .9: return '{ %s, x = %s }' % (full(d), val(d))
     return '{}'
 def place(): return r.choice(['keep[i % 5 + 1]', 'keep[#keep + 1]', 'keep[%d]' % r.randint(1, 5), 'map["k" .. i % 6]', 'box.x', 'box.y', 'up', 'o.next', 'o[1]', 'o.x'])

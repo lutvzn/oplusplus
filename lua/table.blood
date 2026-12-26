@@ -259,7 +259,7 @@ pub fn Tabs.refill(mut t: Tabs, na: u64, nh: u64) {
     for i in first..first + 64 {
         let x = t.blank()
         t.v.push(move x)
-        if na <= 16 && nh <= 4 { t.reserve(i, na, nh) }
+        if na <= 16 && nh <= 8 { t.reserve(i, na, nh) }
         t.v[i].live = false
     }
     t.fresh = was
@@ -677,7 +677,7 @@ pub fn Table.wipe(mut t: Table) {
 pub fn Table.reset(mut t: Table) {
     if t.arr.cap() > 16 { t.arr = [] } else { t.arr.clear() }
     t.bits &= ~T_ODD
-    if t.nodes.len() > 4 { t.nodes = [] }
+    if t.nodes.len() > 8 { t.nodes = [] }
     for i in 0..t.nodes.len() { t.nodes[i] = FREE_NODE }
     t.n = 0
     t.last_free = t.nodes.len().to_u32()

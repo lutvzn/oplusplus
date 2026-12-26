@@ -54,13 +54,17 @@ priv const VM_EPOCH: i64 = VM_AREA + 114 * 8
 pub const VM_FLOATS: i64 = VM_AREA + 111 * 8
 /// In `Vm.area`: the string that `type` gives for each tag.
 pub const KINDS: u64 = 135
-pub const VM_CONT: i64 = 1768
-pub const VM_HITS: i64 = 1792
-pub const VM_SIDE: i64 = 1816
+/// In `Vm.area`: 64 pairs of strings that loop_join of native/ffi.c joined lately, and what came out. Empty again when strings are freed.
+pub const JOINS: u64 = 147
+/// In `Vm.area`: a node of no table, for a nil that is stored where nothing is.
+priv const NOWHERE: i64 = VM_AREA + 275 * 8
+pub const VM_CONT: i64 = 2816
+pub const VM_HITS: i64 = 2840
+pub const VM_SIDE: i64 = 2864
 /// The userdata, of 64 bytes each.
-pub const VM_UDS: i64 = 1864
-pub const VM_ENTS: i64 = 1888
-pub const VM_BLOB: i64 = 1912
+pub const VM_UDS: i64 = 2912
+pub const VM_ENTS: i64 = 2936
+pub const VM_BLOB: i64 = 2960
 pub const VM_DONE: i64 = 32
 /// The highest `rbp` and `r14` that leave room.
 pub const VM_STACK_LIMIT: i64 = 16
@@ -600,7 +604,7 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64, fmod: u64) -> Vec<u8> {
     // The node to store a value (tag r8d) for key rsi (hash edi, tag r9d) in the table at rax: the
     // key's own, or a new one as `Table.place` picks it. Returns it in rcx, or 0 for the interpreter.
     g.place = j.buf.len()
-    let find = j.label(); let more = j.label(); let found = j.label(); let add = j.label(); let taken = j.label()
+    let find = j.label(); let more = j.label(); let found = j.label(); let add = j.label(); let taken = j.label(); let some = j.label()
     let fresh = j.label(); let seek = j.label(); let give_up = j.label(); let done = j.label()
     j.main_node(RDI, give_up)
     j.mov(R10, RCX)
@@ -624,7 +628,10 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64, fmod: u64) -> Vec<u8> {
     j.mi(false, X_CMP, RAX, T_META, 0)
     j.jcc(CC_NE, give_up)
     j.test(false, R8)
-    j.jcc(CC_E, give_up)
+    j.jcc(CC_NE, some)
+    j.lea(RCX, RBX, NOWHERE)
+    j.b(0xc3)
+    j.bind(some)
     j.mov(RCX, R10)
     j.cmpb(RCX, N_VT, NIL)
     j.jcc(CC_NE, taken)
@@ -4312,7 +4319,7 @@ priv fn Gen.callee(mut s: Gen, a: u64, to: u64, native: u32) {
 /// `return f(...)`: the callee takes over the frame.
 priv fn Gen.tail_call(mut s: Gen, i: u64, a: u64) {
     let b = i_b(i)
-    if b == 0 || b > 9 { s.stop(); return }
+    if b > 9 { s.stop(); return }
     s.poll()
     if i_k(i) { s.close(0) }
     if s.mine[s.pc] { s.itself(a, b, 0, true); return }
@@ -4320,19 +4327,37 @@ priv fn Gen.tail_call(mut s: Gen, i: u64, a: u64) {
     s.itself(a, b, 0, true)
     let native = s.way_out()
     s.callee(a, a, native)
+    if b == 0 {
+        // r10 = how many arguments there are.
+        s.j.ld(R10, RBX, VM_TOP)
+        s.j.rm(false, X_SUB, R10, R14, F_BASE)
+        s.j.ri(false, X_SUB, R10, a.to_i64() + 1)
+        s.j.ri(false, X_CMP, R10, 255)
+        s.leave(CC_A)
+    }
     s.j.ldw(RDI, R14, 0)
     s.j.lea(R9, RDI, 1)
     s.j.stw(R14, F_BASE, R9)
     s.j.stw(R14, F_CL, R8)
     s.j.ldw(R9, RDX, H_K)
     s.j.stw(R14, F_KB, R9)
-    s.j.stwi(R14, F_NVAR, b.to_i64() - 1)
+    if b == 0 { s.j.stw(R14, F_NVAR, R10) } else { s.j.stwi(R14, F_NVAR, b.to_i64() - 1) }
     s.j.m(0, false, 0xc6, 0, R14, F_FLAGS); s.j.b(FL_TAIL)
     s.j.m(0, false, 0xc6, 0, R14, F_EXT); s.j.b(0)
     s.j.shift(true, 4, RDI, 4)
     s.j.rm(true, X_ADD, RDI, RBX, VM_STK)
     for k in 0..b { s.put_val(.Reg(a + k), RDI, k.to_i64() * 16, k.to_i64() * 16 + 8) }
-    s.j.lea(RBP, RDI, 144)
+    if b == 0 {
+        s.j.lea(RSI, RBP, rb(a))
+        s.j.lea(RBP, RDI, 144)
+        let again = s.j.here()
+        s.j.m(0, false, 0x0f10, 0, RSI, 0)
+        s.j.m(0, false, 0x0f11, 0, RDI, 0)
+        s.j.ri(true, X_ADD, RSI, 16)
+        s.j.ri(true, X_ADD, RDI, 16)
+        s.j.ri(false, X_SUB, R10, 1)
+        s.j.jcc(CC_AE, again)
+    } else { s.j.lea(RBP, RDI, 144) }
     s.j.ld(R13, RAX, 0)
     s.j.rm(true, X_ADD, RCX, RBX, 0)
     s.j.r(0, false, 0xff, 4, RCX)
@@ -4494,7 +4519,7 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
         N_MTYPE => b == 2 && want == 1 && sure,
         N_SETMETATABLE => b == 3 && want == 1,
         N_PAIRS | N_EACH => b >= 2 && want >= 1 && want <= 4 && !tail,
-        N_ASSERT => b >= 2 && (want == 0 || want == 1) && !tail,
+        N_ASSERT => b != 1 && (want == 0 || want == 1) && !tail,
         N_BYTE => ((b == 2 || b == 3) && want == 1) || (b == 4 && want > 1 && want <= 8 && !tail && a + 8 < 256),
         N_SUB => b == 4 && want == 1,
         N_TYPE | N_GETMETATABLE | N_CHAR | N_TOSTRING | N_TONUMBER | N_UPPER | N_LOWER => b == 2 && want == 1,
@@ -4763,6 +4788,13 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.got(a)
         }
         N_ASSERT => {
+            if b == 0 {
+                // There may be no argument at all.
+                s.j.ld(RCX, RBX, VM_TOP)
+                s.j.rm(false, X_SUB, RCX, R14, F_BASE)
+                s.j.ri(false, X_CMP, RCX, a.to_i64() + 1)
+                s.leave(CC_BE)
+            }
             s.j.mi(false, X_CMP, RBP, rt(a + 1), FALSE.to_i64())
             s.leave(CC_BE)
             if want == 1 { s.get(RCX, a + 1); s.load_tag(RDX, a + 1); s.got(a) }
@@ -5702,7 +5734,7 @@ priv fn Gen.iterate(mut s: Gen, i: u64, a: u64) {
 priv fn Gen.new_table(mut s: Gen, i: u64, a: u64) {
     let nh: u64 = if i_b(i) == 0 { 0 } else { 1 << (i_b(i) - 1) }
     let na = i_c(i)
-    if nh > 4 || na > 16 { s.stop(); return }
+    if nh > 8 || na > 16 { s.stop(); return }
     s.j.ld(RAX, RBX, VM_FRESH)
     s.j.rm(true, X_CMP, RAX, RBX, VM_LIMIT)
     s.leave(CC_A)
