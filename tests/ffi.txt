@@ -437,3 +437,7 @@ xy
 false	tests/ffi.lua:323: cannot convert 'const void *' to 'unsigned char *'
 false	tests/ffi.lua:324: cannot convert 'int *' to 'unsigned char *'
 6000	13504500
+312563	500 250 ab	499 249.5 ab	500 250 ab
+true	true	500 250 ab
+true	4	6
+true

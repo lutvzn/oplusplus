@@ -333,3 +333,28 @@ do
   collectgarbage() collectgarbage()
   print(n, sum)
 end
+
+-- An element that is a struct takes another of the same type, byte for byte, in a loop too. Anything else goes by the rules.
+do
+  local P = ffi.typeof("struct { int a; double b; char s[6]; }")
+  local other = ffi.typeof("struct { int a; double b; char s[7]; }")
+  local arr, more, one = ffi.new(ffi.typeof("$[4]", P)), ffi.new(ffi.typeof("$[2]", P)), ffi.new(ffi.typeof("$[1]", P))
+  local function show(x) return ("%d %g %s"):format(x.a, x.b, ffi.string(x.s)) end
+  local sum = 0
+  for i = 1, 500 do
+    arr[i % 4] = P(i, i / 2, "ab")
+    arr[(i + 1) % 4] = arr[i % 4]
+    more[i % 2] = arr[(i + 1) % 4]
+    one[0] = more[i % 2]
+    arr[2] = arr[2]
+    local q = arr[3] arr[3] = q
+    sum = sum + one[0].a + arr[2].a + arr[3].b
+  end
+  print(sum, show(arr[0]), show(arr[3]), show(one[0]))
+  local ptr = ffi.cast(ffi.typeof("$ *", P), arr)
+  print(pcall(function() arr[0] = other(1) end) == false, pcall(function() arr[0] = ptr end) == false, show(arr[0]))
+  local rows = ffi.new("int[2][3]", { { 1, 2, 3 }, { 4, 5, 6 } })
+  print(pcall(function() rows[0] = rows[1] end), rows[0][0], rows[0][2])
+  local const = ffi.new("const struct { int x; }[2]")
+  print(pcall(function() const[0] = const[1] end) == false)
+end

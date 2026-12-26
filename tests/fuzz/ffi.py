@@ -18,6 +18,7 @@ p('local V V = ffi.metatype("struct { double x; int y; }", { __add = function(a,
 p('  __eq = function(a, b) return ffi.istype(V, a) and ffi.istype(V, b) and a.x == b.x end, __lt = function(a, b) return a.y < b.y end,')
 p('  __index = { sum = function(s, k) return s.x + s.y * k end } })')
 p('local s, t, str = S(), ffi.new("T"), ffi.new("char[16]", "hello") t.to = s')
+p('local sa = ffi.new("S[8]")')
 p('local B = ffi.metatype("struct { int n; bool f[32]; }", { __index = function(s, i) if i > s.n then return nil end return s.f[i] end })')
 p(f'local b = B() b.n = {R.randint(3, 31)} for i = 0, 31 do b.f[i] = i % {R.randint(2, 5)} == 0 end')
 for i, k in enumerate(kinds): p(f'local a{i} = ffi.new("{k}[16]") for i = 0, 15 do a{i}[i] = i * {R.randint(1, 7)} end local p{i} = a{i} + 0')
@@ -59,6 +60,10 @@ def stmt(d=0):
         lambda: f'p{j}[{index()}] = {small()}', lambda: f't.n[i % 4] = {small()}', lambda: f'local q = p{j} + {pick(["i % 8", "3"])} m = m + (tonumber(q[1]) % 50)',
         lambda: f'local q = S({small()}) q.{f} = {wide(1) if is_wide(t) else small()} m = m + tonumber(q.{f}) % 9' + (' last = q' if chance(.3) else ''), lambda: 'C.memset(str, 65 + i % 9, 7)',
         lambda: 'local q = ffi.cast("uint8_t *", str) n = q[i % 5]', lambda: f'b.f[{index()}] = {pick(["i % 3 == 0", "false", "true", "n > 3"])}', lambda: f'local x = b[i % {R.randint(2, 40)}] m = m + (x and 1 or x == false and 2 or 3)']
+    # Whole structs, which are copied byte for byte.
+    e = lambda: f'sa[{pick(["i % 8", "(i * 3) % 8", "2"])}]'
+    c += [lambda: f'{e()} = {pick([e(), e(), "s", "t[" + chr(34) + "in" + chr(34) + "]", "S(i % 7)"])}', lambda: f'local q = {e()} {e()} = q', lambda: f'{e()}.{f} = {wide(1) if is_wide(t) else small()}',
+        lambda: f't["in"] = {e()}', lambda: f'm = m + tonumber({e()}.{f}) % 11']
     cdata = lambda: pick([f'a{j} + i % 4', f'p{j} + {pick(["i % 4", "3"])}'])
     c += [lambda: f'ffi.copy(a{j} + {pick(["i % 8", "0"])}, {cdata()}, {pick(["4", "i % 5", "8"])})', lambda: f'ffi.copy(p{j}, {pick([chr(34)+"abcdefgh"+chr(34), "str"])}, {pick(["4", "i % 5", "6"])})',
         lambda: f'if {cdata()} {pick(["==", "~="])} {pick([cdata(), "nil", f"a{j}", f"p{j}"])} then n = n + 1 end', lambda: f'ffi.copy(str, p{j} + i % 2, i % 8)']
@@ -70,6 +75,7 @@ p('local function show(...) local r = {...} for i = 1, select("#", ...) do local
 p('local function state() show(n, m, w, u, v.x, v.y, ffi.string(str))')
 p('  show(%s)' % ', '.join(f's.{n}, t["in"].{n}' for n, _ in fields))
 p('  if last then show(%s) end' % ', '.join(f'last.{n}' for n, _ in fields))
+p('  for i = 0, 7 do show(%s) end' % ', '.join(f'sa[i].{n}' for n, _ in fields))
 p('  for i = 0, 15 do show(a0[i], a1[i], a2[i], t.n[i % 4], b.f[i], b[i + 8]) end end')
 for _ in range(3):
     body = ' '.join(stmt() for _ in range(R.randint(1, 5)))
