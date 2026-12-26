@@ -434,6 +434,15 @@ interpreter's lookup; bitser recurses. luaqrcode (0.51) spends 30% compiling. Co
 20 took it from 90 to 73 ms, but made nbody 2.2 times as slow and bitser 18% slower. It compiles some functions 20 times, once
 for each loop traced in them; that would take patching finished code. Reserving the assembler's buffer changed nothing.
 
+Batch 7 (2026-12-26, 0.67 to 0.80). Recorded in loops now: `unpack(t)` of a short list, a step of `ipairs` called by hand, a missing key
+past a metatable without `__index`, and a constant table as a key. Compiled functions take `getmetatable` of a number. And the old modes
+were wrong: `table.insert`, `remove`, `concat`, `move`, `sort` and `unpack` called `__index`, `__newindex` and `__len` there and took userdata,
+and the `ipairs` iterator returned one `nil` at the end instead of nothing. cron-lua 0.36 to 0.79, lua-class-system 0.41 to 0.75, coil 0.47 to 0.58.
+Left: luafun (0.38) leaves a loop that many function pipelines share, 440,000 times; the ways into the others stop at things like `getmetatable`
+and `unpack(t, i, j)`, and recording `ipairs` there gained nothing. In coil a compiled function that calls a built-in it does not know
+(`coroutine.wrap`) runs its rest in the interpreter, and each new coroutine clears a 19 KB stack (7% of its time). `#{1, nil, 3}` is 3 here and 1
+in LuaJIT: both are borders.
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in
