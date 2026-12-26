@@ -583,3 +583,8 @@ false	attempt to compare two table values
 2	6	/6=DK|/6=DKRY
 true	false	tests/loops51.lua:1321: bad argument #1 to 'ssub' (string expected, got nil)
 (/6=DK1	(/6=D200	1
+333231 77898 60; 333231 77898 60; 333231 77898 60
+64403	2
+84407	3
+104412	4
+124417	1

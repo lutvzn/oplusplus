@@ -2065,6 +2065,9 @@ pub fn Vm.trace_compile(mut vm: Vm) needs { Native } {
             }
         }
         else if o.ir[i].op == IR_LINK {
+            // A table that is not made yet would have each pass through here leave for the interpreter: record anew and make it.
+            for (_, r) in vm.tr.snaps[snap].slots { vm.tr.needs(r) }
+            if vm.tr.need.len() > 0 { vm.tr.why = "a table was needed"; return }
             o.j.rm(true, X_CMP, RBX, RBX, VM_STOP)
             o.leave(CC_E, snap | UNCOUNTED)
             if simple(vm.tr.ir, vm.tr.snaps, snap) {

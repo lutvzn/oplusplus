@@ -1872,3 +1872,32 @@ do -- substrings of all lengths, made in compiled functions
   for i = 1, 200 do local t = cut(s, 1, 5 + i % 100) .. i; acc[i] = from(t, -12) end
   print(acc[1], acc[200], select("#", from(s, 2)))
 end
+do -- a branch that leaves a new table behind for the next round: really made when its trace goes back to the loop
+  local out = {}
+  for round = 1, 3 do
+    local last, pair, deep, s, keep = {}, { 0, 0 }, {}, 0, {}
+    for i = 1, 30000 do
+      if i % 3 == 0 then last = {} end
+      if i % 5 == 1 then pair = { i, i + round } end
+      if i % 7 == 2 then deep = { at = i, sub = { i % 4 } } end
+      if i % 11 == 3 then last = { n = i } pair = { last } end
+      last.seen = (last.seen or 0) + 1
+      s = (s + #pair + last.seen + (deep.at or 0) % 13 + (deep.sub and deep.sub[1] or 0)) % 1000003
+      if i % 997 == 0 then keep[#keep + 1] = last keep[#keep + 1] = pair end
+    end
+    local t = 0 for _, k in ipairs(keep) do t = t + (k.seen or 0) + (k.n or 0) + #k end
+    out[#out + 1] = s .. " " .. t .. " " .. #keep
+  end
+  print(table.concat(out, "; "))
+  local function walk(n)
+    local acc, vals = 0, {}
+    for i = 1, n do
+      if i % 4 == 0 then vals = {} elseif i % 4 == 1 then vals = { i } end
+      vals[#vals + 1] = i
+      acc = (acc + #vals + vals[1]) % 1000003
+      if i % 512 == 0 then collectgarbage("step") end
+    end
+    return acc, #vals
+  end
+  for i = 1, 4 do print(walk(20000 + i)) end
+end
