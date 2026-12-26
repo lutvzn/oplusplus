@@ -2578,3 +2578,19 @@ do
   for i = 1, 300 do local p = P(i, 2, 3, 4) s = s + p.x * p.h + p.y - p.w end
   print(s)
 end
+-- A call that gives no value, as the last argument of a function whose code is put in the caller's: that gets nil.
+do
+  C = {} C.__index = C function C:add(v) return self.x + v end
+  last = function(a, b)
+    T[T[none]] = O:add(("7"):byte(96))
+    local n
+    for i = 1, 0 do
+      local x function set_x() c = x end set_x(i)
+    end
+  end
+  T, O = {}, setmetatable({ x = 4 }, C)
+  local seen = {}
+  for i = 1, 300 do local r = { pcall(last) } local e = r[2]:match("(%w+) value") seen[e] = (seen[e] or 0) + 1 end
+  print(seen["nil"], seen["function"])
+  C, T, O, last = nil
+end

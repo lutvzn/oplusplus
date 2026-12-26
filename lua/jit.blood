@@ -1875,6 +1875,7 @@ priv fn Vm.paste(mut vm: Vm, mut s: Gen, inline: bool) {
         let was = now.clone()
         if inline && i_op(c) == OP_CALL && i_b(c) != 0 && (i_c(c) == 1 || i_c(c) == 2) && vm.paste_call(mut s, mut d, now[a], c, a, 0, i, mut now) {
             while own.len() < d.code.len() { own.push(false) }
+            if known { d.way_in[from[i]] = false }
             now = move was
             for r in a..256 { now[r] = s.seen[r] }
             continue
