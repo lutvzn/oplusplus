@@ -620,11 +620,19 @@ pub fn Vm.own_method(vm: Vm, v: Value, ev: u64) -> Value {
     vm.t.v[m.bits].get_str(name)
 }
 priv fn Vm.new_name(vm: Vm) -> u64 { vm.area[CALL_BACKS + 2] }
-/// What goes on with string `key`, which is no field of `v`, or nil.
+/// What goes on with `key`, which is no field of `v`, or nil: a string, or a number for a struct.
 pub fn Vm.own_index(vm: Vm, v: Value, key: Value) -> Value {
-    if key.tag != STR || !vm.is_cdata(v) { return VNIL }
-    let f = vm.fields_of(vm.uds[v.bits].meta)
-    if f == 0 || vm.t.v[f].get_str(key.bits).tag != NIL { return VNIL }
+    if (key.tag != STR && !key.is_num()) || !vm.is_cdata(v) { return VNIL }
+    let t = vm.uds[v.bits].meta
+    let f = vm.fields_of(t)
+    if f == 0 { return VNIL }
+    if key.tag != STR {
+        // For a pointer or an array a number is an element.
+        if vm.t.v[t].get_int(C_ITEM).tag == INT || vm.t.v[t].get_int(C_POINTER).tag == TRUE { return VNIL }
+        let h = vm.own_method(v, M_INDEX)
+        return if h.is_func() { h } else { VNIL }
+    }
+    if vm.t.v[f].get_str(key.bits).tag != NIL { return VNIL }
     let h = vm.own_method(v, M_INDEX)
     // What is missing there too is an error.
     if h.tag == TAB && vm.t.v[h.bits].get_str(key.bits).is_nil() { VNIL } else { h }

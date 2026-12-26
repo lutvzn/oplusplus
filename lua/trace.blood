@@ -814,7 +814,8 @@ fn Vm.rec_cmp(mut vm: Vm, op0: u8, x0: u32, y0: u32, yes: bool) {
     let op = if yes { op0 } else { match op0 { IR_LT => IR_GE, IR_LE => IR_GT, IR_GT => IR_LE, IR_GE => IR_LT, IR_EQ => IR_NE, _ => IR_EQ } }
     // NaN is not equal to itself.
     if op == IR_EQ && x == y && (t == INT || vm.tr.ir[x].op == IR_FLOAT) { return }
-    let _ = vm.tr.emit(op, t, x, y, if yes { 0 } else { 1 })
+    // For whole numbers the opposite is exact; `IR_EQ` with `k` = 1 also means a string that has to stay.
+    let _ = vm.tr.emit(op, t, x, y, if yes || t == INT { 0 } else { 1 })
 }
 
 /// Looks at the instruction that is about to run in frame `fi`.
@@ -939,7 +940,8 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
             if t.tag == UDATA {
                 let kr = if i_op(i) == OP_GETI { vm.tr.k(k) } else { vm.tr.get(o + c, k) }
                 let r = vm.tr.get(o + b, t)
-                vm.rec_peek(t, r, k, kr, o + a)
+                let h = if k.is_num() { vm.own_index(t, k) } else { VNIL }
+                if h.is_nil() { vm.rec_peek(t, r, k, kr, o + a) } else { vm.rec_own_index(f, o, t, r, h, kr, o + a) }
                 return
             }
             if t.tag != TAB { vm.tr.stop("index of something else"); return }
@@ -1789,11 +1791,15 @@ fn Vm.rec_c_field(mut vm: Vm, i: u64, f: Frame, o: u64, v: Value, r: u32, key: V
     }
     let h = if vm.is_buffer(v) { vm.t.v[vm.uds[v.bits].meta].get_str(vm.t.ix.to_u64()) } else { vm.own_index(v, key) }
     if h.is_nil() { vm.rec_peek(v, r, key, 0, a); return }
+    if h.tag == TAB { vm.rec_type(v, r); if vm.tr.on { let c = vm.tr.k(h); vm.rec_get(f, o, c, h.bits, key.bits, a) }; return }
+    let rk = vm.tr.k(key)
+    vm.rec_own_index(f, o, v, r, h, rk, a)
+}
+/// Slot `a` = `v[key]` for C data `v` whose metatype has function `h` for what it lacks; `r` has `v` and `rk` the key.
+fn Vm.rec_own_index(mut vm: Vm, f: Frame, o: u64, v: Value, r: u32, h: Value, rk: u32, a: u64) {
     vm.rec_type(v, r)
     if !vm.tr.on { return }
     let c = vm.tr.k(h)
-    if h.tag == TAB { vm.rec_get(f, o, c, h.bits, key.bits, a); return }
-    let rk = vm.tr.k(key)
     let at = o + vm.hot[vm.clos[f.cl].proto].stack.to_u64()
     vm.rec_enter(h, c, [r, rk], Level { base: at.to_u32() + 1, want: 1, pc: f.pc, cl: 0, n: 2, tail: false, cont: C_STORE, cdst: a.to_u32(), ext: 0, gap: 0 })
 }
@@ -1965,7 +1971,12 @@ fn Vm.rec_peek(mut vm: Vm, v: Value, r: u32, key: Value, kr: u32, to: u64) needs
         let x = vm.tr.emit(IR_PEEK, INT, at, 0, how & ~255u64 | 2)
         let yes = Native.f_peek(vm.uds[v.bits].data + (if s.item { key.bits.to_i64() * s.step } else { s.step }).to_u64(), 10) != 0
         let zero = vm.tr.k(Value.int(0))
+        // Leaving here goes on after this instruction, with the other answer: what was read from need not be kept then.
+        let no = vm.tr.k(Value.bool(!yes))
+        vm.tr.set(to, no)
+        vm.tr.pc += 1
         vm.rec_cmp(IR_NE, x, zero, yes)
+        vm.tr.pc -= 1
         let y = vm.tr.k(Value.bool(yes))
         vm.tr.set(to, y)
         return

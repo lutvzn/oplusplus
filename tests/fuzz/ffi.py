@@ -18,6 +18,8 @@ p('local V V = ffi.metatype("struct { double x; int y; }", { __add = function(a,
 p('  __eq = function(a, b) return ffi.istype(V, a) and ffi.istype(V, b) and a.x == b.x end, __lt = function(a, b) return a.y < b.y end,')
 p('  __index = { sum = function(s, k) return s.x + s.y * k end } })')
 p('local s, t, str = S(), ffi.new("T"), ffi.new("char[16]", "hello") t.to = s')
+p('local B = ffi.metatype("struct { int n; bool f[32]; }", { __index = function(s, i) if i > s.n then return nil end return s.f[i] end })')
+p(f'local b = B() b.n = {R.randint(3, 31)} for i = 0, 31 do b.f[i] = i % {R.randint(2, 5)} == 0 end')
 for i, k in enumerate(kinds): p(f'local a{i} = ffi.new("{k}[16]") for i = 0, 15 do a{i}[i] = i * {R.randint(1, 7)} end local p{i} = a{i} + 0')
 p('ffi.fill(str, 16) ffi.copy(str, "hello")')
 p('local n, m, w, u, v = 1, 2.5, 3LL, 4ULL, V(1, 2)')
@@ -48,7 +50,7 @@ def wide(d=0):
     return pick(c)()
 def cond():
     return pick([lambda: f'{num()} {pick(["<", "<=", ">", "==", "~="])} {num()}', lambda: f'{wide(1)} {pick(["<", "<=", "==", "~="])} {wide(1)}', lambda: f'w {pick(["<", "==", ">"])} {R.randint(0, 99)}',
-        lambda: 'v == V(i, 1)', lambda: 'v < V(1, i)', lambda: f'p0 + {R.randint(0, 3)} == a0 + i % 4', lambda: 't.to == nil', lambda: 'ffi.istype("S", s)'])()
+        lambda: 'v == V(i, 1)', lambda: 'v < V(1, i)', lambda: f'p0 + {R.randint(0, 3)} == a0 + i % 4', lambda: 't.to == nil', lambda: 'ffi.istype("S", s)', lambda: f'b.f[{index()}]', lambda: f'b[{pick(["i % 40", "n % 32", "3", "i % 7"])}]', lambda: f'b[i % {R.randint(2, 40)}] == false'])()
 def stmt(d=0):
     f, t = pick(fields)
     j = R.randrange(3)
@@ -56,7 +58,7 @@ def stmt(d=0):
         lambda: f'{pick(["s", "t.to", "t["+chr(34)+"in"+chr(34)+"]"])}.{f} = {wide(1) if is_wide(t) else small()}', lambda: f'a{j}[{index()}] = {wide(1) if is_wide(kinds[j]) else small()}',
         lambda: f'p{j}[{index()}] = {small()}', lambda: f't.n[i % 4] = {small()}', lambda: f'local q = p{j} + {pick(["i % 8", "3"])} m = m + (tonumber(q[1]) % 50)',
         lambda: f'local q = S({small()}) q.{f} = {wide(1) if is_wide(t) else small()} m = m + tonumber(q.{f}) % 9' + (' last = q' if chance(.3) else ''), lambda: 'C.memset(str, 65 + i % 9, 7)',
-        lambda: 'local q = ffi.cast("uint8_t *", str) n = q[i % 5]']
+        lambda: 'local q = ffi.cast("uint8_t *", str) n = q[i % 5]', lambda: f'b.f[{index()}] = {pick(["i % 3 == 0", "false", "true", "n > 3"])}', lambda: f'local x = b[i % {R.randint(2, 40)}] m = m + (x and 1 or x == false and 2 or 3)']
     if d < 2: c += [lambda: f'if {cond()} then {stmt(d+1)} else {stmt(d+1)} end'] * 3
     return pick(c)()
 p('local int64 = ffi.typeof "int64_t" local T0, T1, T2, T3, T4, T5 = ffi.typeof "int8_t", ffi.typeof "uint8_t", ffi.typeof "int16_t", ffi.typeof "uint16_t", ffi.typeof "int32_t", ffi.typeof "uint32_t"')
@@ -65,7 +67,7 @@ p('local function show(...) local r = {...} for i = 1, select("#", ...) do local
 p('local function state() show(n, m, w, u, v.x, v.y, ffi.string(str))')
 p('  show(%s)' % ', '.join(f's.{n}, t["in"].{n}' for n, _ in fields))
 p('  if last then show(%s) end' % ', '.join(f'last.{n}' for n, _ in fields))
-p('  for i = 0, 15 do show(a0[i], a1[i], a2[i], t.n[i % 4]) end end')
+p('  for i = 0, 15 do show(a0[i], a1[i], a2[i], t.n[i % 4], b.f[i], b[i + 8]) end end')
 for _ in range(3):
     body = ' '.join(stmt() for _ in range(R.randint(1, 5)))
     if chance(.5): p(f'local function f(k) for i = 1, k do {body} end end f(60) f({R.randint(100, 400)}) state()')

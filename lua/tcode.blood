@@ -1804,7 +1804,9 @@ pub fn Vm.trace_side(mut vm: Vm, i: u32, fi: u64) needs { Native } {
     if vm.traces[t].root && !vm.traces[t].old && (other || (guard == IR_SLOT || guard == IR_LOAD) && ty == INT || guard == IR_SLOT && (ty == TAB || ty == UDATA)) {
         // Integers have probably become floats, a function was made anew, or a variable has C data for a table: that is likely to stay, so start over,
         // unless that was tried.
-        if vm.versions(vm.traces[t].head) < (if other { 30u64 } else { 3 }) {
+        // A function made anew each time may come round often. A list that fills is no reason to start over for long: the
+        // next one that is made starts small again.
+        if vm.versions(vm.traces[t].head) < (if other && guard != IR_CAP { 30u64 } else { 3 }) {
             vm.traces[t].old = true
             vm.hits[i] = 0 - HOT_EXIT
             vm.redo_loop(fi, vm.traces[t].head)

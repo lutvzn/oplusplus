@@ -186,3 +186,27 @@ do -- more values than registers
   local f = assert(loadstring("local bit = bit local function g(" .. n .. ") for i = 1, 200 do " .. table.concat(b, " ") .. " end return a1 + a30 + a60 end return g(" .. table.concat(a, ",") .. ")"))
   local x = f() for i = 1, 20 do assert(f() == x) end print(x)
 end
+do -- a metatype's `__index` function with number keys, and C booleans that loops read
+  local ffi = require "ffi"
+  local Set = ffi.metatype("struct { int upper; bool v[?]; }", { __index = function(s, i)
+    if type(i) ~= "number" then return "no " .. i end
+    if i > s.upper then return nil end
+    return s.v[i] end })
+  local sets = { Set(41), Set(41), Set(8) }
+  for k, s in ipairs(sets) do s.upper = k < 3 and 40 or 7 for i = 0, s.upper do s.v[i] = i % (k + 2) == 0 end end
+  local function has(s, i) if s[i] then return 1 elseif s[i] == false then return 2 end return 3 end
+  local out = {}
+  for round = 1, 6 do
+    local s, n, m, p = sets[(round - 1) % 3 + 1], 0, 0, 0
+    for i = 0, 99 do n = n * 5 % 100003 + has(s, i % 50) end
+    for i = 1, 100 do local x = s[i % 45] if x then m = m + i elseif x == false then m = m - 1 end end
+    for i = 1.0, 100 do local x = s[i % 45] if not x then m = m + 1 end end
+    -- The first round reads false, or true.
+    for i = 1, 100 do if s.v[(i + round) % 7] then p = p + 3 else p = p + 1 end end
+    out[#out + 1] = ("%d %d %d %s"):format(n, m, p, s.name)
+  end
+  print(table.concat(out, ", "))
+  -- A pointer's number is an element.
+  local P = ffi.typeof("$ *", Set) local p, t = ffi.cast(P, sets[1]), 0
+  for i = 1, 100 do t = t + p[0].upper + (p[0][3] and 1 or 0) end print(t, p[0][99], p[0].other)
+end
