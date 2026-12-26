@@ -1392,6 +1392,8 @@ priv struct Gen {
     /// The registers from here on are only for pasted code.
     temps: u64
     /// Ways out because an object or a function was not the expected one: the label and the instruction.
+    /// Where the check of a loop fails; memory has everything there.
+    unmet: Vec<(u32, u64)>
     odd: Vec<(u32, u64)>
     /// For each of `inl`, the code that makes its frame and leaves.
     stubs: Vec<u32>
@@ -2031,7 +2033,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         old: h.flags & F_OLD != 0,
         tausworthe: vm.mode.binary,
         j: Asm.new((vm.jit.used + 63) & ~63u64), g: vm.jit
-        code: [], ks: [], first: h.code.to_u64(), pc: 0, regs, orig: [], way_in: [], call: [], inl: [], was: [], temps: regs, odd: [], stubs: [], deep: [], via: [], proto: p, redone: [], place: [], mm: vm.mm, traced: [], counts: [], own: false, entry: 0, begin: 0, kb: h.k.to_i64(), selfs: [], passes: [], mine: [], once: [], summed: [], pool: [], held: (0, NONE.to_u64(), 0), joins: [], wants: [], brings: [], floors: []
+        code: [], ks: [], first: h.code.to_u64(), pc: 0, regs, orig: [], way_in: [], call: [], inl: [], was: [], temps: regs, odd: [], unmet: [], stubs: [], deep: [], via: [], proto: p, redone: [], place: [], mm: vm.mm, traced: [], counts: [], own: false, entry: 0, begin: 0, kb: h.k.to_i64(), selfs: [], passes: [], mine: [], once: [], summed: [], pool: [], held: (0, NONE.to_u64(), 0), joins: [], wants: [], brings: [], floors: []
         facts: [], shared: Vec.filled<bool>(256, false), seen: [], upvals: [], names: [], count: NONE.to_u64()
         params: h.params.to_u64(), flags: h.flags
         body: [], out: [], nups: vm.protos[p].nups.to_u64(), kids: [], bad: false
@@ -2147,6 +2149,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         gen.one(gen.code[i])
         if gen.bad { return }
     }
+    let live = gen.live()
     // Ways in from the interpreter.
     let ins: Vec<u32> = Vec.filled<u32>(n, UNSET)
     let met = Vec.filled<bool>(gen.selfs.len(), false)
@@ -2184,7 +2187,12 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         }
         for r in 0..regs {
             let t = gen.facts[i * regs + r]
-            if t < ANY { gen.j.mi(false, X_CMP, RBP, rt(r), t.to_i64()); gen.leave(CC_NE) }
+            if t >= ANY { continue }
+            if t < STR.to_u8() && r < 256 && gen.call[i] == 0 && live[gen.orig[i]][r / 64] >> (r % 64) & 1 == 0 {
+                // Nothing reads it any more, and a loop's way out has not stored it. But the code counts on the tag.
+                if t != INT.to_u8() && t != FLT.to_u8() { gen.put_bits(RBP, rb(r), 0) }
+                gen.j.stwi(RBP, rt(r), t.to_i64())
+            } else { gen.j.mi(false, X_CMP, RBP, rt(r), t.to_i64()); gen.leave(CC_NE) }
         }
         if !cont { let from_outside = gen.lead[i]; gen.j.bind(from_outside) }
         for k in 0..met.len() { if !cont && back & (1 << k) != 0 && !spanned { let l = gen.passes[k].2; gen.j.bind(l) } }
@@ -2205,6 +2213,12 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         gen.j.bind(l)
         gen.pc = i
         gen.go_out()
+    }
+    for k in 0..gen.unmet.len() {
+        let (l, i) = gen.unmet[k]
+        gen.j.bind(l)
+        gen.pc = i
+        gen.go_odd()
     }
     for k in 0..gen.cold.len() {
         let (l, back, at, op, by) = gen.cold[k]
@@ -2246,16 +2260,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         let (l, i) = gen.odd[k]
         gen.j.bind(l)
         gen.restore(i)
-        let few = gen.j.label()
-        gen.j.ld(RCX, RBX, VM_HOT)
-        let at = p.to_i64() * HOT_SIZE + H_MISSES
-        gen.j.mi(false, X_ADD, RCX, at, ODD_ONE.to_i64())
-        gen.j.mi(false, X_CMP, RCX, at, (ODD_ONE * JIT_MISSES).to_i64())
-        gen.j.jcc(CC_B, few)
-        gen.j.movi(RCX, p + 1)
-        gen.j.st(RBX, VM_SPLIT, RCX)
-        gen.j.bind(few)
-        gen.go_out()
+        gen.go_odd()
     }
     for k in 0..gen.counts.len() {
         let (l, i) = gen.counts[k]
@@ -2654,6 +2659,72 @@ priv fn Gen.stub(mut s: Gen, f: u64, deep: bool) {
     }
     if deep { s.j.stw(R14, F_PC, RAX); s.j.far(0xe9, s.g.resume); return }
     s.j.far(0xe9, s.g.exit)
+}
+/// Which registers something may still read before it is set again, a bit for each, at each instruction of the function itself.
+priv fn Gen.live(s: Gen) -> Vec<[u64; 4]> {
+    let n = s.redone.len()
+    let all: [u64; 4] = [~0; 4]
+    let live = Vec.filled<[u64; 4]>(n + 3, all)
+    // What a jump back finds is known the second time; before that all of them count.
+    for _round in 0..2 {
+        for back in 1..n + 1 {
+            let i = n - back
+            let c = s.redone[i]
+            let op = i_op(c)
+            let a = i_a(c).to_u64(); let b = i_rb(c).to_u64()
+            let now = live[i + 1]
+            let to = aim_of(c, i)
+            if to != NONE.to_u64() {
+                let other = if to < n { live[to] } else { all }
+                for w in 0..4 { now[w] = if op == OP_JMP || op == OP_TFORPREP { other[w] } else { now[w] | other[w] } }
+            } else if is_test(op) { let skip = live[i + 2]; for w in 0..4 { now[w] |= skip[w] } }
+            else if op == OP_LFALSESKIP { now = live[i + 2] }
+            // Sets registers `a` to `last`, and reads `rs` and `from` up to `end`.
+            let last = a
+            let rs = reads(c)
+            let from: u64 = 0
+            let end: u64 = 0
+            let sets = true
+            match op {
+                OP_GETI | OP_GETFIELD | OP_NOT | OP_LEN => rs[0] = b,
+                OP_GETTABLE => rs[1] = b,
+                OP_SELF => { rs[0] = b; last = a + 1 }
+                OP_LOADI | OP_LOADF | OP_LOADK | OP_LOADTRUE | OP_LOADFALSE | OP_LFALSESKIP | OP_GETUPVAL | OP_GETTABUP | OP_NEWTABLE | OP_CLOSURE => {}
+                OP_LOADNIL => last = a + b,
+                OP_SETFIELD | OP_SETI | OP_SETTABLE => { rs[2] = a; sets = false }
+                OP_SETTABUP | OP_SETUPVAL | OP_JMP => sets = false,
+                OP_EQ | OP_LT | OP_LE | OP_EQK | OP_EQI | OP_LTI | OP_LEI | OP_GTI | OP_GEI => sets = false,
+                OP_TEST => { rs[0] = a; sets = false }
+                OP_TESTSET => { rs[0] = b; sets = false }
+                OP_CALL | OP_TAILCALL => { last = 255; from = a; end = if i_b(c) == 0 { 256 } else { a + i_b(c) }; if op == OP_TAILCALL { now = [0; 4] } }
+                OP_RETURN if !i_k(c) => { now = [0; 4]; from = a; end = if i_b(c) == 0 { 256 } else { a + i_b(c) - 1 }; sets = false }
+                OP_RETURN0 => { now = [0; 4]; sets = false }
+                OP_RETURN1 => { now = [0; 4]; rs[0] = a; sets = false }
+                OP_FORLOOP | OP_FORPREP => { from = a; end = a + 3; sets = false }
+                OP_TFORCALL | OP_TFORPREP | OP_TFORLOOP => { from = a; end = a + 4; sets = false }
+                _ => if (op < OP_ADDI || op > OP_BNOT) && op != OP_MOVE { now = all; sets = false },
+            }
+            if sets { for r in a..std.num.min(last + 1, 256) { now[r / 64] &= ~(1 << (r % 64)) } }
+            for r in rs { if r < 256 { now[r / 64] |= 1 << (r % 64) } }
+            for r in from..std.num.min(end, 256) { now[r / 64] |= 1 << (r % 64) }
+            live[i] = now
+        }
+    }
+    live
+}
+
+/// Leaves, and once that came up often has the function compiled again without pasted ones.
+priv fn Gen.go_odd(mut s: Gen) {
+    let few = s.j.label()
+    s.j.ld(RCX, RBX, VM_HOT)
+    let at = s.proto.to_i64() * HOT_SIZE + H_MISSES
+    s.j.mi(false, X_ADD, RCX, at, ODD_ONE.to_i64())
+    s.j.mi(false, X_CMP, RCX, at, (ODD_ONE * JIT_MISSES).to_i64())
+    s.j.jcc(CC_B, few)
+    s.j.movi(RCX, s.proto + 1)
+    s.j.st(RBX, VM_SPLIT, RCX)
+    s.j.bind(few)
+    s.go_out()
 }
 /// Leaves if `cc` holds, because of an object or function that was not expected.
 priv fn Gen.leave_odd(mut s: Gen, cc: u8) {
@@ -3254,7 +3325,15 @@ priv fn Gen.load_home(mut s: Gen, r: u64, t: u32) {
 priv fn Gen.load_homes(mut s: Gen) {
     if s.loops[s.pc] == NONE { return }
     let check = s.checks[s.loops[s.pc]]
-    if check != NONE { s.j.b(0xe8); s.j.fix(check); s.leave(CC_NE) }
+    if check != NONE {
+        s.j.b(0xe8); s.j.fix(check)
+        if s.flags & F_SPLIT != 0 { s.leave(CC_NE) } else {
+            // Other functions than the pasted ones, maybe: counted, as everything that `leave_odd` is for.
+            let l = s.j.label()
+            s.j.jcc(CC_NE, l)
+            s.unmet.push((l, s.pc))
+        }
+    }
     for r in 0..s.regs { let t = s.fact(r); if t == INT || t == FLT { s.load_home(r, t) } }
 }
 /// The code of instruction `to`, for a jump from this one.
