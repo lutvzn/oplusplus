@@ -2043,3 +2043,14 @@ do -- `table.insert(t, v)` in loops: lists, and what is not quite one
   end
   local q = {} for i = 1, 200 do insert(q, i + 0.5) end
 end
+do -- a sum that needs no look, among sums that go round and do, is not given one (compiling it crashed)
+  local function f(n, a, b, c, d)
+    local t = { 1, 2, 3 }
+    for i = 1, n do
+      t[3] = ((math.floor((d * a)) + 0) - (a + (i - d))) d = t[2] if d ~= d or d > 1e100 or d < -1e100 then d = 2 end
+      t[2] = ((d + -(i)) + ((i * i) - (math.abs(i) + 0))) b = t[3] if b ~= b or b > 1e100 or b < -1e100 then b = 94906267 end
+    end
+    return t[1], t[2], t[3], b, d
+  end
+  print(("%.0f %.0f %.0f %.0f %.0f"):format(f(300, 0xffffffff, 9007199254740993, 9007199254740993, 1)))
+end

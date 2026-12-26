@@ -173,6 +173,8 @@ fn Trace.sums(mut t: Trace, wide: bool) -> Sums {
                 let left = x.a == phi.a || (x.b != phi.a && !(x.op == IR_ADD && t.ir[x.b].op == IR_ADD))
                 if !left && x.op == IR_SUB { break }
                 let y = if left { x.b } else { x.a }
+                // One that needs no look has no way out, so it can't be given one for a large number.
+                if x.snap == NONE && t.most(y, 0) > 1 << 46 { break }
                 most = std.num.max(most, t.most(y, 0))
                 chain.push((at, y))
                 at = if left { x.a } else { x.b }
