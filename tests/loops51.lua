@@ -1250,3 +1250,39 @@ do -- metamethods in functions that are pasted into recursive callers
   local function boom(i) if i == 0 then return lt(vs[1], {}) end return (boom(i - 1)) end
   for i = 1, 200 do local ok, e = pcall(boom, i % 6) if i % 50 == 0 then print(ok, (tostring(e):gsub("^.-:%d+: ", ""):gsub("table: %x+", "table"))) end end
 end
+do -- nil stored where there is nothing, in a table with a metatable
+  local C = {} C.__index = C
+  local function mk(i) local t = setmetatable({ id = i }, C) if i % 3 == 0 then t.a = i end return t end
+  local ts = {} for i = 1, 300 do ts[i] = mk(i) end
+  local log = 0
+  local function reset() for _, t in ipairs(ts) do t.a, t.b = nil, nil t.c = nil end end
+  local s = 0
+  for round = 1, 30 do
+    reset()
+    for i, t in ipairs(ts) do if t.a or t.b or t.c then s = s + 1000000 end if (i + round) % 5 == 0 then t.a = round elseif (i + round) % 11 == 0 then t.c = i end end
+    for _, t in ipairs(ts) do s = s + (t.a or 0) + (t.c or 0) end
+    if round == 10 then C.__newindex = function(t, k, v) log = log + 1 rawset(t, k, v) end end
+    if round == 20 then C.__newindex = nil setmetatable(ts[7], { __newindex = function() log = log + 1000 end }) end
+  end
+  print(s, log)
+end
+do -- a field that is nowhere, along `__index` tables that end at a metatable without `__index`
+  local Base = setmetatable({}, { __call = function(self, i) return setmetatable({ i = i }, self) end })
+  Base.__index = Base
+  local Mid = setmetatable({}, Base) Mid.__index = Mid
+  local os_ = {} for i = 1, 50 do os_[i] = i % 2 == 0 and Base(i) or setmetatable({ i = i }, Mid) end
+  local out = {}
+  for round = 1, 12 do
+    local s = 0
+    for k = 1, 20 do for i, o in ipairs(os_) do
+      if o.missing then s = s + 1000 + (tonumber(o.missing) or 0) end
+      if o.other == nil then s = s + o.i end
+    end end
+    out[#out + 1] = s
+    if round == 3 then getmetatable(Base).__index = { missing = 7 } end
+    if round == 6 then getmetatable(Base).__index = nil end
+    if round == 8 then Base.missing = 3 end
+    if round == 10 then Base.missing = nil getmetatable(Base).__index = function(_, k) if k == "other" then return 1 end end end
+  end
+  print(table.concat(out, " "))
+end

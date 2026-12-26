@@ -614,6 +614,8 @@ fn Vm.rec_field(mut vm: Vm, r0: u32, id0: u64, key: u64) -> u32 {
         let _ = vm.tr.emit(IR_META, 0, r, 0, m.to_u64())
         if m == 0 { return vm.tr.k(VNIL) }
         let mt = vm.tr.k(Value.obj(TAB, m))
+        // A metatable without `__index`, as that of a class that only has `__call`, ends the search.
+        if vm.t.v[m].get_str(ix).tag == NIL { let _ = vm.tr.emit(IR_LACKS, 0, mt, 0, ix); return vm.tr.k(VNIL) }
         let next = vm.rec_own(mt, m.to_u64(), ix)
         if vm.tr.ir[next].t.to_u32() == FN { vm.tr.asks = (r, next); vm.tr.ask = vm.t.v[m].get_str(ix); return 0 }
         if vm.tr.ir[next].t.to_u32() != TAB { vm.tr.stop("no __index table"); return 0 }
@@ -922,9 +924,11 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
             let n = vm.t.v[t.bits].find(STR, key)
             let ref: u32 = 0
             if v.is_nil() && (n == NONE || vm.t.v[t.bits].nodes[n].vt.to_u32() == NIL) {
-                // Nothing happens, as long as there is nothing.
-                if vm.t.v[t.bits].meta != 0 { vm.tr.stop("store of nil"); return }
-                let _ = vm.tr.emit(IR_META, 0, r, 0, 0)
+                // Nothing happens, as long as there is nothing, and no `__newindex` to tell.
+                let m = vm.t.v[t.bits].meta
+                if m != 0 && vm.t.v[m].get_str(vm.mm[M_NEWINDEX].to_u64()).tag != NIL { vm.tr.stop("store of nil"); return }
+                let _ = vm.tr.emit(IR_META, 0, r, 0, m.to_u64())
+                if m != 0 { let mk = vm.tr.k(Value.obj(TAB, m)); let _ = vm.tr.emit(IR_LACKS, 0, mk, 0, vm.mm[M_NEWINDEX].to_u64()) }
                 let _ = vm.tr.emit(IR_LACKS, 0, r, 0, key)
                 return
             }
