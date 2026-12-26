@@ -201,13 +201,15 @@ pub struct Jit {
     /// Goes on in the frame at r14 after a comparison's metamethod; calls the metamethod of an operator, or `__call`.
     pub tested: u64
     pub oper: u64
+    /// The same once the metamethod is found: r15 is its number.
+    pub oper_at: u64
     pub object: u64
     /// The strings "integer" and "float".
     pub t_int: u64
     pub t_flt: u64
 }
 
-pub fn Jit.new() -> Jit { Jit { off: false, used: 0, base: 0, heat: JIT_HEAT, enter: 0, exit: 0, chain: 0, place: 0, done: 0, chain_from: 0, resume: 0, special: 0, give: 0, no_eq: 0, close: 0, capture: 0, next: 0, random: 0, tausworthe: 0, paused: false, passes: 0, stale: false, resume_co: 0, packed: false, unpack: 0, pack: 0, modulo: 0, newer: false, loose: false, yield_co: 0, tested: 0, oper: 0, object: 0, t_int: 0, t_flt: 0 } }
+pub fn Jit.new() -> Jit { Jit { off: false, used: 0, base: 0, heat: JIT_HEAT, enter: 0, exit: 0, chain: 0, oper_at: 0, place: 0, done: 0, chain_from: 0, resume: 0, special: 0, give: 0, no_eq: 0, close: 0, capture: 0, next: 0, random: 0, tausworthe: 0, paused: false, passes: 0, stale: false, resume_co: 0, packed: false, unpack: 0, pack: 0, modulo: 0, newer: false, loose: false, yield_co: 0, tested: 0, oper: 0, object: 0, t_int: 0, t_flt: 0 } }
 
 /// Whether machine code has to follow Windows' rules for calls.
 priv fn win64() -> bool { std.os.target() is .Windows }
@@ -263,6 +265,17 @@ pub fn Asm.no_newindex(mut j: Asm, give_up: u32) {
     j.jcc(CC_E, ok)
     j.table(RDX)
     j.m(0, false, 0xf6, 0, RDX, T_ABSENT); j.b(1u8 << M_NEWINDEX.to_u8())
+    j.jcc(CC_E, give_up)
+    j.bind(ok)
+}
+/// Goes to `give_up` if the table at `rax` may have `__index`: its metatable has to be known to lack it. Changes rdx.
+pub fn Asm.no_index(mut j: Asm, give_up: u32) {
+    let ok = j.label()
+    j.ldw(RDX, RAX, T_META)
+    j.test(false, RDX)
+    j.jcc(CC_E, ok)
+    j.table(RDX)
+    j.m(0, false, 0xf6, 0, RDX, T_ABSENT); j.b(1u8 << M_INDEX.to_u8())
     j.jcc(CC_E, give_up)
     j.bind(ok)
 }
@@ -907,7 +920,7 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64, fmod: u64) -> Vec<u8> {
     j.b(0xc3)
 
     g.oper = j.buf.len()
-    j.oper_code(g, false, eq)
+    g.oper_at = j.oper_code(g, false, eq)
     // Whether the tables rsi and r8 have no `__eq`: then the flags say zero. Changes rax, rcx and rdi.
     g.no_eq = j.buf.len()
     let second = j.label(); let none = j.label(); let found = j.label(); let end = j.label()
@@ -929,7 +942,7 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64, fmod: u64) -> Vec<u8> {
     j.head_pop(R13)
     j.b(0xc3)
     g.object = j.buf.len()
-    j.oper_code(g, true, eq)
+    let _ = j.oper_code(g, true, eq)
     j.finish()
     j.buf
 }
@@ -982,7 +995,7 @@ pub fn Asm.meta_node(mut j: Asm, bits: u8, tag: u8, none: u32, found: u32) {
 /// otherwise the interpreter does it. The operands are rsi with tag edi and r8 with tag r9d, rbp is the address
 /// for the call, r10d is the frame's `cdst` and r11d its kind. For an `object` that is called, rsi with tag edi,
 /// rbp is its address, r8d how many arguments follow it, r11d one more than that and r10d how many results to return.
-pub fn Asm.oper_code(mut j: Asm, g: Jit, object: bool, eq: u64) {
+pub fn Asm.oper_code(mut j: Asm, g: Jit, object: bool, eq: u64) -> u64 {
     let second = j.label(); let found = j.label(); let none = j.label(); let out = j.label()
     j.stw(R14, F_PC, RAX)
     j.meta_node(RSI, RDI, if object { out } else { second }, found)
@@ -1008,6 +1021,7 @@ pub fn Asm.oper_code(mut j: Asm, g: Jit, object: bool, eq: u64) {
     j.cmpb(RCX, N_VT, FN)
     j.jcc(CC_NE, out)
     j.ld(R15, RCX, N_VB)
+    let at = j.buf.len()
     j.mov(RAX, R15)
     j.shift(true, 4, RAX, 5)
     j.rm(true, X_ADD, RAX, RBX, VM_CLOS)
@@ -1072,6 +1086,7 @@ pub fn Asm.oper_code(mut j: Asm, g: Jit, object: bool, eq: u64) {
     j.ld(R13, RAX, 0)
     j.rm(true, X_ADD, RCX, RBX, 0)
     j.r(0, false, 0xff, 4, RCX)
+    at
 }
 
 /// The code that makes another thread the current one: `resume_co` to thread number esi, or `yield_co`.
@@ -2424,7 +2439,7 @@ priv fn inline_id(name: [u8]) -> u32 {
     else if name == b"pairs" { N_PAIRS } else if name == b"ipairs" { N_EACH } else if name == b"assert" { N_ASSERT } else if name == b"type" { N_TYPE }
     else if name == b"put" { N_PUT } else if name == b"tostring" { N_TOSTRING } else if name == b"tonumber" { N_TONUMBER }
     else if name == b"char" { N_CHAR } else if name == b"rep" { N_REP } else if name == b"upper" { N_UPPER } else if name == b"lower" { N_LOWER }
-    else if name == b"getmetatable" { N_GETMETATABLE } else if name == b"rawget" { N_RAWGET } else if name == b"find" { N_FIND } else if name == b"format" { N_FORMAT }
+    else if name == b"getmetatable" { N_GETMETATABLE } else if name == b"rawget" { N_RAWGET } else if name == b"len" { N_LEN } else if name == b"unpack" { N_UNPACK } else if name == b"find" { N_FIND } else if name == b"format" { N_FORMAT }
     else { NONE }
 }
 
@@ -2848,7 +2863,7 @@ priv fn Gen.go_meta(mut s: Gen) {
         s.j.far(0xe9, s.g.object)
         return
     }
-    if op == OP_GETFIELD || op == OP_SELF { s.go_index(); return }
+    if op == OP_GETFIELD || op == OP_SELF || op == OP_GETTABLE { s.go_index(); return }
     let x: Src = .Reg(b)
     let y: Src = .Reg(c)
     let ev: u64 = 0
@@ -2889,29 +2904,60 @@ priv fn Gen.go_meta(mut s: Gen) {
     s.j.bind(other)
     if s.old { s.go_out() }
 }
-/// The same for `v.name` and `v:name()`: an `__index` function is called from here. Anything else that brought us here,
-/// as a key that the table has or an `__index` that is no function, goes to the interpreter.
+/// The same for `v.name`, `v:name()` and `v[k]`: an `__index` function is called from here. Anything else that brought us
+/// here, as a key that the table has or an `__index` that is no function, goes to the interpreter.
 priv fn Gen.go_index(mut s: Gen) {
     let i = s.code[s.pc]
     let a = i_a(i).to_u64(); let b = i_rb(i).to_u64()
-    if i_c(i) >= s.ks.len() || s.ks[i_c(i)].tag != STR { s.go_out(); return }
-    let out = s.j.label()
+    let named = i_op(i) != OP_GETTABLE
+    let key: Src = .Reg(i_rc(i).to_u64())
+    if named {
+        if i_c(i) >= s.ks.len() || s.ks[i_c(i)].tag != STR { s.go_out(); return }
+        key = .K(s.ks[i_c(i)])
+    }
+    let out = s.j.label(); let have = s.j.label(); let text = s.j.label()
     let name = s.mm[M_INDEX].to_u64()
-    let key = s.ks[i_c(i)]
     s.j.mi(false, X_CMP, RBP, rt(b), TAB.to_i64())
-    s.j.jcc(CC_NE, out)
+    s.j.jcc(CC_NE, text)
     // The table does not have it itself.
     s.j.ld(RAX, RBP, rb(b))
     s.j.table(RAX)
-    s.j.movi(RSI, key.bits)
-    s.j.movi(RDI, hash32(key.bits).to_u64())
-    s.j.movi(R9, STR.to_u64())
+    match key {
+        .K(k) => {
+            s.j.movi(RSI, k.bits)
+            s.j.movi(RDI, hash32(k.bits).to_u64())
+            s.j.movi(R9, STR.to_u64())
+        }
+        .Reg(c) => {
+            // Strings and whole numbers; a number past the list.
+            let hash = s.j.label()
+            s.j.ldw(R9, RBP, rt(c))
+            s.j.ld(RSI, RBP, rb(c))
+            s.j.ri(false, X_CMP, R9, STR.to_i64())
+            s.j.jcc(CC_E, hash)
+            s.j.ri(false, X_CMP, R9, INT.to_i64())
+            s.j.jcc(CC_NE, out)
+            s.j.lea(RCX, RSI, -1)
+            s.j.slots(s.g.packed, RCX, RDX)
+            s.j.jcc(CC_B, out)
+            s.j.bind(hash)
+            s.j.movi(RDI, 0x9E3779B97F4A7C15)
+            s.j.r(0, true, 0x0faf, RDI, RSI)
+            s.j.shift(true, 5, RDI, 32)
+        }
+    }
     s.raw_key()
     s.j.test(false, RDX)
     s.j.jcc(CC_NE, out)
     s.j.ld(RAX, RBP, rb(b))
     s.j.table(RAX)
     s.j.ldw(RAX, RAX, T_META)
+    s.j.jmp(have)
+    s.j.bind(text)
+    s.j.mi(false, X_CMP, RBP, rt(b), STR.to_i64())
+    s.j.jcc(CC_NE, out)
+    s.j.ldw(RAX, RBX, VM_BASEMETA + STR.to_i64() * 4)
+    s.j.bind(have)
     s.j.test(false, RAX)
     s.j.jcc(CC_E, out)
     s.j.table(RAX)
@@ -2921,17 +2967,18 @@ priv fn Gen.go_index(mut s: Gen) {
     s.raw_key()
     s.j.ri(false, X_CMP, RDX, FN.to_i64())
     s.j.jcc(CC_NE, out)
+    s.event(M_INDEX, .Reg(b), .Some(key))
+    s.j.mov(R15, RCX)
+    s.j.stw(R14, F_PC, RAX)
     if i_op(i) == OP_SELF {
-        s.j.ld(RAX, RBP, rb(b))
-        s.j.st(RBP, rb(a + 1), RAX)
-        s.j.stwi(RBP, rt(a + 1), TAB.to_i64())
+        s.j.st(RBP, rb(a + 1), RSI)
+        s.j.stw(RBP, rt(a + 1), RDI)
     }
-    s.event(M_INDEX, .Reg(b), .Some(.K(key)))
     s.j.ldw(R10, R14, F_BASE)
     s.j.ri(false, X_ADD, R10, a.to_i64())
     s.j.movi(R11, (K_LUA.to_i64() | C_STORE.to_i64() << 8).to_u64())
     s.j.lea(RBP, RBP, rb(s.temps - 1))
-    s.j.far(0xe9, s.g.oper)
+    s.j.far(0xe9, s.g.oper_at)
     s.j.bind(out)
     s.go_out()
 }
@@ -4489,8 +4536,8 @@ priv fn Gen.slot(mut s: Gen, a: u64, far: u32, index: u64) {
     }
     s.j.jmp(done)
     s.j.bind(nil)
-    s.j.mi(false, X_CMP, RAX, T_META, 0)
-    s.leave(CC_NE)
+    let out = s.way_out()
+    s.j.no_index(out)
     s.j.movi(RCX, 0)
     if s.g.packed { s.j.movi(RDX, 0) }
     s.j.bind(done)
@@ -6580,18 +6627,29 @@ priv fn Gen.one(mut s: Gen, i: u64) {
                 s.slot(a, far, 0)
                 s.j.jmp(next)
                 s.j.bind(far)
-                s.j.mi(false, X_CMP, RAX, T_META, 0)
-                s.leave(CC_NE)
+                let out = s.way_out()
+                s.j.no_index(out)
             }
             s.j.bind(other)
             if s.may(c, FLT) {
-                let odd = s.j.label()
+                let odd = s.j.label(); let past = s.j.label(); let look = s.j.label()
                 s.whole_key(c, odd)
-                s.slot(a, odd, 0)
+                s.slot(a, past, 0)
                 s.j.jmp(next)
+                s.j.bind(past)
+                let out = s.way_out()
+                s.j.no_index(out)
+                s.float_op(0xf2, 0x0f10, 0, c)
+                s.j.r(0xf2, true, 0x0f2c, RSI, 0)
+                s.j.movi(R9, INT.to_u64())
+                s.j.movi(RDI, 0x9E3779B97F4A7C15)
+                s.j.r(0, true, 0x0faf, RDI, RSI)
+                s.j.shift(true, 5, RDI, 32)
+                s.j.jmp(look)
                 s.j.bind(odd)
-            }
-            s.any_key(c)
+                s.any_key(c)
+                s.j.bind(look)
+            } else { s.any_key(c) }
             s.shared_call(s.g.chain)
             s.j.ri(false, X_CMP, RDX, -1)
             s.leave(CC_E)
