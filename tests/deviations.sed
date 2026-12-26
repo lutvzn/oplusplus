@@ -9,3 +9,5 @@ s/^assert(getmetatable(debug.getregistry()._HOOKKEY).__mode == 'k')$//
 s/^if release >= "5.5.1" then$/if false then/
 # main.lua: loads a module written in C.
 /^RUN("env LUA_CPATH='.\/libs\/?.so' lua -l lib2-v2/,/^checkout/d
+# The number of a script in the background is read before what it prints, but came after it at times, in C Lua too.
+s/'%s -e "%s" & echo \$!'/[[sh -c 'echo $$; exec %s -e "$0"' "%s" \&]]/
