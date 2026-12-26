@@ -387,6 +387,15 @@ frame. Variables of that frame must then be read from the slot even if nothing a
 
 LuaJIT, unlike O++, does not see `debug.upvaluejoin` in compiled code (LuaJIT issue 214, closed: not supported).
 
+The rest of batch 1 (2026-12-26, 0.75 to 0.80 on the ten libraries):
+- Pasted code cannot call a metamethod, so `__lt` in Jumper's recursive heap sent the rest of each call to the interpreter. After 64 of those a function is compiled without pasting (`Gen.pasted_event`): Jumper 1.2x.
+- Loops stopped at a missing field below a class without `__index`, at nil stored under a metatable, and at new keys under a metatable. All are recorded now, and compiled functions add such keys (`Asm.no_newindex`).
+- That let one loop grow 339 side traces and made Jumper 27% slower: the only limit was 1,000 traces in all. LuaJIT's `maxside` of 100 per loop is in (`MAX_SIDE`). Recording more is not always faster: time the program.
+- Compiled functions made substrings of at most 4 bytes, and only ones that existed; the rest went to the interpreter. Now C makes them (`Gen.sub_string`): tinyyaml 1.1x, ftcsv 1.06x.
+- A side trace with a table not yet made at its link left for the interpreter on every pass, uncounted, so it never got better. It is recorded anew with the table made: LuLPeg 1.1x.
+- A way out to the interpreter costs about 9 ns (measured with `rawset`), so counting ways out says little. Pattern matching is about as fast as LuaJIT's on xml2lua's patterns.
+Left: SHA-2 spends about 30% of its time compiling functions, 30 of 83 times again because a loop in them was traced; `unpack` with a range and FFI struct reads leave compiled functions (LuLPeg).
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in
