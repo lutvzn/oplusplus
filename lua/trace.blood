@@ -560,6 +560,14 @@ fn Vm.rec_index(mut vm: Vm, k: Value, r: u32) -> (Value, u32) {
     (Value.int(std.f64.to_i64(x)), n)
 }
 
+/// Whether a read of what table `id` does not have gives nil: there is no `__index`, as with a metatable for `__mode`.
+fn Vm.no_index(mut vm: Vm, id: u64) -> bool { let m = vm.t.v[id].meta; m == 0 || vm.t.v[m].get_str(vm.mm[M_INDEX].to_u64()).tag == NIL }
+/// Leaves when that is no longer so for `r`, which is table `id`.
+fn Vm.rec_no_index(mut vm: Vm, r: u32, id: u64) {
+    let m = vm.t.v[id].meta
+    let _ = vm.tr.emit(IR_META, 0, r, 0, m.to_u64())
+    if m != 0 { let mk = vm.tr.k(Value.obj(TAB, m)); let _ = vm.tr.emit(IR_LACKS, 0, mk, 0, vm.mm[M_INDEX].to_u64()) }
+}
 /// Before `x`, now `v`, is stored in a list.
 @overflow(wrap)
 fn Vm.appends(vm: Vm, t: Value, k: u64) -> bool { k - 1 == vm.t.v[t.bits].dense() && vm.t.v[t.bits].meta == 0 && vm.t.v[t.bits].get_int(k.to_i64() + 1).is_nil() }
@@ -1008,7 +1016,8 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
             let r = vm.tr.get(o + b, t)
             let kr = if i_op(i) == OP_GETI { vm.tr.k(k) } else { vm.tr.get(o + c, k) }
             kr = vm.rec_made(kr)
-            if (k.tag == STR || k.tag == TAB || k.tag == FN) && vm.tr.ir[kr].op != IR_K && !vm.tr.new_table(r) {
+            // A constant string is for `rec_get` below, which knows `__index`.
+            if (k.tag == TAB || k.tag == FN || (k.tag == STR && vm.tr.ir[kr].op != IR_K)) && !vm.tr.new_table(r) {
                 let v = vm.t.v[t.bits].get(k)
                 if !v.is_nil() {
                     if vm.as_float(v) { v = Value.float(v.as_int().to_f64()); let _ = vm.t.v[t.bits].set(k, v) }
@@ -1017,8 +1026,8 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
                     vm.tr.set(o + a, x)
                     return
                 }
-                if vm.t.v[t.bits].meta == 0 {
-                    let _ = vm.tr.emit(IR_META, 0, r, 0, 0)
+                if vm.no_index(t.bits) {
+                    vm.rec_no_index(r, t.bits)
                     let _ = vm.tr.emit(IR_GONE, 0, r, kr, 0)
                     let nil = vm.tr.k(VNIL)
                     vm.tr.set(o + a, nil)
@@ -1035,8 +1044,8 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
             k = whole.0
             kr = whole.1
             let v = if k.tag == INT { vm.t.v[t.bits].get_int(k.bits.to_i64()) } else { VNIL }
-            if k.tag == INT && v.is_nil() && vm.t.v[t.bits].meta == 0 {
-                let _ = vm.tr.emit(IR_META, 0, r, 0, 0)
+            if k.tag == INT && v.is_nil() && vm.no_index(t.bits) {
+                vm.rec_no_index(r, t.bits)
                 let _ = vm.tr.emit(IR_GONE, 0, r, kr, 0)
                 let nil = vm.tr.k(VNIL)
                 vm.tr.set(o + a, nil)

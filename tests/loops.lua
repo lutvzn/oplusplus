@@ -2262,3 +2262,30 @@ for round = 1, 3 do
   end
 end
 end
+
+-- A missing key in a table whose metatable has no `__index`, and a constant table as a key.
+do
+local weak = setmetatable({}, { __mode = "v" })
+local plain = setmetatable({}, {})
+local keys = {}
+for i = 1, 8 do keys[i] = { i } end
+for round = 1, 3 do
+  local mt = { __mode = "k" }
+  local t = setmetatable({}, mt)
+  local h = 0
+  for i = 1, 3000 do
+    local k = keys[i % 8 + 1]
+    if weak[k] == nil then h = h + 1 end
+    if plain[k] then h = h + 100 end
+    local K = keys[3]
+    if t[K] then h = h + 7 end
+    if weak[keys[2]] then h = h + 3 end
+    local v = t[k] or t[i] or t[i + 0.5] or t["s" .. (i % 3)]
+    h = h + (v and 1000 or 0)
+    if i == 1000 * round then t[keys[3]] = keys[3] weak[keys[2]] = keys[2] plain[keys[5]] = 1 end
+    if i == 2000 then mt.__index = function(_, key) return type(key) == "number" and 1 or nil end end
+    if i == 2500 then mt.__index = nil t[keys[3]] = nil weak[keys[2]] = nil plain[keys[5]] = nil end
+  end
+  print(round, h)
+end
+end

@@ -2166,3 +2166,6 @@ true	4203550
 3	8	819387940	45nil 45nil4 2	45nil 45nil4 2
 3	9	816239382	12nil 12nil1 2	12nil 12nil1 2
 3	10	779611989	nilnilnil nilnilnilnil 0	nilnilnil nilnilnilnil 0
+1	661612
+2	514237
+3	503000
