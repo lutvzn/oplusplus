@@ -237,3 +237,23 @@ do -- 64-bit integers stored into smaller whole numbers of C data
     print(r)
   end
 end
+do -- a string where a pointer is wanted: by calling the type, ffi.new and ffi.cast; ffi.string of numbers with a length
+  local ffi = require "ffi"
+  local cc, ci = ffi.typeof("const char*"), ffi.typeof("const int*")
+  local cu, cv = ffi.typeof("const uint8_t*"), ffi.typeof("const void*")
+  local keep = {}
+  for i = 1, 300 do
+    local s = "abcd" .. i % 100 .. "xyz"
+    local p, q, r = cc(s), ffi.new("const char*", s), cu(s)
+    assert(ffi.string(p) == s and ffi.string(q) == s and ffi.string(p, 3) == "abc" and r[0] == 97 and p[1] == 98)
+    assert(ffi.cast(ci, s)[0] == 0x64636261 and ffi.cast("int*", s)[0] == 0x64636261 and ffi.cast(ci, p)[0] == 0x64636261)
+    assert(ffi.cast("char*", s)[3] == 100 and ffi.string(ffi.cast(cv, s), 4) == "abcd")
+    local n = ffi.new("int[1]", 0x34333231 + i % 2)
+    keep[i % 7 + 1] = ffi.string(n, 4)
+    assert(ffi.string(ffi.cast(ci, n), 4) == keep[i % 7 + 1])
+  end
+  print(table.concat(keep, " "))
+  print(tostring(cc("x")):match("^cdata<const char %*>") ~= nil)
+  for _, t in ipairs { "int*", "const int*", "char*", "uint8_t*" } do print(t, (pcall(ffi.new, t, "abc"))) end
+  print(pcall(ffi.string, ffi.new("int[2]", 7, 0)) == false)
+end

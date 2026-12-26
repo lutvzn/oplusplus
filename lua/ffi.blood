@@ -253,7 +253,8 @@ fn Vm.ffi(mut vm: Vm, a: Args, op: u32) -> u64 needs { Sys } fails { Throw } {
             let (v, n) = (vm.arg(a, 1), vm.arg(a, 2))
             if vm.is_cdata(v) && (n.tag == INT || n.none_or_nil()) && vm.uds[v.bits].data != 0 {
                 let c = vm.t.v[vm.uds[v.bits].meta].get_int(C_ITEM)
-                if c.tag == INT && c.bits >> 16 == 1 && c.bits & 255 <= 2 && (n.tag == INT && n.bits < 1 << 31 || n.tag != INT && vm.t.v[vm.uds[v.bits].meta].get_int(C_POINTER).tag == TRUE) {
+                // With a length, what the elements are does not matter.
+                if c.tag == INT && (n.tag == INT && n.bits < 1 << 31 || n.tag != INT && c.bits >> 16 == 1 && c.bits & 255 <= 2 && vm.t.v[vm.uds[v.bits].meta].get_int(C_POINTER).tag == TRUE) {
                     let p = vm.uds[v.bits].data
                     let len = if n.tag == INT { n.bits } else { Native.f_strlen(p) }
                     vm.fits(len, vm.x.top)?
@@ -265,6 +266,8 @@ fn Vm.ffi(mut vm: Vm, a: Args, op: u32) -> u64 needs { Sys } fails { Throw } {
         }
         26 => {
             let t = vm.c_type(vm.arg(a, 1))
+            // Any pointer can be made of a string by a cast.
+            if t != 0 && a.n >= 2 && vm.arg(a, 2).tag == STR && vm.t.v[t].get_int(C_POINTER).tag == TRUE { let v = vm.text_pointer(vm.arg(a, 2).bits, t); return vm.ret(a, v) }
             if t != 0 && a.n >= 2 { if vm.c_cast(t, vm.arg(a, 2)) is .Some(x) { let v = if vm.is_cdata(vm.arg(a, 2)) && vm.uds[vm.arg(a, 2).bits].meta == t { vm.arg(a, 2) } else { vm.new_udata(UD_CDATA, x, t) }; return vm.ret(a, v) } }
             vm.c_slow(a, "cast")?
         }
@@ -713,6 +716,8 @@ fn Vm.c_block(mut vm: Vm, t: u32, f: u32) -> Value needs { Native } {
 }
 /// New data of type `t` with the values in `a`, or nil.
 fn Vm.c_make(mut vm: Vm, t: u32, a: Args) -> Value needs { Sys } fails { Throw } {
+    // A string where a `const char*` or the like is wanted.
+    if a.n == 1 && vm.arg(a, 1).tag == STR && vm.t.v[t].get_int(C_TEXT).tag == TRUE { return vm.text_pointer(vm.arg(a, 1).bits, t) }
     if vm.t.v[t].get_int(C_WIDE_INT).tag == INT && a.n <= 1 {
         let x: u64 = 0
         if a.n == 1 { x = match vm.whole_value(vm.arg(a, 1)) { .Some(q) => q, .None => { return VNIL } } }
@@ -744,6 +749,11 @@ fn Vm.c_make(mut vm: Vm, t: u32, a: Args) -> Value needs { Sys } fails { Throw }
     if vm.uds[r.bits].data == 0 { fail vm.error("not enough memory") }
     for i in 0..a.n { let kind = (spots[i] & 255).to_u32(); Native.f_poke(vm.uds[r.bits].data + (spots[i] >> 16), kind, to_mem(vm.arg(a, i + 1), kind)) }
     r
+}
+/// Pointer of type `t` to C's copy of string `id`.
+fn Vm.text_pointer(mut vm: Vm, id: u64, t: u32) -> Value needs { Sys } {
+    let p = vm.c_text(id)
+    vm.new_udata(UD_CDATA, p, t)
 }
 /// The Lua function that can do all of it.
 fn Vm.c_slow(mut vm: Vm, a: Args, name: str) -> u64 needs { Sys } fails { Throw } {

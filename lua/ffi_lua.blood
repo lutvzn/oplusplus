@@ -36,7 +36,13 @@ local function access(t)
   if s == INT64 then t[6] = 1 elseif s == UINT64 then t[6] = 2 end
   if t.kind == "ref" then t[6] = nil end
   if t.kind == "num" and (t.raw.pk or I64) < I64 and not t.raw.bool then t[19] = t.raw.pk end
-  if r.kind == "ptr" and s == t then t[17] = true end
+  if r.kind == "ptr" and s == t then
+    t[17] = true
+    -- A string will do where this pointer is wanted.
+    local c = r.child
+    local b = c.raw.kind == "enum" and c.raw.base or c.raw
+    if c.const and (b.kind == "void" or b.kind == "num" and b.size == 1 and not b.bool) then t[12] = true end
+  end
   if (r.kind == "ptr" and s == t or r.kind == "array") and r.child.raw.size then
     t[1], t[3] = code(r.child, r.child.raw.size)
     if r.kind == "ptr" and s == r and r.child.raw.size > 0 then t[7] = r.child.raw.size end
@@ -1421,10 +1427,6 @@ local function prepare(f)
       p = p.kind == "ref" and ptr(p.child) or p
       local w = p.raw
       sig[i] = w.kind == "num" and char(48 + w.pk) or w.kind == "ptr" and "0" or "?"
-      if w.kind == "ptr" then
-        local c, const = under(p)
-        if const and (c.kind == "void" or c.kind == "num" and c.size == 1 and not c.bool) then p[12] = true end
-      end
     end
     local ok = concat(sig)
     if not find(ok, "?", 1, true) and r.kind ~= "ref" and #sig <= 8 then
