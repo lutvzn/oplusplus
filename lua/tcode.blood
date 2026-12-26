@@ -1097,6 +1097,7 @@ priv fn Out.one(mut o: Out, i: u64) {
         }
         IR_KEY => { let r = o.gpr(x.a, RCX); o.j.cmpb(r, N_KT, x.t.to_u32()); o.leave(CC_NE, x.snap); o.load(i, r, 0) }
         IR_HERE | IR_KEYED => {}
+        IR_SETMETA if o.ir[x.a].op == IR_MAKE => { o.table(x.a); o.j.stwi(RAX, T_META, o.ir[x.b].k.to_i64()) }
         IR_LACKS => {
             let look = o.j.label(); let step = o.j.label(); let none = o.j.label()
             o.table(x.a)
@@ -1965,7 +1966,7 @@ pub fn Vm.trace_compile(mut vm: Vm) needs { Native } {
     for i in 1..o.ir.len() { if o.ir[i].op == IR_PHI { o.goes[o.ir[i].a] = true } }
     let id = vm.traces.len()
     let objects = false
-    for i in 1..o.ir.len() { if o.ir[i].op == IR_KEYED || (o.ir[i].op == IR_SETUP || (o.ir[i].op == IR_STORE && o.ir[o.ir[i].a].op != IR_NEWKEY)) && o.ir[o.ir[i].b].t.to_u32() >= STR { objects = true } }
+    for i in 1..o.ir.len() { if o.ir[i].op == IR_KEYED || (o.ir[i].op == IR_SETMETA && o.ir[o.ir[i].a].op == IR_MAKE) || (o.ir[i].op == IR_SETUP || (o.ir[i].op == IR_STORE && o.ir[o.ir[i].a].op != IR_NEWKEY)) && o.ir[o.ir[i].b].t.to_u32() >= STR { objects = true } }
     if o.took() { o.j.st(RBX, area(KEEP), R14); o.j.st(RBX, area(KEEP + 1), R13) }
     let top = o.j.label(); let body = o.j.label()
     let ir = o.ir.clone()

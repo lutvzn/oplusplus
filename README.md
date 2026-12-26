@@ -121,7 +121,7 @@ There are 45 benchmarks: 16 of this project, and 29 that LuaJIT's author collect
 
 | Typical speed (median) | vs PUC Lua | vs LuaJIT |
 |:--|--:|--:|
-| O++'s own 16 | **4.6×** | **1.34×**: ahead in 9, level in 3, behind in 4 |
+| O++'s own 16 | **5.0×** | **1.41×**: ahead in 11, level in 3, behind in 2 |
 | LuaJIT's 29 | **4.8×** | **0.96×**: ahead in 9, level in 5, behind in 15 |
 
 O++ is faster than PUC Lua in all 45. Large numbers often come from loops where work disappears: O++ and LuaJIT do once what stays the same in every round, and don't create objects that nothing needs. Six of our own used to be mostly that (`meta`, `inherit`, `oop`, `strops`, `gc` and `pcall`); now they keep what they make, as most programs do. Larger programs gain less.
@@ -130,7 +130,7 @@ O++ is faster than PUC Lua in all 45. Large numbers often come from loops where 
 
 ![Bar chart of O++ speed compared with PUC Lua on 45 benchmarks: from 44.7× for array3d down to 1.35× for meteor.](assets/speed-dark.svg)
 
-![Bar chart of O++ speed compared with LuaJIT on the same benchmarks: from 3.53× for insert down to 0.70× for meta.](assets/speed-luajit-dark.svg)
+![Bar chart of O++ speed compared with LuaJIT on the same benchmarks: from 3.53× for insert down to 0.76× for ray.](assets/speed-luajit-dark.svg)
 
 The values are the CPU cycles used by PUC Lua 5.5.1 (`-O2`) or LuaJIT 2.1 divided by those used by O++, the median of 5 runs (3 for PUC Lua) on an Intel Core i7-13620H. This is the current source code, which is newer than release 0.3. Next to LuaJIT, O++ runs in LuaJIT mode. A few lines of three of our benchmarks are adapted there, and for Lua 5.5 a small file adds what LuaJIT's benchmarks need, such as the `bit` library.
 
@@ -142,16 +142,16 @@ The values are the CPU cycles used by PUC Lua 5.5.1 (`-O2`) or LuaJIT 2.1 divide
 | Benchmark | From | vs PUC Lua | vs LuaJIT |
 |:--|:--|--:|--:|
 | loop | O++ | 17.4× | 1.84× |
+| meta | O++ | 14.20× | 2.51× |
 | mathy | O++ | 13.8× | 0.99× |
-| inherit | O++ | 11.1× | 1.54× |
+| inherit | O++ | 11.00× | 1.41× |
 | matmul | O++ | 10.2× | 1.00× |
+| oop | O++ | 9.48× | 2.17× |
 | pairs | O++ | 9.23× | 1.03× |
 | insert | O++ | 5.29× | 3.53× |
-| oop | O++ | 4.80× | 0.95× |
 | vararg | O++ | 4.77× | 1.60× |
 | pcall | O++ | 4.38× | 0.85× |
 | queens | O++ | 4.21× | 0.84× |
-| meta | O++ | 3.90× | 0.70× |
 | closures | O++ | 3.85× | 2.22× |
 | gc | O++ | 3.52× | 1.41× |
 | sort | O++ | 2.84× | 3.14× |

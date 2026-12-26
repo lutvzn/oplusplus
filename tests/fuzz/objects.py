@@ -22,11 +22,16 @@ def stat(d=0):
     if k < .75: return 'note(%s)' % r.choice(['keep[i % 5 + 1]', 'map["k" .. i % 6]', 'box.x', 'box.y', 'up', 'o'])
     if k < .82: return 'if #keep > %d then keep[#keep] = nil end' % r.choice([5, 60])
     if k < .88: return 'if i %% %d == 0 then collectgarbage(%s) end' % (r.choice([31, 90]), r.choice(["'step'", '']))
-    if k < .92: return 'local t = setmetatable(%s, mt) %s = t' % (new(), place())
+    if k < .94: return 'local t = setmetatable(%s, %s) %s = t %s' % (new(), r.choice(['mt', 'V', 'V']), place(), r.choice(['', 'note(t)', 't.x = i', 'note(t + i)', 'note(t + t)', '%s = t + i' % place(), 'if t < 5 then h = h + 1 end', 'if t == o then h = h + 1 end', 'note(t(i))', 'note(t:get())', 'o = t']))
+    if k < .96: return r.choice(['if i == 70 then V.__add = add2 end', 'if i % 40 == 0 then V.get = function(s) return i end end', 'if i == 60 then V.__lt = nil V.__lt = function() return i % 2 == 0 end end', 'local t = setmetatable({}, V) setmetatable(t, mt) %s = t' % place()])
     if d < 2: return 'if i %% %d == 0 then %s else %s end' % (r.randint(2, 6), stat(d + 1), stat(d + 1))
     return 'o = %s' % new()
 print('''local keep, map, box, up, h, o = { 1, 2, 3, 4, 5 }, {}, {}, nil, 0, {}
 local mt = { __index = function(t, k) return nil end }
+local V = {} V.__index = V
+local function num(v) if type(v) == "table" then v = rawget(v, "x") end return type(v) == "number" and v or 1 end
+V.__add = function(a, b) return setmetatable({ x = num(a) + num(b) }, V) end V.__eq = function(a, b) return num(a) == num(b) end V.__call = function(s, n) return num(s) + n end V.get = function(s) return num(s) end
+V.__lt = function(a, b) return num(a) < num(b) end local function add2(a, b) return setmetatable({ x = num(b), y = i }, V) end
 local function note(v, d)
   d = d or 0
   if type(v) == "table" then h = (h * 3 + 1) % 1000003 if d < 3 then note(v[1], d + 1) note(v[2], d + 1) note(rawget(v, "x"), d + 1) note(rawget(v, "y"), d + 1) note(rawget(v, "z"), d + 1) note(rawget(v, "next"), d + 2) end

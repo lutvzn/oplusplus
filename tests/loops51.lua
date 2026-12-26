@@ -1029,3 +1029,25 @@ do -- tables that loops make and keep: in lists, fields and upvalues, with too f
   local function gc(n) local c = 0 for i = 1, n do local t = { i, { i } } kept[i % 9 + 1] = t if i % 200 == 0 then collectgarbage(i % 400 == 0 and "collect" or "step") end if kept[(i - 1) % 9 + 1] == t then c = c + 100 end c = c + kept[i % 9 + 1][2][1] end return ("%d"):format(c) end print(gc(2500))
   local co = coroutine.wrap(function() for i = 1, 400 do up = { i, x = up } if i % 100 == 0 then up.x = nil coroutine.yield(up[1]) end end end) print(co(), co(), co(), up[1], up.x)
 end
+do -- objects that loops make and keep: operators on them, metatables that change on the way, protected, weak and with `__gc`, and collections.
+  local V = {} V.__index = V V.__add = function(a, b) return setmetatable({ x = a.x + b.x }, V) end V.__eq = function(a, b) return a.x == b.x end V.__lt = function(a, b) return a.x < b.x end V.__call = function(s, n) return s.x + n end V.get = function(s) return s.x end
+  local function new(x) return setmetatable({ x = x }, V) end local a, z, keep, log = new(0), new(1), {}, {}
+  local function run(n) local c = 0 for i = 1, n do a.x = i % 100 local b = a + z keep[i % 16 + 1] = b if b < a then c = c + 1000 end if b == a then c = c + 1000 end if a < b then c = c + 1 end if keep[(i + 5) % 16 + 1] == b then c = c + 7 end c = c + b(1) + b:get() end return ("%d"):format(c) end
+  print(run(16)) print(run(3000)) for i = 1, 16 do log[i] = keep[i].x .. (getmetatable(keep[i]) == V and "" or "?") end print(table.concat(log, " "))
+  V.__lt = function(a, b) return a.x > b.x end print(run(700)) V.get = nil V.__index = function(t, k) return k == "get" and function(s) return s.x * 2 end or nil end print(run(700)) V.__eq = nil print(run(700))
+  local W = { __index = { get = function() return 5 end } } local function either(n, m) local c = 0 for i = 1, n do local t = setmetatable({ x = i }, i % 3 == 0 and m or V) keep[i % 16 + 1] = t c = c + t:get() end return ("%d"):format(c) end print(either(900, W), either(900, V))
+  local function chain(n) local top = new(0) for i = 1, n do local t = setmetatable({ x = i, up = top }, V) t.y = t.up.x top = t end local c = 0 while top.up do c = c + top.y top = top.up end return ("%d"):format(c) end print(chain(500))
+  local function gc(n) for i = 1, n do keep[i % 16 + 1] = setmetatable({ x = i }, V) if i % 150 == 0 then collectgarbage(i % 300 == 0 and "collect" or "step") end end local c = 0 for i = 1, 16 do c = c + keep[i]:get() + #getmetatable(keep[i]) end return ("%d"):format(c) end print(gc(3000))
+  local P = { __metatable = "no" } local function twice(n) local e = 0 for i = 1, n do local t = setmetatable({ i }, P) keep[i % 16 + 1] = t if i % 50 == 0 and not pcall(setmetatable, t, V) then e = e + 1 end if getmetatable(t) ~= "no" then e = e + 1000 end end return e end print(twice(600))
+  local function again(n, m) local c = 0 for i = 1, n do local t = setmetatable({ x = i }, V) setmetatable(t, m) keep[i % 16 + 1] = t if getmetatable(t) == m then c = c + 1 end end return c end print(again(400, W), pcall(again, 400, V), (pcall(function() for i = 1, 300 do local t = setmetatable({ i }, i < 290 and V or P) keep[1] = t setmetatable(t, V) end end)))
+  local M = {} local function weak(n) for i = 1, n do keep[i % 16 + 1] = setmetatable({ x = {} }, M) end end weak(500) M.__mode = "v" weak(500) collectgarbage() local c = 0 for i = 1, 16 do if keep[i].x == nil then c = c + 1 end end print(c)
+end
+do -- fields of outer tables and globals that loops write: new ones, cleared ones, other types, a variable that gets another table, and `__newindex`.
+  local o, p, log = { x = 0 }, { x = 5 }, {} gx, gy = 0, nil
+  local function run(n) for i = 1, n do o.x = o.x + i gx = gx + o.x % 7 if i % 90 == 0 then o, p = p, o end end return ("%d %d %d"):format(o.x, p.x, gx) end print(run(1000), run(77))
+  local function kinds(n) local c = 0 for i = 1, n do gy = i % 5 == 0 and "s" or i % 7 == 0 and { i } or i if type(gy) == "number" then c = c + gy elseif type(gy) == "table" then c = c + #gy end o.k = gy if i % 11 == 0 then gy = nil o.k = nil end if gy ~= o.k then c = -1 end end return c end print(kinds(900), type(gy), type(o.k))
+  local function fresh(n) for i = 1, n do o = { x = i } o.y = i * 2 o.z = o p.last = o end return o.z == o, p.last.y end print(fresh(500))
+  local m = setmetatable({}, { __newindex = function(t, k, v) log[#log + 1] = k .. tostring(v) end }) local function meta(n) for i = 1, n do m.x = i end return #log, log[n], rawget(m, "x") end print(meta(300))
+  local function swap(n) local c = 0 for i = 1, n do gx = i if i == n - 20 then setmetatable(_G, { __newindex = function(t, k, v) rawset(t, k, v) c = c + 1 end }) end if i == n - 10 then gx = nil end if i > n - 5 then gnew = i end end setmetatable(_G, nil) return c, gx, gnew end print(swap(400)) gx, gy, gnew = nil
+  local none local function bad(n) local t = { x = 1 } none = t for i = 1, n do if i == n then none = nil end none.x = i end end print((pcall(bad, 300)))
+end

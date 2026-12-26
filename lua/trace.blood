@@ -463,7 +463,8 @@ fn Trace.emit(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
         }
         IR_GONE if x.op == IR_NEW => { t.stop("element of a new table"); return 0 }
         IR_LEN if x.op == IR_NEW => { t.stop("length of a new table"); return 0 }
-        IR_META if x.op == IR_NEW => {
+        // Only the loop that made it can have given it one: no other name for it is used for that.
+        IR_META if x.op == IR_NEW || x.op == IR_MAKE => {
             let i = t.ir.len()
             let has: u64 = 0
             while i > a.to_u64() { i -= 1; if t.ir[i].op == IR_SETMETA && t.ir[i].a == a { has = t.ir[t.ir[i].b].k; if t.ir[t.ir[i].b].op != IR_K { has = NONE.to_u64() }; break } }
@@ -505,7 +506,7 @@ fn Trace.emit(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
                 IR_LEN | IR_ALEN => from = std.num.max(t.newest(IR_PUSH), clear),
                 IR_AMONG | IR_FIRST | IR_STEP | IR_NOMORE => from = clear,
                 IR_GONE => from = std.num.max(t.newest(IR_STORE), std.num.max(t.newest(IR_PUSH), std.num.max(t.newest(IR_KEYED), t.newest(IR_NEWKEY)))),
-                IR_META => { from = t.newest(IR_SETMETA); while from != 0 && t.new_table(t.ir[from].a) { from = t.prev[from] } }
+                IR_META => { from = t.newest(IR_SETMETA); while from != 0 && (t.new_table(t.ir[from].a) || a < t.ir[from].a) { from = t.prev[from] } }
                 IR_LACKS => { from = t.newest(IR_NEWKEY); while from != 0 && (t.new_table(t.ir[from].a) || t.ir[from].k != k) { from = t.prev[from] }; from = std.num.max(from, t.newest(IR_KEYED)) }
                 _ => (),
             }
@@ -873,15 +874,6 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
         OP_LOADFALSE | OP_LFALSESKIP => { let r = vm.tr.k(Value { tag: FALSE, bits: 0 }); vm.tr.set(o + a, r) }
         OP_LOADNIL => { let r = vm.tr.k(VNIL); for x in a..a + b + 1 { vm.tr.set(o + x, r) } }
         OP_GETUPVAL => { let u = vm.rec_cap(f, i_b(i)); let r = vm.rec_up(u); vm.tr.set(o + a, r) }
-        OP_SETTABUP => {
-            let u = vm.rec_cap(f, i_a(i).to_u64())
-            let t = vm.get_up(u)
-            if t.tag != UDATA { vm.tr.stop("store to something else"); return }
-            let r = vm.rec_up(u)
-            let v = if i_k(i) { vm.k[kb + i_c(i)] } else { vm.at(abs + c) }
-            let x = if i_k(i) { vm.tr.k(v) } else { vm.tr.get(o + c, v) }
-            vm.rec_poke(t, r, vm.k[kb + i_b(i)], 0, v, x)
-        }
         OP_GETTABUP => {
             let u = vm.rec_cap(f, i_b(i))
             let t = vm.get_up(u)
@@ -912,10 +904,12 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
             if i_op(i) == OP_SELF { vm.tr.set(o + a + 1, r) }
             vm.rec_get(f, o, r, t.bits, vm.k[kb + i_c(i)].bits, o + a)
         }
-        OP_SETFIELD => {
-            let t = vm.at(abs + a)
+        OP_SETFIELD | OP_SETTABUP => {
+            let up = i_op(i) == OP_SETTABUP
+            let u = if up { vm.rec_cap(f, a) } else { 0 }
+            let t = if up { vm.get_up(u) } else { vm.at(abs + a) }
             if t.tag != TAB && t.tag != UDATA { vm.tr.stop("store to something else"); return }
-            let r = vm.tr.get(o + a, t)
+            let r = if up { vm.rec_up(u) } else { vm.tr.get(o + a, t) }
             let v = if i_k(i) { vm.k[kb + i_c(i)] } else { vm.at(abs + c) }
             let x = if i_k(i) { vm.tr.k(v) } else { vm.tr.get(o + c, v) }
             if t.tag == UDATA { let key = vm.k[kb + i_b(i)]; vm.rec_poke(t, r, key, 0, v, x); return }
@@ -2170,13 +2164,15 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
     if fun.tag == NAT {
         let c = vm.tr.k(fun)
         let _ = vm.tr.emit(IR_EQ, 0, r, c, 0)
-        if fun.bits.to_u32() == N_SETMETATABLE && n == 2 && vm.tr.new_table(args[0]) && vm.at(abs + a + 2).tag == TAB {
+        if fun.bits.to_u32() == N_SETMETATABLE && n == 2 && (vm.tr.new_table(args[0]) || vm.tr.ir[args[0]].op == IR_MAKE) && vm.at(abs + a + 2).tag == TAB {
             let m = vm.at(abs + a + 2)
             if vm.t.v[m.bits].get_str(vm.mm[M_GC].to_u64()).tag != NIL || vm.t.v[m.bits].get_str(vm.mm[M_MODE].to_u64()).tag != NIL { vm.tr.stop("special metatable"); return }
             let mk = vm.tr.k(m)
             let _ = vm.tr.emit(IR_EQ, 0, args[1], mk, 0)
             // It stays one that needs nothing special.
             for e in [M_GC, M_MODE] { let name = vm.mm[e].to_u64(); let _ = vm.tr.emit(IR_LACKS, 0, mk, 0, name) }
+            // Another one could be protected.
+            let _ = vm.tr.emit(IR_META, 0, args[0], 0, 0)
             let _ = vm.tr.emit(IR_SETMETA, 0, args[0], mk, 0)
             vm.rec_result(o + a, want, args[0])
             return

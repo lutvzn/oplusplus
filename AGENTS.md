@@ -309,6 +309,14 @@ as `Gen.new_table` does. The small loop: 8.1 to 5.8 ms, LuaJIT 6.6. Nothing in D
 any of the 20 programs; kept because such loops are common. So the outer loop not being compiled is not what costs most in Dijkstra; short
 loops entered and left are still the guess, not shown. Not yet: tables with a metatable, more than 16 elements or 4 fields.
 
+`upper` and `lower` went byte by byte, looking up the text's address each time, so they could not be vectorized: 1,000 characters took 900 ns,
+now 320, and with the JIT off 2,600 and now 360 (`flip_case`, `loop_case`). Left for long strings: all of the text is hashed, LuaJIT samples.
+
+Objects that loops make and keep (`meta` 0.70x to 2.5x, `oop` 0.95x to 2.2x): `setmetatable` was only recorded for tables that are not made. Now also after
+`IR_MAKE`, with a real store. Going from the loop in the main chunk to the same loop in a function showed something larger: `OP_SETTABUP`, so `a.x = v`
+for an outer `a` and every store to a global, was only recorded for C data. Such loops were never compiled: `count = count + 1` 4.2 to 0.5 ns.
+Of the 20 programs only `lru` gained (1.09x). Try small tests in a function too, not just in the main chunk. Not yet: `setmetatable` for other tables.
+
 A crash, in version 0.3 too: a table that is only made in a loop and is in itself (`local t = {} t.y = t`) made `Trace.used` call itself
 without end. `Trace.holds` finds it now, and the table is really made. `tests/fuzz/objects.py` finds this. `made.py` had made empty programs
 in the container, whose Python is older, and those are all the same: `fuzz.sh` now says when a generator fails.
