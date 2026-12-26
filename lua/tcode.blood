@@ -19,6 +19,7 @@ priv const GPRS: [u8; 9] = [RSI, RDI, R8, R9, R10, R11, R15, R14, R13]
 priv const KEEP: u64 = 36
 
 /// A loop's code: what `trace_exit` needs of it.
+priv const MAX_SIDE: i64 = 100
 pub struct Done { pub ir: Vec<Ins>, pub snaps: Vec<Snap>, pub at: Vec<u8>, pub head: u32, pub fails: u32, pub hits: u32, pub root: bool, pub code: u32, pub old: bool, pub past: bool, pub after: u32, pub deep: u8, pub protos: Vec<u32>, pub fixed: Vec<u32>, pub mixed: bool }
 
 /// `kept` is the value whose copy is in xmm15 all through the loop, or 0. `cold` has divisions that need `floor_div`: where from, where to, by what, whether for the rest, the registers, and the way out for what is not exact as a float. `ways` has the label of each in `outs`,
@@ -1809,6 +1810,11 @@ fn Vm.other_type(mut vm: Vm, n: u64) -> bool {
 pub fn Vm.trace_side(mut vm: Vm, i: u32, fi: u64) needs { Native } {
     let t = vm.exit_of(i)
     if vm.side[i] != 0 || vm.traces[t].head == NONE || vm.traces.len() > 1000 || vm.traces[t].deep > 8 { return }
+    // A loop with many ways through it branches again at each new one (LuaJIT's maxside).
+    let head = vm.traces[t].head
+    let ways: i64 = 0
+    for j in 0..vm.traces.len() { if vm.traces[j].head == head { ways += 1i64 } }
+    if ways > MAX_SIDE { return }
     let s = i - vm.traces[t].hits
     let pc = vm.traces[t].snaps[s].pc
     let guard = vm.traces[t].ir[vm.traces[t].snaps[s].at].op

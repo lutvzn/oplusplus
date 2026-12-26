@@ -250,6 +250,18 @@ pub fn Asm.table(mut j: Asm, reg: u8) {
     j.rr(true, X_ADD, reg, R12)
 }
 
+/// Goes to `give_up` if the table at `rax` may have `__newindex`: its metatable has to be known to lack it. Changes rdx.
+pub fn Asm.no_newindex(mut j: Asm, give_up: u32) {
+    let ok = j.label()
+    j.ldw(RDX, RAX, T_META)
+    j.test(false, RDX)
+    j.jcc(CC_E, ok)
+    j.table(RDX)
+    j.m(0, false, 0xf6, 0, RDX, T_ABSENT); j.b(1u8 << M_NEWINDEX.to_u8())
+    j.jcc(CC_E, give_up)
+    j.bind(ok)
+}
+
 /// `reg` = the address of node number `reg` of the table at `rax`.
 pub fn Asm.node(mut j: Asm, reg: u8) {
     j.mx(0, true, 0x8d, reg, reg, reg, 1)
@@ -620,14 +632,12 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64, fmod: u64) -> Vec<u8> {
     j.bind(found)
     j.cmpb(RCX, N_VT, NIL)
     j.jcc(CC_NE, done)
-    j.mi(false, X_CMP, RAX, T_META, 0)
-    j.jcc(CC_NE, give_up)
+    j.no_newindex(give_up)
     j.stbi(RAX, T_ABSENT, 0)
     j.bind(done)
     j.b(0xc3)
     j.bind(add)
-    j.mi(false, X_CMP, RAX, T_META, 0)
-    j.jcc(CC_NE, give_up)
+    j.no_newindex(give_up)
     j.test(false, R8)
     j.jcc(CC_NE, some)
     j.lea(RCX, RBX, NOWHERE)

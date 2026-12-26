@@ -1815,3 +1815,33 @@ do -- a field that is nowhere, along `__index` tables that end at a metatable wi
   end
   print(table.concat(out, " "))
 end
+do -- keys added to objects with a metatable, with and without `__newindex`
+  local C = {} C.__index = C
+  local log = 0
+  local objs = {} for i = 1, 200 do local o = setmetatable({ a = 1, b = 2, c = 3, d = 4, e = 5, f = 6, g = 7, h = 8, i = 9 }, C) objs[i] = o end
+  local s = 0
+  for round = 1, 24 do
+    local function put(o, v) o.y = v o.a = nil o.a = v % 5 o["z" .. round] = v end
+    for i, o in ipairs(objs) do put(o, i + round) s = s + o.y + o.a + (o["z" .. round] or 0) end
+    local key = "k" .. round
+    for i, o in ipairs(objs) do o[key] = i o.x = round o.a = nil o.a = i % 5 end
+    for i, o in ipairs(objs) do s = s + o[key] + o.x + o.a end
+    if round == 8 then C.__newindex = function(t, k, v) log = log + 1 rawset(t, k, v + 1) end end
+    if round == 16 then C.__newindex = nil setmetatable(objs[3], { __newindex = function() log = log + 1000 end, __index = function() return 0 end }) end
+  end
+  print(s, log)
+end
+do -- `__newindex` that appears in a metatable after stores went past it, also through `rawset` and a weak table
+  local M = {}
+  local weak = setmetatable({}, { __mode = "k" })
+  local function set(o, k, v) o[k] = v end
+  local seen = 0
+  for round = 1, 30 do
+    for i = 1, 100 do local o = setmetatable({ q = 1, r = 2, s = 3, t = 4, u = 5 }, M) set(o, "q", nil) set(o, "q", round) set(o, "new" .. (i % 7), i) set(weak, o, i) seen = seen + (o.q or 0) end
+    if round == 10 then M.__newindex = function(t, k, v) seen = seen + 100000 end end
+    if round == 15 then M.__newindex = nil end
+    if round == 20 then rawset(M, "__newindex", function(t, k, v) seen = seen + 7 rawset(t, k, v) end) end
+    if round == 25 then M.__newindex = {} end
+  end
+  print(seen)
+end

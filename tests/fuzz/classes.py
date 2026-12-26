@@ -65,10 +65,17 @@ for _ in range(r.randint(1, 4)):
     elif k < .7: print(f"  sum = sum + {value(f'o{o}')}")
     elif k < .85: print(f"  do local new = setmetatable({{ {key()} = {number()} }}, M{o}) sum = (sum + num(new:{r.choice(METHODS)}(i))) % 1e9 end")
     else: print(f"  do local ok, v = pcall(o{o}.{r.choice(METHODS)}, o{o}, i) sum = sum + (ok and num(v) or 1) end")
+# Stores under a metatable: keys that are new to a larger object, and nil where there may be nothing.
 for _ in range(r.randint(0, 3)):
+    o, x = r.randrange(objects), r.choice(["x", "y", "z", key()])
+    print(r.choice([
+        f"  o{o}.{x} = {r.choice(['nil', 'i', 'i % 3'])} sum = sum + num(o{o}.{x})",
+        f"  do local new = setmetatable({{ p = 1, q = 2, r = 3, s = 4, t = 5, u = 6, v = 7, w = 8 }}, M{o}) new.{x} = nil new.{x} = i % 5 new.n = i sum = sum + num(rawget(new, '{x}')) + num(new.n) end",
+        f"  o{o}['n' .. i % 24] = {r.choice(['i', 'nil', 'i % 2 == 0 or nil'])} sum = sum + num(rawget(o{o}, 'n' .. i % 7))"]))
+for _ in range(r.randint(0, 4)):
     k, o = r.randint(1, n), r.randrange(objects)
     print(f"  if i == {r.randint(60, 380)} then " + r.choice([
         f"C[{k}].{key()} = {r.choice(['nil', '11', 'false', '0.25'])}", f"C[{k}].{r.choice(METHODS)} = function(self, x) return {value()} end",
         f"setmetatable(C[{max(k, 2)}], {{ __index = {link(max(k, 2))} }})", f"o{o}.{key()} = {r.choice(['nil', '3', '1.5'])}",
-        f"M{o}.__index = C[{k}]", f"D[{k}].{key()} = {r.choice(['nil', '12'])}", "collectgarbage()"]) + " end")
+        f"M{o}.__index = C[{k}]", f"M{o}.__newindex = function(t, k, v) asked = asked + 1 rawset(t, k, v) end", f"M{o}.__newindex = {r.choice(['nil', '{}'])}", f"D[{k}].{key()} = {r.choice(['nil', '12'])}", "collectgarbage()"]) + " end")
 print("end print(('%.10g'):format(sum), asked)")

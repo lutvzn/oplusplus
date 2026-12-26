@@ -632,9 +632,13 @@ fn Vm.rec_field(mut vm: Vm, r0: u32, id0: u64, key: u64) -> u32 {
 /// need that most of the time.
 fn Vm.rec_key(mut vm: Vm, t: Value, r: u32, k: Value, kr: u32, v: Value, x0: u32) needs { Native } {
     let n = vm.t.v[t.bits].nodes.len()
-    if vm.tr.new_table(r) || vm.t.v[t.bits].meta != 0 || (n < 8 && vm.tr.ir[r].op != IR_MAKE) || vm.t.v[t.bits].last_free == 0 { vm.tr.stop("new key"); return }
+    // A metatable without `__newindex` changes nothing about this.
+    let m = vm.t.v[t.bits].meta
+    let told = m != 0 && vm.t.v[m].get_str(vm.mm[M_NEWINDEX].to_u64()).tag != NIL
+    if vm.tr.new_table(r) || told || (n < 8 && vm.tr.ir[r].op != IR_MAKE) || vm.t.v[t.bits].last_free == 0 { vm.tr.stop("new key"); return }
     let x = vm.rec_made(x0)
-    let _ = vm.tr.emit(IR_META, 0, r, 0, 0)
+    let _ = vm.tr.emit(IR_META, 0, r, 0, m.to_u64())
+    if m != 0 { let mk = vm.tr.k(Value.obj(TAB, m)); let _ = vm.tr.emit(IR_LACKS, 0, mk, 0, vm.mm[M_NEWINDEX].to_u64()) }
     let tabs = vm.tr.k(Value.int(VM_TABS - area(CALL)))
     let types = vm.tr.k(Value.int((k.tag | v.tag << 8).to_i64()))
     let words = [tabs, r, kr, x, types]
