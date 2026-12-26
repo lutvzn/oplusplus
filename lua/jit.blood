@@ -4943,7 +4943,8 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             if want == 2 { s.j.ld(RAX, RBX, VM_AREA + (CALL.to_i64() + 2) * 8); s.j.st(RBP, rb(a + 1), RAX); s.j.stwi(RBP, rt(a + 1), INT.to_i64()) }
             s.j.jmp(done)
             s.j.bind(none)
-            for r in 0..want.to_u64() { s.j.stwi(RBP, rt(a + r), NIL.to_i64()) }
+            // A `nil` has no bits: what was there would make it unequal to another one.
+            for r in 0..want.to_u64() { s.put_bits(RBP, rb(a + r), 0); s.j.stwi(RBP, rt(a + r), NIL.to_i64()) }
             s.j.bind(done)
         }
         N_FORMAT => {

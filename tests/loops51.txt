@@ -1089,3 +1089,9 @@ format done
 178999	32
 Hi!	false	false
 false	510
+nothing found		%a	true	true
+nothing found		a	true	true
+nothing found	xx	d	true	true
+nothing found	a1	1	false	false
+nothing found	xx	q	true	true
+nothing found	xx	q	true	true

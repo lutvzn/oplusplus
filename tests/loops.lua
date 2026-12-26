@@ -2149,3 +2149,11 @@ do -- string.char with several numbers, in compiled code
   local ok, e = pcall(function() for i = 1, 400 do x = x + #string.char(i % 200, i) end end)
   print(ok, x)
 end
+do -- a `string.find` that finds nothing gives a `nil` like any other, in compiled code too
+  local find = string.find
+  local function run(s, p, n) local a, b for i = 1, n do a, b = find(s, p) end return a, b end
+  for _, c in ipairs { { "", "%a" }, { "", "a" }, { "xx", "d" }, { "a1", "1" }, { "xx", "q" }, { "xx", "q" } } do
+    local a, b = run(c[1], c[2], 70)
+    print("nothing found", c[1], c[2], a == nil, b == nil)
+  end
+end
