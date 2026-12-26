@@ -97,6 +97,7 @@ pub const FRAME_SIZE: i64 = 44
 priv const H_K: i64 = 8
 priv const H_ENTRY: i64 = 16
 priv const H_MISSES: i64 = 24
+priv const PASTED_EVENTS: i64 = 64
 pub const HOT_SIZE: i64 = 32
 
 pub const T_ARR: i64 = 0
@@ -2640,12 +2641,33 @@ priv fn Gen.leave_odd(mut s: Gen, cc: u8) {
     s.odd.push((l, s.pc))
 }
 
+/// Pasted code cannot call a metamethod. One that keeps coming up for a table costs more than pasting gains, as the
+/// interpreter has the rest of the call then: after `PASTED_EVENTS`, the function is compiled again without pasting.
+priv fn Gen.pasted_event(mut s: Gen) {
+    let i = s.code[s.pc]
+    let op = i_op(i)
+    let r = if op == OP_EQ || op == OP_LT || op == OP_LE { i_a(i).to_u64() }
+        else if op >= OP_ADD && op <= OP_BXORK { i_rb(i).to_u64() }
+        else { return }
+    let no = s.j.label()
+    s.j.mi(false, X_CMP, RBP, rt(r), TAB.to_i64())
+    s.j.jcc(CC_NE, no)
+    let at = s.proto.to_i64() * HOT_SIZE + H_MISSES
+    s.j.ld(RAX, RBX, VM_HOT)
+    s.j.mi(false, X_ADD, RAX, at, ODD_ONE.to_i64())
+    s.j.mi(false, X_CMP, RAX, at, PASTED_EVENTS * ODD_ONE.to_i64())
+    s.j.jcc(CC_B, no)
+    s.put_bits(RBX, VM_SPLIT, s.proto + 1)
+    s.j.bind(no)
+}
+
 /// The way out of an instruction that may have to call a metamethod, with everything in memory.
 priv fn Gen.go_meta(mut s: Gen) {
     let i = s.code[s.pc]
     let op = i_op(i)
     let a = i_a(i).to_u64(); let b = i_rb(i).to_u64(); let c = i_rc(i).to_u64()
-    if s.call[s.pc] != 0 || a + 4 >= 256 { s.go_out(); return }
+    if s.call[s.pc] != 0 { s.pasted_event(); s.go_out(); return }
+    if a + 4 >= 256 { s.go_out(); return }
     if op == OP_CALL {
         let n = i_b(i)
         if n == 0 || n > 9 || s.sure[s.pc] != NONE { s.go_out(); return }

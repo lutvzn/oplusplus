@@ -1217,3 +1217,36 @@ do -- `string.find` without patterns, in loops and in the functions that they ca
   for i = 1, 100 do h = h + #tostring(one(i % 2 == 0 and t or "xyz", "y")) + #tostring((one("1234321", tostring(i % 3)))) end
   print(h)
 end
+do -- metamethods in functions that are pasted into recursive callers
+  local V = {}
+  V.__lt = function(a, b) return a.x < b.x end
+  V.__le = function(a, b) return a.x <= b.x end
+  V.__eq = function(a, b) return a.x % 7 == b.x % 7 end
+  V.__add = function(a, b) return (type(a) == "table" and a.x or a) + (type(b) == "table" and b.x or b) end
+  V.__sub = function(a, b) return setmetatable({ x = a.x - (type(b) == "table" and b.x or b) }, V) end
+  V.__concat = function(a, b) return "<" .. (type(a) == "table" and a.x or a) .. (type(b) == "table" and b.x or b) .. ">" end
+  local vs = {} for i = 1, 37 do vs[i] = setmetatable({ x = i * 11 % 37 }, V) end
+  local function lt(a, b) return a < b end
+  local function le(a, b) if a <= b then return 1 end return 0 end
+  local function eq(a, b) return a == b end
+  local function add(a, b) return a + b end
+  local function sub(a, b) local c = a - b return c.x end
+  local function go(i, n, mix)
+    if i > n then return 0 end
+    local a, b = vs[i % 37 + 1], vs[i % 31 + 1]
+    if mix and i % 50 == 0 then a, b = a.x, b.x end
+    local r = 0
+    if lt(a, b) then r = 1 end
+    r = r * 3 + le(a, b)
+    if eq(a, b) then r = r + 100 end
+    r = r + add(a, b) + add(i, 2)
+    if type(a) == "table" then r = r + sub(a, b) + add(a, 1) + add(1.5, b) + #(a .. b) end
+    return r % 100003 + go(i + 1, n, mix)
+  end
+  local out = {}
+  for k = 1, 60 do out[#out + 1] = go(1, 40 + k % 9 * 10, k > 30) end
+  print(table.concat(out, " "))
+  -- An error from a metamethod that pasted code asked for has the same frames.
+  local function boom(i) if i == 0 then return lt(vs[1], {}) end return (boom(i - 1)) end
+  for i = 1, 200 do local ok, e = pcall(boom, i % 6) if i % 50 == 0 then print(ok, (tostring(e):gsub("^.-:%d+: ", ""):gsub("table: %x+", "table"))) end end
+end
