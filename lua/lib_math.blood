@@ -182,7 +182,8 @@ pub fn Vm.math(mut vm: Vm, op: u32, a: Args) -> u64 needs { Sys } fails { Throw 
             let w = vm.arg(a, 2)
             if v.tag == INT && w.tag == INT {
                 let d = w.as_int()
-                if d == 0 { fail vm.arg_error(2, "zero") }
+                // Numbers are floats in the older versions, where this is not an error.
+                if d == 0 { if vm.mode.old { return vm.one(a, std.f64.NAN) }; fail vm.arg_error(2, "zero") }
                 return vm.ret(a, Value.int(if d == -1 { 0 } else { v.as_int() % d }))
             }
             let x = vm.need_num(a, 1)?

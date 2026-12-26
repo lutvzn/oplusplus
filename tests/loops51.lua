@@ -2125,3 +2125,7 @@ do
   print(seen["nil"], seen["function"])
   C, T, O, last = nil
 end
+
+-- Numbers are floats: no error for 0.
+do local function f(a, b) local ok, r = pcall(math.fmod, a, b) return ok and r ~= r end
+  print(f(2, 0), f(-7, 0), f(0, 0), f(2.5, 0)) local n = 0 for i = 1, 200 do local r = math.fmod(i, i % 2) if r ~= r then n = n + 1 end end print(n) end
