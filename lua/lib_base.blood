@@ -402,6 +402,8 @@ pub fn Vm.co_wrapped(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
 fn Vm.table_like(mut vm: Vm, a: Args, i: u64, what: u32) -> Value fails { Throw } {
     let v = vm.arg(a, i)
     if v.tag == TAB { return v }
+    // LuaJIT and 5.1 take only tables.
+    if vm.mode.old { fail vm.arg_type_error(a, i, "table") }
     let ok = v.tag != ABSENT && vm.meta_of(v) != 0
     if ok && what & 1 != 0 && vm.metamethod(v, M_INDEX).is_nil() { ok = false }
     if ok && what & 2 != 0 && vm.metamethod(v, M_NEWINDEX).is_nil() { ok = false }
@@ -415,7 +417,15 @@ fn Vm.table_like(mut vm: Vm, a: Args, i: u64, what: u32) -> Value fails { Throw 
 fn Vm.sort_swap(mut vm: Vm, w: u32, i: u64, j: u64) { vm.t.changed(mut vm.gc, w.to_u64()); vm.t.v[w].swap(i, j) }
 
 /// A table that plain reads and writes serve in full.
-fn Vm.plain(vm: Vm, v: Value) -> bool { v.tag == TAB && vm.t.v[v.bits].meta == 0 }
+/// Whether `v` is a table whose elements the library reads and writes itself; in LuaJIT and 5.1, any table.
+fn Vm.plain(vm: Vm, v: Value) -> bool { v.tag == TAB && (vm.mode.old || vm.t.v[v.bits].meta == 0) }
+/// `t[i]` as the table library sees it: without metamethods in LuaJIT and 5.1.
+fn Vm.seq_get(mut vm: Vm, t: Value, i: i64) -> Value needs { Sys } fails { Throw } {
+    if vm.mode.old { vm.t.v[t.bits].get(Value.int(i)) } else { vm.get(t, Value.int(i))? }
+}
+fn Vm.seq_set(mut vm: Vm, t: Value, i: i64, v: Value) needs { Sys } fails { Throw } {
+    if vm.mode.old { vm.raw_set(t.bits, Value.int(i), v)? } else { vm.set(t, Value.int(i), v)? }
+}
 
 pub fn Vm.t_insert(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let t = vm.table_like(a, 1, 7)?
@@ -426,7 +436,7 @@ pub fn Vm.t_insert(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
         return 0
     }
     let e = vm.len_of(t)?.wrapping_add(1)
-    if a.n == 2 { vm.set(t, Value.int(e), vm.arg(a, 2))?; return 0 }
+    if a.n == 2 { vm.seq_set(t, e, vm.arg(a, 2))?; return 0 }
     if a.n != 3 { fail vm.error("wrong number of arguments to 'insert'") }
     let pos = vm.need_int(a, 2)?
     if pos.wrapping_sub(1).to_u64() >= e.to_u64() && !vm.mode.old { fail vm.arg_error(2, "position out of bounds") }
@@ -444,11 +454,11 @@ pub fn Vm.t_insert(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     }
     let i = e
     while i > pos {
-        let w = vm.get(t, Value.int(i - 1))?
-        vm.set(t, Value.int(i), w)?
+        let w = vm.seq_get(t, i - 1)?
+        vm.seq_set(t, i, w)?
         i -= 1
     }
-    vm.set(t, Value.int(pos), v)?
+    vm.seq_set(t, pos, v)?
     0
 }
 
@@ -464,14 +474,14 @@ pub fn Vm.t_remove(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
         vm.t.v[t.bits].set_slot((size - 1).to_u64(), VNIL)
         return vm.ret(a, v)
     }
-    let v = vm.get(t, Value.int(pos))?
+    let v = vm.seq_get(t, pos)?
     let _ = vm.push(v)
     while pos < size {
-        let w = vm.get(t, Value.int(pos + 1))?
-        vm.set(t, Value.int(pos), w)?
+        let w = vm.seq_get(t, pos + 1)?
+        vm.seq_set(t, pos, w)?
         pos += 1
     }
-    vm.set(t, Value.int(pos), VNIL)?
+    vm.seq_set(t, pos, VNIL)?
     vm.ret(a, v)
 }
 
@@ -502,15 +512,15 @@ fn Vm.t_move(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
         if t > e || t <= f || (ti != 1 && !vm.is_equal(src, dst)?) {
             for u in 0..n.to_u64() {
                 let i = u.to_i64()
-                let v = vm.get(src, Value.int(f + i))?
-                vm.set(dst, Value.int(t + i), v)?
+                let v = vm.seq_get(src, f + i)?
+                vm.seq_set(dst, t + i, v)?
             }
         } else {
             let i = n
             while i > 0 {
                 i -= 1
-                let v = vm.get(src, Value.int(f + i))?
-                vm.set(dst, Value.int(t + i), v)?
+                let v = vm.seq_get(src, f + i)?
+                vm.seq_set(dst, t + i, v)?
             }
         }
     }

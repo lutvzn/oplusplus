@@ -1793,3 +1793,46 @@ for round = 1, 3 do
   end
 end
 end
+
+-- `getmetatable` of what is no table, in compiled functions, before and after numbers get a metatable.
+do
+local mt = {}
+local obj = setmetatable({}, mt)
+local hidden = setmetatable({}, { __metatable = "no" })
+local vals = { 1, 2.5, obj, {}, hidden, true, "s", -3, print }
+local function which(x) local m = getmetatable(x) if m == nil then return 0 elseif m == mt then return 1 elseif type(m) == "string" then return 2 else return 3 end end
+local function known(i) local n = i + 1 local m = getmetatable(n) local t = {} local u = getmetatable(t) return (m and 10 or 0) + (u and 100 or 0) end
+for round = 1, 4 do
+  local h = 0
+  for i = 1, 3000 do h = (h * 31 + which(vals[i % #vals + 1]) + known(i)) % 1000000007 end
+  print(round, h)
+  if round == 2 then debug.setmetatable(0, mt) end
+  if round == 3 then debug.setmetatable(0, nil) debug.setmetatable(nil, mt) end
+  vals[#vals + 1] = nil
+end
+end
+
+-- In LuaJIT and 5.1, `#` and the table library pass by a table's metamethods.
+do
+local t = setmetatable({1,2}, {__len=function() return 9 end, __index=function(_, k) return "i"..tostring(k) end, __newindex=function(_, k, v) print("newindex", k, v) end})
+print(#t) table.insert(t, 5) print(rawget(t, 3)) print(table.remove(t), rawget(t, 3), #t)
+table.insert(t, 1, 7) print(rawget(t, 1), rawget(t, 2), rawget(t,3)) print(table.remove(t, 1), rawget(t, 1))
+print(table.concat(t, ",")) print(select("#", (table.unpack or unpack)(t)))
+local keep = {}
+local mt = { __len = function() return 99 end, __index = function() return "idx" end, __newindex = function() error("newindex") end }
+local h = 0
+for round = 1, 4 do
+  local o = setmetatable({}, mt)
+  for i = 1, 400 do
+    table.insert(o, i)
+    h = (h * 31 + #o) % 1000000007
+    if i % 3 == 0 then h = (h + table.remove(o)) % 1000000007 end
+    if i % 50 == 0 then table.insert(o, 1, -i) h = (h + table.remove(o, 1) + #o) % 1000000007 end
+    local a, b = (unpack or table.unpack)({1})
+    h = h + (a or 0)
+  end
+  local small = setmetatable({4, 5, 6}, mt)
+  for i = 1, 300 do local a, b, c = (unpack or table.unpack)(small) h = (h + a + b + c + #small) % 1000000007 end
+  print(round, h, #o, rawget(o, 1), rawget(o, #o), pcall(table.insert, io.stdout, 1) == false)
+end
+end

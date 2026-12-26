@@ -1184,9 +1184,10 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
                 vm.tr.set(o + a, n)
                 return
             }
-            if t.tag != TAB || vm.t.v[t.bits].meta != 0 { vm.tr.stop("length of something else"); return }
+            // `__len` of a table counts for nothing in LuaJIT and 5.1.
+            if t.tag != TAB || (vm.t.v[t.bits].meta != 0 && (!vm.mode.old || vm.tr.new_table(vm.tr.get(o + b, t)))) { vm.tr.stop("length of something else"); return }
             let r = vm.tr.get(o + b, t)
-            let _ = vm.tr.emit(IR_META, 0, r, 0, 0)
+            if !vm.mode.old { let _ = vm.tr.emit(IR_META, 0, r, 0, 0) }
             let n = vm.tr.emit(IR_LEN, INT, r, 0, 0)
             vm.tr.set(o + a, n)
         }
@@ -2378,11 +2379,11 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
             return
         }
         // `unpack(t)` of a short list: each element is loaded, and another length leaves.
-        if fun.bits.to_u32() == N_UNPACK && n == 1 && vm.at(abs + a + 1).tag == TAB && vm.t.v[vm.at(abs + a + 1).bits].meta == 0 {
+        if fun.bits.to_u32() == N_UNPACK && n == 1 && vm.at(abs + a + 1).tag == TAB && (vm.mode.old || vm.t.v[vm.at(abs + a + 1).bits].meta == 0) {
             let t = vm.at(abs + a + 1).bits
             let len = vm.t.v[t].len()
             if len > 8 || len > vm.t.v[t].dense() || o + a + len == 0 { vm.tr.stop("unpack of a long list"); return }
-            let _ = vm.tr.emit(IR_META, 0, args[0], 0, 0)
+            if !vm.mode.old { let _ = vm.tr.emit(IR_META, 0, args[0], 0, 0) }
             let now = vm.tr.emit(IR_LEN, INT, args[0], 0, 0)
             let was = vm.tr.k(Value.int(len.to_i64()))
             vm.rec_cmp(IR_EQ, now, was, true)

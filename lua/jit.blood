@@ -4222,7 +4222,8 @@ priv fn Gen.slot(mut s: Gen, a: u64, far: u32, index: u64) {
 }
 
 /// `t[rcx + 1] = v` for the table at `rax`, in the array part or right after it.
-priv fn Gen.set_slot(mut s: Gen, v: Src) {
+/// `raw`: as `table.insert` of LuaJIT and 5.1 stores, past any `__newindex`.
+priv fn Gen.set_slot(mut s: Gen, v: Src, raw: bool) {
     let push = s.j.label(); let live = s.j.label(); let nil = s.j.label(); let done = s.j.label()
     if !s.fits(v) { return }
     if s.may_hold(v) { s.wrote(RAX) }
@@ -4234,8 +4235,7 @@ priv fn Gen.set_slot(mut s: Gen, v: Src) {
     s.j.slot(packed, RSI)
     s.j.is_nil(packed, RSI, 0)
     s.j.jcc(CC_NE, live)
-    s.j.mi(false, X_CMP, RAX, T_META, 0)
-    s.leave(CC_NE)
+    if !raw { s.j.mi(false, X_CMP, RAX, T_META, 0); s.leave(CC_NE) }
     if packed {
         // The last half cell becomes a slot. Taking another one for it does no harm: there are no keys after it.
         s.j.test(false, R8)
@@ -4265,8 +4265,7 @@ priv fn Gen.set_slot(mut s: Gen, v: Src) {
     if packed { s.j.odd(0xf6, 0, T_ODD); s.leave(CC_NE); s.j.ld(RDX, RAX, T_LEN) }
     s.j.rm(true, X_CMP, if packed { RDX } else { RCX }, RAX, T_CAP)
     s.leave(CC_AE)
-    s.j.mi(false, X_CMP, RAX, T_META, 0)
-    s.leave(CC_NE)
+    if !raw { s.j.mi(false, X_CMP, RAX, T_META, 0); s.leave(CC_NE) }
     s.j.mi(true, X_CMP, RAX, T_NLEN, 0)
     s.leave(CC_NE)
     s.j.test(false, R8)
@@ -5064,6 +5063,21 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
         }
         N_GETMETATABLE => {
             let none = s.j.label(); let done = s.j.label()
+            let known = s.fact(a + 1)
+            if known != TAB {
+                // A number has no metatable, unless one was given to all of them.
+                let table = s.j.label()
+                if known >= 128 { s.j.mi(false, X_CMP, RBP, rt(a + 1), TAB.to_i64()); s.j.jcc(CC_E, table) }
+                s.j.ldw(RAX, RBP, rt(a + 1))
+                s.j.ri(false, X_SUB, RAX, INT.to_i64())
+                s.j.ri(false, X_CMP, RAX, (FLT - INT).to_i64())
+                s.leave(CC_A)
+                s.j.mi(false, X_CMP, RBX, VM_BASEMETA + INT.to_i64() * 4, 0)
+                s.leave(CC_NE)
+                s.j.jmp(none)
+                s.j.bind(table)
+            }
+            if known == TAB || known >= 128 {
             s.table_of(a + 1)
             s.j.ldw(RAX, RAX, T_META)
             s.j.test(false, RAX)
@@ -5080,6 +5094,7 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.j.ldw(RCX, RAX, T_META)
             s.j.movi(RDX, TAB.to_u64())
             s.j.jmp(done)
+            }
             s.j.bind(none)
             s.j.movi(RCX, 0)
             s.j.movi(RDX, 0)
@@ -5161,13 +5176,12 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.j.is_nil(packed, RDX, 1)
             s.leave(CC_E)
             s.j.bind(empty)
-            s.set_slot(.Reg(a + 2))
+            s.set_slot(.Reg(a + 2), s.old)
         }
         N_REMOVE => {
             let last = s.j.label()
             s.table_of(a + 1)
-            s.j.mi(false, X_CMP, RAX, T_META, 0)
-            s.leave(CC_NE)
+            if !s.old { s.j.mi(false, X_CMP, RAX, T_META, 0); s.leave(CC_NE) }
             s.j.ldw(RCX, RAX, T_N)
             s.j.ri(false, X_SUB, RCX, 1)
             s.leave(CC_B)
@@ -6214,7 +6228,7 @@ priv fn Gen.one(mut s: Gen, i: u64) {
             s.leave(CC_E)
             s.got(a)
         }
-        OP_SETI => { s.table_of(a); s.j.movi(RCX, i_b(i) - 1); s.set_slot(v) }
+        OP_SETI => { s.table_of(a); s.j.movi(RCX, i_b(i) - 1); s.set_slot(v, false) }
         OP_SETTABLE => {
             let other = s.j.label()
             s.table_of(a)
@@ -6222,7 +6236,7 @@ priv fn Gen.one(mut s: Gen, i: u64) {
                 s.guard(b, INT, other)
                 s.get(RCX, b)
                 s.j.ri(true, X_SUB, RCX, 1)
-                s.set_slot(v)
+                s.set_slot(v, false)
                 let next = s.to(s.pc + 1)
                 s.j.jmp(next)
             }
@@ -6230,7 +6244,7 @@ priv fn Gen.one(mut s: Gen, i: u64) {
             if s.may(b, FLT) {
                 let odd = s.j.label()
                 s.whole_key(b, odd)
-                s.set_slot(v)
+                s.set_slot(v, false)
                 let next = s.to(s.pc + 1)
                 s.j.jmp(next)
                 s.j.bind(odd)
@@ -6352,8 +6366,8 @@ priv fn Gen.one(mut s: Gen, i: u64) {
             s.guard(b, TAB, other)
             s.get(RAX, b)
             s.j.table(RAX)
-            s.j.mi(false, X_CMP, RAX, T_META, 0)
-            s.leave(CC_NE)
+            // `__len` of a table counts for nothing in LuaJIT and 5.1.
+            if !s.old { s.j.mi(false, X_CMP, RAX, T_META, 0); s.leave(CC_NE) }
             s.j.ldw(RCX, RAX, T_N)
             s.j.test(false, RCX)
             s.j.jcc(CC_E, done)

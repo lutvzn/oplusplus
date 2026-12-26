@@ -2318,3 +2318,21 @@ for round = 1, 3 do
   end
 end
 end
+
+-- `getmetatable` of what is no table, in compiled functions, before and after numbers get a metatable.
+do
+local mt = {}
+local obj = setmetatable({}, mt)
+local hidden = setmetatable({}, { __metatable = "no" })
+local vals = { 1, 2.5, obj, {}, hidden, true, "s", -3, print }
+local function which(x) local m = getmetatable(x) if m == nil then return 0 elseif m == mt then return 1 elseif type(m) == "string" then return 2 else return 3 end end
+local function known(i) local n = i + 1 local m = getmetatable(n) local t = {} local u = getmetatable(t) return (m and 10 or 0) + (u and 100 or 0) end
+for round = 1, 4 do
+  local h = 0
+  for i = 1, 3000 do h = (h * 31 + which(vals[i % #vals + 1]) + known(i)) % 1000000007 end
+  print(round, h)
+  if round == 2 then debug.setmetatable(0, mt) end
+  if round == 3 then debug.setmetatable(0, nil) debug.setmetatable(nil, mt) end
+  vals[#vals + 1] = nil
+end
+end
