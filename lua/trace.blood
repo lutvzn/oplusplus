@@ -559,6 +559,24 @@ fn Vm.rec_index(mut vm: Vm, k: Value, r: u32) -> (Value, u32) {
 }
 
 /// Before `x`, now `v`, is stored in a list.
+@overflow(wrap)
+fn Vm.appends(vm: Vm, t: Value, k: u64) -> bool { k - 1 == vm.t.v[t.bits].dense() && vm.t.v[t.bits].meta == 0 && vm.t.v[t.bits].get_int(k.to_i64() + 1).is_nil() }
+/// `t[kr] = x`, where `kr` is `k`, one past the end of list `t`, which `appends` takes.
+@overflow(wrap)
+fn Vm.rec_append(mut vm: Vm, t: Value, r: u32, k: u64, kr: u32, x: u32) {
+    // When there is no room, the next round is likely to have some.
+    if vm.tr.from != 0 && k > vm.t.v[t.bits].room() { vm.tr.stop("no room"); return }
+    // These hold for all rounds.
+    let _ = vm.tr.emit(IR_META, 0, r, 0, 0)
+    if vm.t.v[t.bits].nodes.len() == 0 { let _ = vm.tr.emit(IR_NODES, 0, r, 0, 0) } else {
+        // `Table.absorb` would have nothing to do.
+        let one = vm.tr.k(Value.int(1))
+        let next = vm.tr.emit(IR_ADD, INT, kr, one, 0)
+        let _ = vm.tr.emit(IR_GONE, 0, r, next, 0)
+    }
+    let e = vm.tr.raw(IR_PUSH, 0, r, kr, 0)
+    let _ = vm.tr.emit(IR_STORE, 0, e, x, 0)
+}
 fn Vm.rec_fits(mut vm: Vm, x: u32, v: Value) {
     if !vm.t.packed || v.tag != INT { return }
     if !small(v.bits) { vm.tr.stop("too big for a list"); return }
@@ -1062,21 +1080,7 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
                 return
             }
             if !vm.tr.new_table(r) { vm.rec_fits(x, v); x = vm.rec_made(x) }
-            if k.bits - 1 == vm.t.v[t.bits].dense() && !vm.tr.new_table(r) && vm.t.v[t.bits].meta == 0 && vm.t.v[t.bits].get_int(k.bits.to_i64() + 1).is_nil() {
-                // When there is no room, the next round is likely to have some.
-                if vm.tr.from != 0 && k.bits > vm.t.v[t.bits].room() { vm.tr.stop("no room"); return }
-                // These hold for all rounds.
-                let _ = vm.tr.emit(IR_META, 0, r, 0, 0)
-                if vm.t.v[t.bits].nodes.len() == 0 { let _ = vm.tr.emit(IR_NODES, 0, r, 0, 0) } else {
-                    // `Table.absorb` would have nothing to do.
-                    let one = vm.tr.k(Value.int(1))
-                    let next = vm.tr.emit(IR_ADD, INT, kr, one, 0)
-                    let _ = vm.tr.emit(IR_GONE, 0, r, next, 0)
-                }
-                let e = vm.tr.raw(IR_PUSH, 0, r, kr, 0)
-                let _ = vm.tr.emit(IR_STORE, 0, e, x, 0)
-                return
-            }
+            if !vm.tr.new_table(r) && vm.appends(t, k.bits) { vm.rec_append(t, r, k.bits, kr, x); return }
             if k.bits - 1 >= vm.t.v[t.bits].dense() {
                 let gone = vm.t.v[t.bits].get_int(k.bits.to_i64()).is_nil()
                 if vm.tr.new_table(r) || (gone && k.bits - 1 <= vm.t.v[t.bits].slots()) || vm.too_soon() { vm.tr.stop("new element"); return }
@@ -2449,6 +2453,21 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
                 let kr = vm.rec_made(args[1])
                 if y.is_nil() { let _ = vm.tr.emit(IR_GONE, 0, args[0], kr, 0); v = vm.tr.k(VNIL) }
                 else { let e = vm.rec_find(args[0], kr, key); v = vm.rec_load(e, y) }
+            }
+        }
+        // As `t[#t + 1] = v`.
+        if id == N_INSERT && n == 2 && want == 0 && x.tag == TAB && !vm.tr.new_table(args[0]) {
+            let k = vm.t.v[x.bits].len() + 1
+            let y = vm.at(abs + a + 2)
+            if !y.is_nil() && vm.appends(x, k) {
+                vm.rec_fits(args[1], y)
+                let item = vm.rec_made(args[1])
+                let len = vm.tr.emit(IR_LEN, INT, args[0], 0, 0)
+                let one = vm.tr.k(Value.int(1))
+                let at = vm.tr.emit(IR_ADD, INT, len, one, 0)
+                if vm.tr.on { vm.rec_append(x, args[0], k, at, item) }
+                vm.rec_result(o + a, 0, 0)
+                return
             }
         }
         if id == N_CHAR && n == 1 && x.tag == INT && x.bits < 256 { v = vm.tr.emit(IR_CHR, STR, args[0], 0, 0) }

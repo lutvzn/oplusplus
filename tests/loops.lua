@@ -2025,3 +2025,21 @@ do -- a loop must not fill a cleared entry of the hash part once its key is the 
     print(r, c, s)
   end
 end
+do -- `table.insert(t, v)` in loops: lists, and what is not quite one
+  local insert, concat = table.insert, table.concat
+  local function show(t) local r = {} for k = 1, #t do r[#r + 1] = tostring(t[k]) end return #t .. ":" .. concat(r, ",", 1, math.min(#t, 12)) end
+  for round = 1, 3 do
+    local a = {} for i = 1, 3000 do insert(a, i * 2) end print(#a, a[1], a[1500], a[3000])
+    local m = 0 for i = 1, 400 do local u = {} for k = 1, i % 40 do insert(u, k) end m = m + #u + (u[#u] or 0) end print(m)
+    local h = { name = "x" } for i = 1, 300 do insert(h, i) end print(#h, h.name, h[300])
+    local g = { 1, 2, 3 } g[5] = 5 g[4] = nil for i = 1, 200 do insert(g, i) end print(show(g))
+    local w = {} w[3] = "c" w[2] = "b" for i = 1, 100 do insert(w, i) end print(type(w[50]))
+    local holes = {} for i = 1, 500 do insert(holes, i) if i % 7 == 0 then holes[#holes - 1] = nil end if i % 11 == 0 then holes[#holes] = nil end end print(holes[1])
+    local n = {} for i = 1, 200 do insert(n, i % 5 == 0 and nil or i) end print(show(n))
+    local log = {} local p = setmetatable({}, { __newindex = function(t, k, v) rawset(t, k, v) log[#log + 1] = k end })
+    for i = 1, 200 do insert(p, i) end print(#p)
+    local s, t = {}, {} for i = 1, 200 do local x = i % 2 == 0 and s or t insert(x, { i }) end print(#s, #t, s[100][1], t[100][1])
+    local alias = {} local same = alias for i = 1, 300 do insert(alias, i) assert(#same == i) same[i] = -i end print(show(alias))
+  end
+  local q = {} for i = 1, 200 do insert(q, i + 0.5) end
+end
