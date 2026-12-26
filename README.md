@@ -121,7 +121,7 @@ There are 45 benchmarks: 16 of this project, and 29 that LuaJIT's author collect
 
 | Typical speed (median) | vs PUC Lua | vs LuaJIT |
 |:--|--:|--:|
-| O++'s own 16 | **5.0×** | **1.41×**: ahead in 11, level in 3, behind in 2 |
+| O++'s own 16 | **6.1×** | **1.41×**: ahead in 12, level in 3, behind in 1 |
 | LuaJIT's 29 | **4.8×** | **0.96×**: ahead in 9, level in 5, behind in 15 |
 
 O++ is faster than PUC Lua in all 45. Large numbers often come from loops where work disappears: O++ and LuaJIT do once what stays the same in every round, and don't create objects that nothing needs. Six of our own used to be mostly that (`meta`, `inherit`, `oop`, `strops`, `gc` and `pcall`); now they keep what they make, as most programs do. Larger programs gain less.
@@ -148,10 +148,10 @@ The values are the CPU cycles used by PUC Lua 5.5.1 (`-O2`) or LuaJIT 2.1 divide
 | matmul | O++ | 10.2× | 1.00× |
 | oop | O++ | 9.48× | 2.17× |
 | pairs | O++ | 9.23× | 1.03× |
+| queens | O++ | 6.92× | 1.10× |
 | insert | O++ | 5.29× | 3.53× |
 | vararg | O++ | 4.77× | 1.60× |
 | pcall | O++ | 4.38× | 0.85× |
-| queens | O++ | 4.21× | 0.84× |
 | closures | O++ | 3.85× | 2.22× |
 | gc | O++ | 3.52× | 1.41× |
 | sort | O++ | 2.84× | 3.14× |
