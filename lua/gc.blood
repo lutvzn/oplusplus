@@ -554,6 +554,8 @@ fn Vm.atomic(mut vm: Vm, top: u64) {
     vm.converge()
     vm.gc.kept = vm.gc.found
     vm.clear_weak(true)
+    // Types may go now, and their numbers to other tables.
+    for i in SPOTS..SPOTS + 128 { vm.area[i] = 0 }
     vm.t.phase = GC_SWEEP
     vm.t.black = NO_MARK
     vm.t.born = vm.gc.mark

@@ -56,15 +56,17 @@ pub const VM_FLOATS: i64 = VM_AREA + 111 * 8
 pub const KINDS: u64 = 135
 /// In `Vm.area`: 64 pairs of strings that loop_join of native/ffi.c joined lately, and what came out. Empty again when strings are freed.
 pub const JOINS: u64 = 147
+/// Where compiled code finds the numbers in C data: see `loop_spot` of native/ffi.c. Two words for each of 64.
+pub const SPOTS: u64 = 310
 /// In `Vm.area`: a node of no table, for a nil that is stored where nothing is.
 priv const NOWHERE: i64 = VM_AREA + 275 * 8
-pub const VM_CONT: i64 = 3072
-pub const VM_HITS: i64 = 3096
-pub const VM_SIDE: i64 = 3120
+pub const VM_CONT: i64 = 4096
+pub const VM_HITS: i64 = 4120
+pub const VM_SIDE: i64 = 4144
 /// The userdata, of 64 bytes each.
-pub const VM_UDS: i64 = 3168
-pub const VM_ENTS: i64 = 3192
-pub const VM_BLOB: i64 = 3216
+pub const VM_UDS: i64 = 4192
+pub const VM_ENTS: i64 = 4216
+pub const VM_BLOB: i64 = 4240
 pub const VM_DONE: i64 = 32
 /// The highest `rbp` and `r14` that leave room.
 pub const VM_STACK_LIMIT: i64 = 16
@@ -1395,6 +1397,8 @@ priv struct Gen {
     libm: [u64; 12]
     /// `Native.b_at`
     helpers: Vec<u64>
+    /// Whether the program uses the FFI.
+    has_c: bool
     /// For each instruction that looks up a built-in function, or the table with it, what it found when compilation
     /// started, or nil; `known` has those that the loop's check, whose label is in `checks`, makes sure of.
     found: Vec<Value>
@@ -2087,12 +2091,12 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         facts: [], shared: Vec.filled<bool>(256, false), seen: [], upvals: [], names: [], count: NONE.to_u64()
         params: h.params.to_u64(), flags: h.flags
         body: [], out: [], nups: vm.protos[p].nups.to_u64(), kids: [], bad: false
-        guessing: guess, guessed: false, loops: [], homes: [], lead: [], libm: [1; 12], helpers: []
+        guessing: guess, guessed: false, loops: [], homes: [], lead: [], libm: [1; 12], helpers: [], has_c: vm.types_of_c() != 0
         found: [], known: [], checks: [], sure: [], steady: [], env: [], globals: vm.globals.to_i64(), spans: [], ix: vm.t.ix.to_u64()
         lazy: [], made: [], lost: [], final: false, edges: [], raw: [], stops: [], early: false, cold: [], misses: []
     }
     for f in 0..12 { gen.libm[f] = vm.libm_at(f) }
-    for k in 0u32..16 { gen.helpers.push(Native.b_at(k)) }
+    for k in 0u32..18 { gen.helpers.push(Native.b_at(k)) }
     for i in 0..n { gen.code.push(vm.code[gen.first + i]); gen.redone.push(vm.code[gen.first + i]); gen.orig.push(i); gen.way_in.push(true); gen.call.push(0); gen.was.push(NO_VALUES) }
     // The function itself.
     gen.inl.push(Inl { up: 0, at: 0, a: 0, n: 0, want: 0, proto: p, first: gen.first, kb: 0, cl, exact: true, ups: [], tail: false, from: 0 })
@@ -4179,6 +4183,45 @@ priv fn Gen.table_of(mut s: Gen, r: u64) {
     s.need(r, TAB)
     s.get(RAX, r)
     s.j.table(RAX)
+}
+
+/// If register `r` may have C data: register `a` = `r[key]`, or `r[key] = v`, and on to the next instruction.
+/// Goes on for anything else.
+priv fn Gen.c_data(mut s: Gen, r: u64, key: Src, v: Option<Src>, a: u64) {
+    if !s.has_c || s.fact(r) < 128 || s.saw(r).tag == TAB { return }
+    let field = match key { .Reg(k) => s.fact(k) == STR, .K(k) => k.tag == STR }
+    if match key { .Reg(k) => !field && !s.may(k, INT) && !s.may(k, FLT), .K(k) => !field && k.tag != INT } { return }
+    let no = s.j.label()
+    s.j.mi(false, X_CMP, RBP, rt(r), UDATA.to_i64())
+    s.j.jcc(CC_NE, no)
+    s.tag_of(key)
+    if !field && key is .Reg(_) {
+        // Both numbers.
+        s.j.lea(RAX, R8, -(INT.to_i64()))
+        s.j.ri(false, X_CMP, RAX, 1)
+        s.leave(CC_A)
+    }
+    s.pass_r(7, R8)
+    s.j.ld(RAX, RBX, VM_UDS)
+    s.pass_r(1, RAX)
+    s.get(RAX, r)
+    s.pass_r(2, RAX)
+    match key { .Reg(k) => { s.get(RAX, k); s.pass_r(3, RAX) }, .K(k) => s.pass_k(3, k.bits.to_i64()) }
+    let store = v.is_some()
+    s.pass_k(4, (if field { 1 } else { 0 }) + (if store { 2 } else { 0 }))
+    if v is .Some(x) {
+        s.tag_of(x)
+        s.pass_r(6, R8)
+        match x { .Reg(k) => { s.get(RAX, k); s.pass_r(5, RAX) }, .K(k) => s.pass_k(5, k.bits.to_i64()) }
+    }
+    s.helper(17)
+    s.j.ld(RDX, RBX, VM_AREA + CALL.to_i64() * 8)
+    s.j.ri(false, X_SUB, RDX, 1)
+    s.leave(CC_B)
+    if !store { s.j.ld(RCX, RBX, VM_AREA + (CALL.to_i64() + 2) * 8); s.got(a) }
+    let next = s.to(s.pc + 1)
+    s.j.jmp(next)
+    s.j.bind(no)
 }
 
 /// `rax` = the address of the table in upvalue `u`.
@@ -6396,9 +6439,9 @@ priv fn Gen.one(mut s: Gen, i: u64) {
         }
         OP_SETUPVAL => { if s.may_hold(.Reg(a)) { s.not_in(GC_MARK) }; s.upval_at(i_b(i)); s.put_val(.Reg(a), RAX, 0, 8) }
         OP_GETTABUP => { let k = s.key(i_c(i)); s.table_up(i_b(i)); s.field(k); s.got(a) }
-        OP_GETFIELD => { let k = s.key(i_c(i)); s.table_of(b); s.field(k); s.got(a) }
+        OP_GETFIELD => { let k = s.key(i_c(i)); s.c_data(b, .K(s.ks[i_c(i)]), .None, a); s.table_of(b); s.field(k); s.got(a) }
         OP_SETTABUP => { let k = s.key(i_b(i)); s.table_up(a); s.set_field(k, v) }
-        OP_SETFIELD => { let k = s.key(i_b(i)); s.table_of(a); s.set_field(k, v) }
+        OP_SETFIELD => { let k = s.key(i_b(i)); s.c_data(a, .K(s.ks[i_b(i)]), .Some(v), a); s.table_of(a); s.set_field(k, v) }
         OP_SELF => {
             let k = s.key(i_c(i))
             let text = s.j.label(); let done = s.j.label()
@@ -6446,6 +6489,7 @@ priv fn Gen.one(mut s: Gen, i: u64) {
         }
         OP_GETI => {
             let l = s.j.label()
+            s.c_data(b, .K(Value.int(i_c(i).to_i64())), .None, a)
             s.table_of(b)
             if i_c(i) == 0 { s.j.jmp(l) } else { s.slot(a, l, i_c(i)) }
             let next = s.to(s.pc + 1)
@@ -6462,6 +6506,7 @@ priv fn Gen.one(mut s: Gen, i: u64) {
         OP_GETTABLE => {
             let other = s.j.label(); let far = s.j.label()
             let next = s.to(s.pc + 1)
+            s.c_data(b, .Reg(c), .None, a)
             s.table_of(b)
             if s.may(c, INT) {
                 s.guard(c, INT, other)
@@ -6487,9 +6532,10 @@ priv fn Gen.one(mut s: Gen, i: u64) {
             s.leave(CC_E)
             s.got(a)
         }
-        OP_SETI => { s.table_of(a); s.j.movi(RCX, i_b(i) - 1); s.set_slot(v, false) }
+        OP_SETI => { s.c_data(a, .K(Value.int(i_b(i).to_i64())), .Some(v), a); s.table_of(a); s.j.movi(RCX, i_b(i) - 1); s.set_slot(v, false) }
         OP_SETTABLE => {
             let other = s.j.label()
+            s.c_data(a, .Reg(b), .Some(v), a)
             s.table_of(a)
             if s.may(b, INT) {
                 s.guard(b, INT, other)

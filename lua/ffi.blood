@@ -262,7 +262,7 @@ fn Vm.ffi(mut vm: Vm, a: Args, op: u32) -> u64 needs { Sys } fails { Throw } {
             vm.c_slow(a, "cast")?
         }
         27 => {
-            let (to, from, n) = (vm.arg(a, 1), vm.arg(a, 2), vm.arg(a, 3))
+            let (to, from, n) = (vm.arg(a, 1), vm.arg(a, 2), norm_key(vm.arg(a, 3)))
             if vm.has_address(to) && vm.has_address(from) && n.tag == INT && n.bits < 1 << 32 { Native.f_copy(vm.uds[to.bits].data, vm.uds[from.bits].data, n.bits); return 0 }
             // A string's bytes, with the zero after them.
             if vm.has_address(to) && from.tag == STR && n.tag == INT && n.bits <= vm.s.len(from.bits) + 1 { let p = vm.c_text(from.bits); Native.f_copy(vm.uds[to.bits].data, p, n.bits); return 0 }
@@ -270,7 +270,7 @@ fn Vm.ffi(mut vm: Vm, a: Args, op: u32) -> u64 needs { Sys } fails { Throw } {
             0
         }
         28 => {
-            let (to, n, c) = (vm.arg(a, 1), vm.arg(a, 2), vm.arg(a, 3))
+            let (to, n, c) = (vm.arg(a, 1), norm_key(vm.arg(a, 2)), vm.arg(a, 3))
             if vm.has_address(to) && n.tag == INT && n.bits < 1 << 32 && (c.tag == INT || c.none_or_nil()) { Native.f_fill(vm.uds[to.bits].data, n.bits, if c.tag == INT { low(c.as_int()) } else { 0 }); return 0 }
             let _ = vm.c_slow(a, "fills")?
             0
@@ -434,6 +434,16 @@ priv fn Vm.spot_at(vm: Vm, s: Spot, v: Value, key: Value) -> u64 {
     vm.uds[v.bits].data + (if s.item { as_whole(key) * s.step } else { s.step }).to_u64()
 }
 
+/// Lets compiled code find this one: a number, whose type and place never change.
+priv fn Vm.keep_spot(mut vm: Vm, s: Spot, v: Value, key: Value) {
+    if s.how != 0 || s.kind == 0 { return }
+    let ty = vm.uds[v.bits].meta
+    let what = if s.item { 0xffffffffu32 } else { key.bits.to_u32() }
+    let at = SPOTS + (ty.wrapping_mul(7).wrapping_add(what) & 63).to_u64() * 2
+    vm.area[at] = ty.to_u64() << 32 | what.to_u64()
+    vm.area[at + 1] = s.step.to_u64() << 16 | (if s.fixed { 256 } else { 0 }) | s.kind.to_u64()
+}
+
 /// `v.key` where `key` is a `static const` of its struct type, or nil.
 pub fn Vm.c_const(vm: Vm, v: Value, key: Value) -> Value {
     if key.tag != STR || !vm.is_cdata(v) { return VNIL }
@@ -449,6 +459,7 @@ pub fn Vm.c_index(mut vm: Vm, v: Value, key: Value, dst: u64) -> bool needs { Sy
     if !x.is_nil() { vm.put(dst, x); return true }
     let s = match vm.spot(v, key) { .Some(q) => q, .None => { return false } }
     let at = vm.spot_at(s, v, key)
+    vm.keep_spot(s, v, key)
     if s.how == 0 { vm.put(dst, from_mem(Native.f_peek(at, s.kind), s.kind)); return true }
     let r = vm.new_udata(UD_CDATA, if s.how == 1 { Native.f_peek(at, s.kind) } else { at }, s.ty)
     vm.put(dst, r)
@@ -494,6 +505,7 @@ pub fn Vm.c_store(mut vm: Vm, v: Value, key: Value, x: Value) -> bool needs { Na
     else if s.how == 1 && vm.fits_pointer(x, s.ty) { bits = vm.uds[x.bits].data }
     else if vm.takes_low_bits(s, x) { bits = vm.uds[x.bits].data }
     else { return false }
+    vm.keep_spot(s, v, key)
     let at = vm.spot_at(s, v, key)
     Native.f_poke(at, s.kind, bits)
     true
@@ -662,7 +674,7 @@ pub fn Vm.c_type(vm: Vm, v: Value) -> u32 {
     }
     if r.tag == TAB { r.bits.to_u32() } else { 0 }
 }
-priv fn Vm.types_of_c(vm: Vm) -> u32 { vm.area[CALL_BACKS + 1].to_u32() }
+pub fn Vm.types_of_c(vm: Vm) -> u32 { vm.area[CALL_BACKS + 1].to_u32() }
 
 /// What the program itself gave for event `ev` of C data `v`, or nil. Neither that metatable nor its `__index` may change.
 pub fn Vm.own_method(vm: Vm, v: Value, ev: u64) -> Value {

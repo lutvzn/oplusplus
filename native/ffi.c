@@ -475,8 +475,37 @@ static void loop_move(uint64_t *c) {
   opp_f_copy(c[1], c[2], n);
   c[0] = 1;
 }
+/* Element or field `c[3]` of C data `c[2]`: a number in memory, of a kind that `Vm.keep_spot` has written down in `SPOTS` of `Vm.area`.
+   `c[1]` is where the userdata are. `c[4]` has 1 for a field and 2 for a store, of `c[5]` with tag `c[6]`. `c[7]` is the key's tag. `c[0]` = the tag + 1, or 0. */
+static void loop_spot(uint64_t *c) {
+  const char *u = (const char *)(uintptr_t)(c[1] + c[2] * 64);
+  uint32_t head, type;
+  uint64_t at, item = !(c[4] & 1);
+  if (c[7] == 4) { double d; memcpy(&d, c + 3, 8); if (!(d > -1e15 && d < 1e15)) { c[0] = 0; return; } c[3] = (uint64_t)(int64_t)d; }
+  memcpy(&head, u, 4); memcpy(&at, u + 8, 8); memcpy(&type, u + 24, 4);
+  c[0] = 0;
+  if (head != 0xcd) return;
+  uint64_t what = (uint64_t)type << 32 | (item ? 0xffffffffu : (uint32_t)c[3]);
+  uint64_t *spot = c + (310 - 115) + ((type * 7 + (uint32_t)what) & 63) * 2;
+  if (*spot != what) return;
+  uint32_t kind = spot[1] & 255;
+  int64_t step = (int64_t)spot[1] >> 16;
+  at += item ? c[3] * (uint64_t)step : (uint64_t)step;
+  if (c[4] & 2) {
+    uint64_t v = c[5];
+    if (spot[1] & 256 || kind == BOOL) return;
+    if (kind == F32 || kind == F64) { if (c[6] == 3) { double d = (double)(int64_t)v; memcpy(&v, &d, 8); } else if (c[6] != 4) return; }
+    else if (c[6] == 4) { double d; memcpy(&d, &v, 8); if (!(d > -1e15 && d < 1e15)) return; v = (uint64_t)(int64_t)d; }
+    else if (c[6] != 3) return;
+    opp_f_poke(at, kind, v);
+    c[0] = 1;
+    return;
+  }
+  c[2] = opp_f_peek(at, kind);
+  if (kind == BOOL) { c[0] = 2 + c[2]; c[2] = 0; } else c[0] = kind == F32 || kind == F64 ? 5 : 4;
+}
 uint64_t opp_b_at(uint32_t which) {
-  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text, loop_num, loop_join, loop_rep, loop_key, loop_case, loop_tonumber, loop_find, loop_concat, loop_format, loop_base, loop_chars, loop_move };
+  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text, loop_num, loop_join, loop_rep, loop_key, loop_case, loop_tonumber, loop_find, loop_concat, loop_format, loop_base, loop_chars, loop_move, loop_spot };
   return (uint64_t)(uintptr_t)all[which];
 }
 
