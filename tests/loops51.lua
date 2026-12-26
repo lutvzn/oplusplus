@@ -1372,3 +1372,7 @@ do -- a branch that leaves a new table behind for the next round: really made wh
   end
   for i = 1, 4 do print(walk(20000 + i)) end
 end
+do -- the old versions ignore a third argument of gmatch
+  local function all(...) local t = {} for w in string.gmatch(...) do t[#t + 1] = w end return table.concat(t, " ") end
+  print(all("abcabc", "b.", 4), all("abcabc", "b.", -2), all("abc", ".", "x"), all("abc", ".", {}), all("abc", ".", "."))
+end

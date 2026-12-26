@@ -588,3 +588,4 @@ true	false	tests/loops51.lua:1321: bad argument #1 to 'ssub' (string expected, g
 84407	3
 104412	4
 124417	1
+bc bc	bc bc	a b c	a b c	a b c

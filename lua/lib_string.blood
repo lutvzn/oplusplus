@@ -161,7 +161,8 @@ pub fn Vm.s_find(mut vm: Vm, a: Args, find: bool) -> u64 needs { Sys } fails { T
 fn Vm.s_gmatch(mut vm: Vm, a: Args) -> u64 needs { Sys } fails { Throw } {
     let s = vm.need_str(a, 1)?
     let p = vm.need_str(a, 2)?
-    let init = start_pos(vm.opt_int(a, 3, 1)?, vm.s.len(s.bits)) - 1
+    // The old versions have no third argument, and ignore one.
+    let init = if vm.mode.old { 0 } else { start_pos(vm.opt_int(a, 3, 1)?, vm.s.len(s.bits)) - 1 }
     // Its own values: the strings, the next position and the end of the last match.
     let f = vm.native_closure(N_GMATCH, [s, p, Value.int(init.to_i64()), Value.int(-1)])
     vm.ret(a, f)
