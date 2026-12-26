@@ -439,8 +439,16 @@ priv fn Vm.keep_spot(mut vm: Vm, s: Spot, v: Value, key: Value) {
     if s.how != 0 || s.kind == 0 { return }
     let ty = vm.uds[v.bits].meta
     let what = if s.item { 0xffffffffu32 } else { key.bits.to_u32() }
-    let at = SPOTS + (ty.wrapping_mul(7).wrapping_add(what) & 63).to_u64() * 2
-    vm.area[at] = ty.to_u64() << 32 | what.to_u64()
+    let place = (ty.wrapping_mul(7).wrapping_add(what) & 63).to_u64()
+    let at = SPOTS + place * 2
+    let all = ty.to_u64() << 32 | what.to_u64()
+    if vm.area[at] != all {
+        // What was there is still found next to it.
+        let next = SPOTS + (place ^ 1) * 2
+        vm.area[next] = vm.area[at]
+        vm.area[next + 1] = vm.area[at + 1]
+    }
+    vm.area[at] = all
     vm.area[at + 1] = s.step.to_u64() << 16 | (if s.fixed { 256 } else { 0 }) | s.kind.to_u64()
 }
 

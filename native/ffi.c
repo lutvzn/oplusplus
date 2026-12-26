@@ -486,8 +486,9 @@ static void loop_spot(uint64_t *c) {
   c[0] = 0;
   if (head != 0xcd) return;
   uint64_t what = (uint64_t)type << 32 | (item ? 0xffffffffu : (uint32_t)c[3]);
-  uint64_t *spot = c + (310 - 115) + ((type * 7 + (uint32_t)what) & 63) * 2;
-  if (*spot != what) return;
+  uint32_t place = (type * 7 + (uint32_t)what) & 63;
+  uint64_t *spots = c + (310 - 115), *spot = spots + place * 2;
+  if (*spot != what) { spot = spots + (place ^ 1) * 2; if (*spot != what) return; }
   uint32_t kind = spot[1] & 255;
   int64_t step = (int64_t)spot[1] >> 16;
   at += item ? c[3] * (uint64_t)step : (uint64_t)step;
@@ -504,8 +505,24 @@ static void loop_spot(uint64_t *c) {
   c[2] = opp_f_peek(at, kind);
   if (kind == BOOL) { c[0] = 2 + c[2]; c[2] = 0; } else c[0] = kind == F32 || kind == F64 ? 5 : 4;
 }
+/* -1, 0 or 1: the `c[2]` bytes at `c[1]` come before, are or come after the `c[4]` at `c[3]`. */
+static void loop_order(uint64_t *c) {
+  uint64_t n = c[2] < c[4] ? c[2] : c[4];
+  int r = n ? memcmp((void *)(uintptr_t)c[1], (void *)(uintptr_t)c[3], n) : 0;
+  int64_t d = r ? r : c[2] < c[4] ? -1 : c[2] > c[4];
+  c[0] = (uint64_t)(d < 0 ? -1ll : d > 0);
+}
+/* Takes slot `c[2]` out of the list at `c[1]`, whose last is `c[3]` and whose slots have `c[4]` bytes, and puts nil at the end. */
+static void loop_shift(uint64_t *c) {
+  uint64_t size = c[4], at = c[2] * size, last = c[3] * size;
+  char *p = (char *)(uintptr_t)c[1];
+  uint64_t none[2] = { size == 8 ? ~(uint64_t)0 : 0, 0 };
+  memcpy(c, p + at, size);
+  memmove(p + at, p + at + size, last - at);
+  memcpy(p + last, none, size);
+}
 uint64_t opp_b_at(uint32_t which) {
-  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text, loop_num, loop_join, loop_rep, loop_key, loop_case, loop_tonumber, loop_find, loop_concat, loop_format, loop_base, loop_chars, loop_move, loop_spot };
+  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text, loop_num, loop_join, loop_rep, loop_key, loop_case, loop_tonumber, loop_find, loop_concat, loop_format, loop_base, loop_chars, loop_move, loop_spot, loop_order, loop_shift };
   return (uint64_t)(uintptr_t)all[which];
 }
 

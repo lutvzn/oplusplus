@@ -462,7 +462,7 @@ pub fn Vm.with_reserve(total: u64) -> Vm {
     vm.hot.reserve(code / std.mem.size_of<Hot>())
     vm.protos.reserve(code / std.mem.size_of<Proto>())
     vm.t.v.reserve(room / std.mem.size_of<Table>())
-    vm.t.free.reserve(room / 4)
+    vm.t.free[0].reserve(room / 4)
     vm.s.ents.reserve(room / std.mem.size_of<StrEnt>())
     vm.s.blob.reserve(room)
     vm.clos.reserve(room / std.mem.size_of<Closure>())

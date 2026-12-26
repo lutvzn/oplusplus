@@ -152,7 +152,8 @@ pub fn Table.repack(mut t: Table) {
 @repr(C)
 pub struct Tabs {
     pub v: Vec<Table>
-    pub free: Vec<u32>
+    /// Those with 0, 1, 2, 4 and 8 nodes: see `kind_of`.
+    pub free: [Vec<u32>; 5]
     pub fresh: u64
     pub limit: u64
     /// The string id of `__index`.
@@ -236,7 +237,7 @@ pub const DEAD: u32 = 0x80
 priv const FREE_NODE: Node = Node { kb: 0, vb: 0, next: 0xffffffff, kt: 0, vt: 0 }
 
 pub fn Tabs.new() -> Tabs {
-    let t = Tabs { v: [], free: [], fresh: 0, limit: 1 << 20, ix: 0, black: NO_MARK, born: 0, phase: GC_IDLE, packed: false }
+    let t = Tabs { v: [], free: [[], [], [], [], []], fresh: 0, limit: 1 << 20, ix: 0, black: NO_MARK, born: 0, phase: GC_IDLE, packed: false }
     // Id 0 means "no metatable".
     t.v.push(Table.new())
     t
@@ -248,10 +249,12 @@ priv fn Tabs.blank(t: Tabs) -> Table { let x = Table.new(); if t.packed { x.bits
 @inline
 pub fn Tabs.alloc(mut t: Tabs) -> u32 {
     t.fresh += TAB_COST
-    let k = t.free.len()
+    let c: u64 = 0
+    while c < 4 && t.free[c].len() == 0 { c += 1 }
+    let k = t.free[c].len()
     if k > 0 {
-        let id = t.free[k - 1]
-        t.free.truncate(k - 1)
+        let id = t.free[c][k - 1]
+        t.free[c].truncate(k - 1)
         t.v[id].live = true
         t.v[id].mark = t.born
         // Its list buffer is in use again.
@@ -281,17 +284,57 @@ pub fn Tabs.whole(mut t: Tabs, id: u64, n: u64) {
 /// More free tables with room for `na` and `nh`, as `reserve` has it, once none are left: machine code makes
 /// new tables only from those.
 pub fn Tabs.refill(mut t: Tabs, na: u64, nh: u64) {
-    if t.free.len() > 0 { return }
+    if nh > 8 || na > 16 { return }
+    let kind = kind_of(nh)
+    if t.free[kind].len() > 0 { return }
+    // Some of those that there are most of, if there are many.
+    let most: u64 = 0
+    for c in 1..5 { if t.free[c].len() > t.free[most].len() { most = c } }
+    if t.free[most].len() >= 64 {
+        let was = t.fresh
+        for _i in 0..16 {
+            let k = t.free[most].len() - 1
+            let id = t.free[most][k]
+            t.free[most].truncate(k)
+            t.v[id].nodes = []
+            t.v[id].last_free = 0
+            t.reserve(id.to_u64(), na, nh)
+            t.free[kind].push(id)
+        }
+        t.fresh = was
+        return
+    }
     let first = t.v.len()
     let was = t.fresh
     for i in first..first + 64 {
         let x = t.blank()
         t.v.push(move x)
-        if na <= 16 && nh <= 8 { t.reserve(i, na, nh) }
+        t.reserve(i, na, nh)
         t.v[i].live = false
     }
     t.fresh = was
-    for i in 0..64 { t.free.push((first + 63 - i).to_u32()) }
+    for i in 0..64 { t.free[kind].push((first + 63 - i).to_u32()) }
+}
+
+/// Which of the lists in `Tabs.free` has tables with `nh` nodes, up to 8. As in OP_NEWTABLE.
+pub fn kind_of(nh: u64) -> u64 { match nh { 0 => 0, 1 => 1, 2 => 2, 3 | 4 => 3, _ => 4 } }
+
+/// A new table with room for `na` array items and `nh` other keys.
+pub fn Tabs.sized(mut t: Tabs, na: u64, nh: u64) -> u32 {
+    let kind = kind_of(nh)
+    let k = t.free[kind].len()
+    if nh > 8 || k == 0 {
+        let id = t.alloc()
+        if nh != 0 || na != 0 { t.reserve(id.to_u64(), na, nh) }
+        return id
+    }
+    let id = t.free[kind][k - 1]
+    t.free[kind].truncate(k - 1)
+    t.v[id].live = true
+    t.v[id].mark = t.born
+    t.fresh += TAB_COST + t.v[id].arr.cap() * VAL_COST + t.v[id].nodes.len() * NODE_COST
+    if na != 0 { t.reserve(id.to_u64(), na, 0) }
+    id
 }
 
 /// Makes room for `na` array items and `nh` other keys in a new table.

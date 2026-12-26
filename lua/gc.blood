@@ -617,7 +617,7 @@ fn Vm.sweep(mut vm: Vm, most: u64) -> bool {
                     if vm.t.v[i].mark != m {
                         vm.t.v[i].reset()
                         if vm.t.packed { vm.t.v[i].bits |= T_PACKED }
-                        vm.t.free.push(i.to_u32())
+                        vm.t.free[kind_of(vm.t.v[i].nodes.len())].push(i.to_u32())
                     }
                 }
             },

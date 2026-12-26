@@ -26,21 +26,22 @@ pub const VM_HOT: i64 = 264
 pub const VM_CLOS: i64 = 288
 pub const VM_UPS: i64 = 312
 pub const VM_TABS: i64 = 336
+/// Five lists: `Tabs.free`.
 pub const VM_FREE_TABS: i64 = 360
-pub const VM_FRESH: i64 = 384
-pub const VM_LIMIT: i64 = 392
-pub const VM_BLACK: i64 = 404
-pub const VM_BORN: i64 = 405
-pub const VM_PHASE: i64 = 406
-pub const VM_JAT: i64 = 408
-pub const VM_FREE_CLOS: i64 = 432
-pub const VM_FREE_UPS: i64 = 456
-pub const VM_CUR: i64 = 480
-pub const VM_BASEMETA: i64 = 484
-pub const VM_DEPTH: i64 = 532
-pub const VM_THRS: i64 = 536
-pub const VM_RNG: i64 = 560
-pub const VM_AREA: i64 = 592
+pub const VM_FRESH: i64 = 480
+pub const VM_LIMIT: i64 = 488
+pub const VM_BLACK: i64 = 500
+pub const VM_BORN: i64 = 501
+pub const VM_PHASE: i64 = 502
+pub const VM_JAT: i64 = 504
+pub const VM_FREE_CLOS: i64 = 528
+pub const VM_FREE_UPS: i64 = 552
+pub const VM_CUR: i64 = 576
+pub const VM_BASEMETA: i64 = 580
+pub const VM_DEPTH: i64 = 628
+pub const VM_THRS: i64 = 632
+pub const VM_RNG: i64 = 656
+pub const VM_AREA: i64 = 688
 /// In `Vm.area`: not 0 if the current thread's `Thread.x` is an old copy of `Vm.x`, and the empty one that belongs there.
 /// It is another number each time that machine code starts switching: until it is 0 again nothing else has run.
 priv const VM_COPY: i64 = VM_AREA + 110 * 8
@@ -60,13 +61,13 @@ pub const JOINS: u64 = 147
 pub const SPOTS: u64 = 310
 /// In `Vm.area`: a node of no table, for a nil that is stored where nothing is.
 priv const NOWHERE: i64 = VM_AREA + 275 * 8
-pub const VM_CONT: i64 = 4096
-pub const VM_HITS: i64 = 4120
-pub const VM_SIDE: i64 = 4144
+pub const VM_CONT: i64 = 4192
+pub const VM_HITS: i64 = 4216
+pub const VM_SIDE: i64 = 4240
 /// The userdata, of 64 bytes each.
-pub const VM_UDS: i64 = 4192
-pub const VM_ENTS: i64 = 4216
-pub const VM_BLOB: i64 = 4240
+pub const VM_UDS: i64 = 4288
+pub const VM_ENTS: i64 = 4312
+pub const VM_BLOB: i64 = 4336
 pub const VM_DONE: i64 = 32
 /// The highest `rbp` and `r14` that leave room.
 pub const VM_STACK_LIMIT: i64 = 16
@@ -173,6 +174,7 @@ pub struct Jit {
     pub resume: u64
     pub special: u64
     pub give: u64
+    pub no_eq: u64
     pub close: u64
     pub capture: u64
     pub next: u64
@@ -205,7 +207,7 @@ pub struct Jit {
     pub t_flt: u64
 }
 
-pub fn Jit.new() -> Jit { Jit { off: false, used: 0, base: 0, heat: JIT_HEAT, enter: 0, exit: 0, chain: 0, place: 0, done: 0, chain_from: 0, resume: 0, special: 0, give: 0, close: 0, capture: 0, next: 0, random: 0, tausworthe: 0, paused: false, passes: 0, stale: false, resume_co: 0, packed: false, unpack: 0, pack: 0, modulo: 0, newer: false, loose: false, yield_co: 0, tested: 0, oper: 0, object: 0, t_int: 0, t_flt: 0 } }
+pub fn Jit.new() -> Jit { Jit { off: false, used: 0, base: 0, heat: JIT_HEAT, enter: 0, exit: 0, chain: 0, place: 0, done: 0, chain_from: 0, resume: 0, special: 0, give: 0, no_eq: 0, close: 0, capture: 0, next: 0, random: 0, tausworthe: 0, paused: false, passes: 0, stale: false, resume_co: 0, packed: false, unpack: 0, pack: 0, modulo: 0, newer: false, loose: false, yield_co: 0, tested: 0, oper: 0, object: 0, t_int: 0, t_flt: 0 } }
 
 /// Whether machine code has to follow Windows' rules for calls.
 priv fn win64() -> bool { std.os.target() is .Windows }
@@ -906,6 +908,26 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64, fmod: u64) -> Vec<u8> {
 
     g.oper = j.buf.len()
     j.oper_code(g, false, eq)
+    // Whether the tables rsi and r8 have no `__eq`: then the flags say zero. Changes rax, rcx and rdi.
+    g.no_eq = j.buf.len()
+    let second = j.label(); let none = j.label(); let found = j.label(); let end = j.label()
+    j.head_push(R13)
+    j.head_push(R15)
+    j.movi(R15, eq)
+    j.movi(R13, hash32(eq).to_u64())
+    j.movi(RDI, TAB.to_u64())
+    j.meta_node(RSI, RDI, second, found)
+    j.bind(second)
+    j.meta_node(R8, RDI, none, found)
+    j.bind(none)
+    j.rr(false, X_XOR, RAX, RAX)
+    j.jmp(end)
+    j.bind(found)
+    j.ri(false, X_OR, RAX, 1)
+    j.bind(end)
+    j.head_pop(R15)
+    j.head_pop(R13)
+    j.b(0xc3)
     g.object = j.buf.len()
     j.oper_code(g, true, eq)
     j.finish()
@@ -2096,7 +2118,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         lazy: [], made: [], lost: [], final: false, edges: [], raw: [], stops: [], early: false, cold: [], misses: []
     }
     for f in 0..12 { gen.libm[f] = vm.libm_at(f) }
-    for k in 0u32..18 { gen.helpers.push(Native.b_at(k)) }
+    for k in 0u32..20 { gen.helpers.push(Native.b_at(k)) }
     for i in 0..n { gen.code.push(vm.code[gen.first + i]); gen.redone.push(vm.code[gen.first + i]); gen.orig.push(i); gen.way_in.push(true); gen.call.push(0); gen.was.push(NO_VALUES) }
     // The function itself.
     gen.inl.push(Inl { up: 0, at: 0, a: 0, n: 0, want: 0, proto: p, first: gen.first, kb: 0, cl, exact: true, ups: [], tail: false, from: 0 })
@@ -4071,6 +4093,26 @@ priv fn Gen.cmp_regs(mut s: Gen, i: u64, a: u64, b: u64, cc: u8, fc: u8) {
         s.guard(b, FLT, mixed)
         s.j.jmp(floats)
         s.j.bind(mixed)
+        if s.may(a, STR) && s.may(b, STR) {
+            let no = s.j.label()
+            s.guard(a, STR, no)
+            s.guard(b, STR, no)
+            let sides: [(u64, i64); 2] = [(a, 1), (b, 3)]
+            for (r, at) in sides {
+                s.string_of(r)
+                s.j.ld(RAX, RCX, 0)
+                s.j.rm(true, X_ADD, RAX, RBX, VM_BLOB)
+                s.pass_r(at, RAX)
+                s.j.ldw(RAX, RCX, 8)
+                s.pass_r(at + 1, RAX)
+            }
+            s.helper(18)
+            s.j.mi(true, X_CMP, RBX, VM_AREA + CALL.to_i64() * 8, 0)
+            s.branch(i, cc)
+            let not = s.to(s.pc + 2)
+            s.j.jmp(not)
+            s.j.bind(no)
+        }
         s.exact(0, b)
         s.exact(1, a)
         s.j.r(0x66, false, 0x0f2e, 0, 1)
@@ -4112,10 +4154,17 @@ priv fn Gen.equal(mut s: Gen, i: u64, a: u64, b: u64) {
     s.int_rm(X_CMP, RCX, b)
     s.j.jcc(CC_E, yes)
     // Different tables and userdata may have `__eq`.
+    let objects = s.j.label()
     s.j.ri(false, X_CMP, RAX, TAB.to_i64())
-    s.leave(CC_E)
+    s.j.jcc(CC_E, objects)
     s.j.ri(false, X_CMP, RAX, UDATA.to_i64())
     s.leave(CC_E)
+    s.j.jmp(no)
+    s.j.bind(objects)
+    s.get(RSI, a)
+    s.get(R8, b)
+    s.shared_call(s.g.no_eq)
+    s.leave(CC_NE)
     s.j.jmp(no)
     s.j.bind(float)
     s.float_op(0xf2, 0x0f10, 0, a)
@@ -4817,7 +4866,7 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
         N_UNPACK => b == 2 && want <= 8 && (!tail || s.call[s.pc] == 0),
         N_INSERT => b == 3 && want == 0,
         N_PUT => b == 3 && (want == 0 || want == 1) && !tail,
-        N_REMOVE => b == 2 && (want == 0 || want == 1),
+        N_REMOVE => (b == 2 || b == 3) && (want == 0 || want == 1),
         N_SELECT => b != 1 && want == 1 && !tail,
         N_PCALL => b != 1 && !tail,
         k if is_bit(k) => want == 1 && bit_fits(k, b) && s.saw(a + 1).tag != UDATA,
@@ -5436,7 +5485,24 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.j.is_nil(packed, RSI, 1)
             s.leave(CC_E)
             s.j.bind(last)
-            if packed {
+            if b == 3 {
+                // From the middle: `loop_shift` moves what is behind it.
+                s.need(a + 2, INT)
+                s.get(RDX, a + 2)
+                s.j.ri(true, X_SUB, RDX, 1)
+                s.j.rr(true, X_CMP, RDX, RCX)
+                s.leave(CC_A)
+                s.pass_r(2, RDX)
+                s.pass_r(3, RCX)
+                s.j.stw(RAX, T_N, RCX)
+                s.j.ld(RAX, RAX, T_ARR)
+                s.pass_r(1, RAX)
+                s.pass_k(4, if packed { 8 } else { 16 })
+                s.helper(19)
+                s.j.ld(RCX, RBX, VM_AREA + CALL.to_i64() * 8)
+                if packed { s.j.far(0xe8, s.g.unpack) } else { s.j.ld(RDX, RBX, VM_AREA + (CALL.to_i64() + 1) * 8) }
+                if want == 1 { s.got(a) }
+            } else if packed {
                 s.j.stw(RAX, T_N, RCX)
                 s.j.ld(RCX, RSI, 0)
                 s.put_bits(RSI, 0, ~0)
@@ -6207,17 +6273,16 @@ priv fn Gen.new_table(mut s: Gen, i: u64, a: u64) {
     s.j.ld(RAX, RBX, VM_FRESH)
     s.j.rm(true, X_CMP, RAX, RBX, VM_LIMIT)
     s.leave(CC_A)
-    s.j.ld(RCX, RBX, VM_FREE_TABS + 8)
+    let free = VM_FREE_TABS + i_b(i).to_i64() * 24
+    s.j.ld(RCX, RBX, free + 8)
     s.j.ri(true, X_SUB, RCX, 1)
     s.leave(CC_B)
-    s.j.ld(RDX, RBX, VM_FREE_TABS)
+    s.j.ld(RDX, RBX, free)
     s.j.mx(0, false, 0x8b, RSI, RDX, RCX, 2)
     s.j.mov(RAX, RSI)
     s.j.table(RAX)
-    s.j.mi(true, X_CMP, RAX, T_NLEN, nh.to_i64())
-    s.leave(CC_NE)
     if na > 0 { s.j.mi(true, X_CMP, RAX, T_CAP, if s.g.packed { (na + 1) / 2 } else { na }.to_i64()); s.leave(CC_B) }
-    s.j.st(RBX, VM_FREE_TABS + 8, RCX)
+    s.j.st(RBX, free + 8, RCX)
     // The list buffer that came with the slot is in use again.
     s.j.ld(RCX, RAX, T_CAP)
     s.j.shift(true, 4, RCX, 4)
