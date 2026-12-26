@@ -1116,3 +1116,6 @@ va	10680	704
 [=:]	21630	716
 turns	9060	5700
 true	true
+tail __call	9018000
+tail __call frames	2500
+true	4203550

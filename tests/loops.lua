@@ -2184,3 +2184,24 @@ do -- string.find of one class or set, in compiled code
   print("turns", var("hello world 42", { "%d", "%s", "[lo]", "o w", "ld" }), var("hello world 42", { "wor", "%w" }))
   print(pcall(run, "abc", "[a", 1, 80) == false, pcall(run, "abc", "%", 1, 80) == false)
 end
+do -- a tail call of an object with `__call`, in compiled code
+  local P = { n = 0 } P.__index = P
+  setmetatable(P, { __call = function(c, o, ...) o.more = select("#", ...) return setmetatable(o, c) end })
+  local function mk(i) return P{ x = i } end
+  local function two(i) return P({ x = i }, i, i) end
+  local C = setmetatable({}, { __call = function(self, a, b) return (a or 0) + (b or 0) + (self == nil and 1 or 0) end })
+  local function add(a, b) return C(a, b) end
+  local s = 0
+  for i = 1, 3000 do
+    local o = mk(i)
+    s = s + o.x + two(i).more + add(i, 2) + (getmetatable(o) == P and 1 or 0)
+  end
+  print("tail __call", s)
+  local function who(i) local t = setmetatable({}, { __call = function(_, k) if k == 2500 then return debug.traceback("t"):match("in [^\n]*") ~= nil, k end return false, k end }) return t(i) end
+  local hits = 0
+  for i = 1, 3000 do local ok, k = who(i) if ok then hits = hits + k end end
+  print("tail __call frames", hits)
+  local function bad(i) local t = setmetatable({}, { __call = function(_, k) if k == 2900 then error("boom " .. k) end return k end }) return t(i) end
+  local sum = 0
+  print(pcall(function() for i = 1, 3000 do sum = sum + bad(i) end end) == false, sum)
+end

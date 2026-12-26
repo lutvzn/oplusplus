@@ -2573,11 +2573,18 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
             return
         }
     }
-    if (fun.tag == TAB || fun.tag == UDATA) && !tail {
+    if fun.tag == TAB || fun.tag == UDATA {
         let (m, rm) = vm.rec_method(fun, r, M_CALL)
         if m.is_nil() { vm.tr.stop("call of something else"); return }
         let all: Vec<u32> = [r]
         for x in 0..n { all.push(args[x]) }
+        if tail {
+            let l = vm.tr.levels[vm.tr.levels.len() - 1]
+            l.tail = true
+            l.ext = 1
+            vm.rec_enter(m, rm, all, l)
+            return
+        }
         vm.rec_enter(m, rm, all, Level { base: (o + a + 1).to_u32(), want, pc: f.pc, cl: 0, n: 0, tail: false, cont: C_CALL, cdst: 0, ext: 1, gap: 0 })
         return
     }
