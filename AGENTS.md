@@ -505,6 +505,13 @@ several ways), and goes on after `x*` and `x+` only where the character is that 
 
 All three steps together: 0.757 to 0.854 on the 81 programs (median 0.806 to 0.875), 1.05x on the 20 known ones, 1.00x on the 29 benchmarks.
 
+The check on 20 libraries that nobody had looked at (2026-12-26, measured once, `n1p` against `b9` and LuaJIT; programs in `out/goal/batches/final`): 0.802 to 0.879, median 0.843 to
+0.891, 1.10x as fast, against 1.13x on the 81. So general costs carry over to other code, unlike tuning for single programs (1.06x). 7 of the 20 are ahead of LuaJIT. Slowest: liluat 0.34 (and
+0.95x of before), lua-algorithms 0.45, lua-classy 0.54, cparser 0.70; not looked into. One, lua-template, did not run in either: `_ENV` was visible in the older modes, as the compiler
+calls the hidden place of the globals that. A program's own `_ENV` has another name now (`Comp.own_name`).
+
+`tests/fuzz.sh` gives each random program 2 GB: one of `mixed` adds to the list that it goes over, for ever. Without `LUAJIT` set, O++ is its own reference there, and three crashes count as "same".
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in
