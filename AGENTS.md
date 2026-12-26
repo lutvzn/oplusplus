@@ -420,6 +420,10 @@ made by a constructor, are slow: with 100 heaps a small program is 4 times LuaJI
 function leaves at the upvalue that differs on each call. Stopping loops from pasting it did not help, nor did its guard on the
 upvalue. `return unpack(t)` leaves machine code, and loops inside functions with `...` are not compiled (glue).
 
+Batch 5 (2026-12-26, 0.70 to 0.81). Only one thing: a tail call of an object with `__call`, as `return Class{ ... }`, stopped
+the recording of the loop around it (LOOP 444 to 103 ms). Left, not looked at further: `rawget` with a key that is no string
+(LOOP's way to find a superclass), lua-string 0.42x and HC 0.49x.
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in
