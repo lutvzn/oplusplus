@@ -242,3 +242,11 @@ do
   end
 end
 print("errors and nested calls are as in the reference")
+do -- a stack overflow is raised in the caller, at its call: that names the message handler
+  local o = { y = 1 }
+  function o:m(p) local w = self:m((0.5 // self.y)) return w end
+  local function g(n) local v = g(n + 1) return v end
+  local function h() local d = debug.getinfo(1, "n") print(d.name, d.namewhat) return "x" end
+  print(xpcall(function() return o:m(1) end, h))
+  print(xpcall(function() return g(1) end, h))
+end
