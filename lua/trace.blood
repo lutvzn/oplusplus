@@ -140,6 +140,8 @@ pub const IR_KEYED: u8 = 82
 pub const IR_CLEAR: u8 = 83
 /// A table that is really made, from a free one that has room for `k` >> 8 elements and just `k` & 255 nodes.
 pub const IR_MAKE: u8 = 84
+/// Upvalue `k & 0xffff` of closure `a` is number `k >> 32`, or with `k & 0x10000` it is open on slot `k >> 32` of the loop's frame.
+pub const IR_UPIS: u8 = 85
 
 @derive(Copy)
 pub struct Ins { pub op: u8, pub t: u8, pub a: u32, pub b: u32, pub k: u64, pub snap: u32 }
@@ -226,7 +228,7 @@ pub struct Trace {
 
 pub fn Trace.new() -> Trace { Trace { on: false, head: 0, base: 0, depth: 0, ir: [], last: [], prev: [], snaps: [], now: [], levels: [], pc: 0, open: 0, wait: 0, want: 0, why: "", loop_at: 0, from: 0, own: true, protos: [], inner: [], sure: [], ahead: (0, 0), floats: [], need: [], lost: NONE.to_u64(), old: false, mixed: false, nested: false, rounds: [], choice: 0, fixed: [], unit: 16, index: [], bounds: [], big: false, ask: VNIL, asks: (0, 0) } }
 
-priv fn guards(op: u8) -> bool { op == IR_MAKE || op == IR_FROM || op == IR_POP || op == IR_QUIET || op == IR_GONE || op == IR_CDATA || op == IR_TRUNC || op == IR_FITS || op == IR_SLOT || (op >= IR_LT && op <= IR_META) || op == IR_LOAD || op == IR_UP || op == IR_PROTO || op == IR_LOOP || op == IR_LINK || op == IR_PUSH || op == IR_CAP || op == IR_BOUND || op == IR_AMONG || op == IR_OFS || op == IR_THERE || op == IR_NODES || op == IR_WITHIN || op == IR_BASE || op == IR_DEPTH || op == IR_LEN || op == IR_SETUP || op == IR_FLOOR || op == IR_CEIL || op == IR_FIND || (op >= IR_STEP && op <= IR_KEY) }
+priv fn guards(op: u8) -> bool { op == IR_MAKE || op == IR_FROM || op == IR_POP || op == IR_QUIET || op == IR_GONE || op == IR_CDATA || op == IR_TRUNC || op == IR_FITS || op == IR_SLOT || (op >= IR_LT && op <= IR_META) || op == IR_LOAD || op == IR_UP || op == IR_PROTO || op == IR_UPIS || op == IR_LOOP || op == IR_LINK || op == IR_PUSH || op == IR_CAP || op == IR_BOUND || op == IR_AMONG || op == IR_OFS || op == IR_THERE || op == IR_NODES || op == IR_WITHIN || op == IR_BASE || op == IR_DEPTH || op == IR_LEN || op == IR_SETUP || op == IR_FLOOR || op == IR_CEIL || op == IR_FIND || (op >= IR_STEP && op <= IR_KEY) }
 
 fn Trace.stop(mut t: Trace, why: str) { if t.on { t.on = false; t.why = why.clone() } }
 
@@ -1559,7 +1561,11 @@ fn Vm.rec_cap(mut vm: Vm, f: Frame, n: u64) -> u32 {
     u
 }
 fn Vm.rec_up(mut vm: Vm, u: u32) -> u32 {
-    if vm.ups[u].fixed {
+    // In a function that loops know by its code alone, a variable of the loop's frame is another one for each such function,
+    // so its value is no constant, even if nothing assigns to it.
+    let anew = false
+    for l in vm.tr.levels { if vm.hot[vm.clos[l.cl].proto].flags & F_ANEW != 0 { anew = true } }
+    if vm.ups[u].fixed && !(anew && vm.ups[u].thr == vm.cur && vm.ups[u].idx.to_u64() >= vm.tr.base) {
         let v = vm.get_up(u)
         // Machine code keeps the value alive, which for a table could be seen.
         if (v.tag != TAB || v.bits == vm.globals.to_u64()) && v.tag != UDATA && v.tag != THR { vm.tr.fixed.push(u); return vm.tr.k(v) }
@@ -2121,6 +2127,47 @@ fn Vm.rec_c_call(mut vm: Vm, fun: Value, r: u32, at: u64, args: Vec<u32>, want: 
     x
 }
 
+/// `string.find` without patterns, of the strings in stack slots from `at` on: its results go to slot `to`.
+fn Vm.rec_find_text(mut vm: Vm, at: u64, args: Vec<u32>, to: u64, want: i32) needs { Native } {
+    let n = args.len()
+    let s = vm.at(at)
+    let p = vm.at(at + 1)
+    let plain = n == 4 && vm.at(at + 3).tag == TRUE
+    if p.tag != STR || (n >= 3 && vm.at(at + 2).tag != INT) || (n == 4 && !plain) || (!plain && !is_plain(vm.s.view(p.bits))) || want > 2 {
+        vm.tr.stop("built-in function $N_FIND")
+        return
+    }
+    let len = vm.s.len(s.bits)
+    let init = if n >= 3 { vm.at(at + 2).bits.to_i64() } else { 1 }
+    let from: u64 = if init > 0 { init.to_u64() - 1 } else if init == 0 || init < -(len.to_i64()) { 0 } else { (len.to_i64() + init).to_u64() }
+    let found = if from > len && !vm.mode.old { false } else {
+        let k = if from > len { len } else { from }
+        let m = vm.s.len(p.bits)
+        let q = std.bytes.find(vm.s.view(s.bits), k, len, vm.s.view(p.bits))
+        m == 0 || (q + m <= len && q != len)
+    }
+    let pool = vm.tr.k(Value.int(VM_ENTS - area(CALL)))
+    let start = if n >= 3 { args[2] } else { vm.tr.k(Value.int(1)) }
+    let flags = vm.tr.k(Value.int((if plain { 1 } else { 0 }) + (if vm.mode.old { 2 } else { 0 })))
+    let words = [pool, args[0], args[1], start, flags]
+    for i in 0..5 { let _ = vm.tr.emit(IR_CARG, 0, words[i], 0, i + 1) }
+    let y = vm.tr.emit(IR_CCALL, INT, 0, 0, Native.b_at(11))
+    let zero = vm.tr.k(Value.int(0))
+    if !vm.tr.on { return }
+    vm.rec_cmp(if found { IR_GT } else { IR_EQ }, y, zero, true)
+    let nil = vm.tr.k(VNIL)
+    let e = nil
+    if found && want == 2 {
+        let l = vm.rec_slen(args[1], p)
+        let past = vm.tr.emit(IR_ADD, INT, y, l, 0)
+        let less = vm.tr.k(Value.int(-1))
+        e = vm.tr.emit(IR_ADD, INT, past, less, 0)
+    }
+    for x in to..vm.tr.now.len() { vm.tr.now[x] = 0 }
+    if want > 0 { vm.tr.set(to, if found { y } else { nil }) }
+    if want > 1 { vm.tr.set(to + 1, e) }
+    vm.tr.open = 0
+}
 fn Vm.rec_slen(mut vm: Vm, r: u32, v: Value) -> u32 {
     if vm.tr.ir[r].op == IR_K { return vm.tr.k(Value.int(vm.s.len(v.bits).to_i64())) }
     vm.tr.emit(IR_SLEN, INT, r, 0, 0)
@@ -2385,6 +2432,10 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
                 else { let e = vm.rec_find(args[0], kr, key); v = vm.rec_load(e, y) }
             }
         }
+        if id == N_FIND && n >= 2 && n <= 4 && x.tag == STR && want >= 0 {
+            vm.rec_find_text(abs + a + 1, args, o + a, want)
+            return
+        }
         if n >= 1 && x.tag == STR {
             v = vm.rec_string(id, abs + a, args, want)
             if vm.tr.wait != 0 || !vm.tr.on { vm.tr.want = want; if vm.tr.wait != 0 { vm.tr.wait = (o + a).to_u32() + 1 }; return }
@@ -2459,7 +2510,18 @@ fn Vm.rec_enter(mut vm: Vm, fun: Value, r: u32, args: Vec<u32>, level: Level) {
     let again: u32 = if vm.clos[vm.x.frames[vm.tr.depth].cl].proto == p { 1 } else { 0 }
     for x in vm.tr.levels { if vm.clos[x.cl].proto == p { again += 1 } }
     if again > RECURSE + (if vm.tr.from != 0 { 1 } else { 0 }) { vm.tr.stop("recursion"); return }
-    if vm.protos[p].nups > 0 {
+    // A function that is made anew, say on each call of the one with the loop, has other upvalues each time, but where they are
+    // stays: fixed ones and those from further out are the same, and variables of the loop's frame are in the same slots.
+    if vm.protos[p].nups > 0 && vm.hot[p].flags & F_ANEW != 0 && vm.tr.ir[r].op != IR_K {
+        let _ = vm.tr.emit(IR_PROTO, 0, r, 0, p.to_u64())
+        for n in 0..vm.clos[fun.bits].up.len() {
+            let u = vm.clos[fun.bits].up[n]
+            let at = vm.ups[u].idx.to_u64()
+            let k = if vm.ups[u].thr == vm.cur && at >= vm.tr.base { (at - vm.tr.base) << 32 | 0x10000 } else { u.to_u64() << 32 }
+            let _ = vm.tr.emit(IR_UPIS, 0, r, 0, k | n)
+        }
+        vm.clos[fun.bits].traced = true
+    } else if vm.protos[p].nups > 0 {
         let c = vm.tr.k(fun)
         let _ = vm.tr.emit(IR_EQ, 0, r, c, 0)
         vm.clos[fun.bits].traced = true

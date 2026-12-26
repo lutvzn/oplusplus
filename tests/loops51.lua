@@ -1154,3 +1154,66 @@ print(check()) print(check(2 ^ 53 * 4)) print(check(9007199254740993))
 local t = {} for i = 1, 9 do t[i] = i end t[4] = nil table.insert(t, 2, "x") table.remove(t, 1) print(t[1], t[2], t[3], t[4], t[8], t[9])
 local q, s = {}, 0 for i = 1, 5000 do q[#q + 1] = i if i % 3 == 0 then s = s + table.remove(q, 1) * i end if i % 500 == 0 then collectgarbage() end end print(#q, s)
 end
+do -- closures made anew on each call of the function with the loop, which calls them
+  local total, scale = 0, 3
+  local function counter(start) local c = start return function(x) c = c + x return c end end
+  local function run(k, n, fixed)
+    local s, odd, name = 0, false, "r" .. k
+    local function add(i) s = s + i * scale + fixed odd = not odd return odd end
+    local function note(i) if add(i) then total = total + 1 end return #name end
+    local out = 0
+    for i = 1, n do out = out + note(i) end
+    local i = 0 while i < n do i = i + 1 add(i) end
+    return s, out
+  end
+  local h = {}
+  for k = 1, 80 do
+    if k == 40 then scale = 5 end
+    local a, b = run(k, 30 + k % 7 * 20, k % 4)
+    h[#h + 1] = a * 7 + b
+  end
+  print(total, table.concat(h, " "))
+  -- Other variables each time, and at times another function in the same place.
+  local fs = {} for k = 1, 60 do fs[k] = k % 13 == 0 and function(x) return -x end or counter(k) end
+  local r = 0
+  for round = 1, 4 do for k = 1, 60 do local f = fs[k] for i = 1, 70 do r = (r + f(i)) % 1000003 end end end
+  print(r)
+  if debug.upvaluejoin then
+    local function make(v) local n = v return function() n = n + 1 return n end end
+    local one, two, sum = make(0), make(1000000), 0
+    for k = 1, 60 do
+      if k == 30 then debug.upvaluejoin(one, 1, two, 1) end
+      local function get() return one() end
+      for i = 1, 70 do sum = sum + get() end
+    end
+    print(sum)
+  end
+end
+do -- `string.find` without patterns, in loops and in the functions that they call
+  local subjects = { "", "a", "abcabc", "City, \"q\" 12", "aaaab", "x%.y^$", "\0a\0b", ("ab"):rep(40) .. "c" }
+  local needles = { "", "a", "b", "ab", "abc", "\"", ", ", "c", "zz", "\0a", "aab", "%%", ".", "^", "a.c", "b$", "y^", "%a" }
+  local function one(s, p) local i = s:find(p) return i end
+  local function two(s, p) local i, j = s:find(p) return i, j end
+  local function from(s, p, k) local i, j = s:find(p, k) return i, j end
+  local function plain(s, p, k) local i, j = s:find(p, k, true) return i, j end
+  local out, h = {}, 0
+  local function add(...) for n = 1, select("#", ...) do h = (h * 31 + (select(n, ...) or -7)) % 1000003 end end
+  for round = 1, 3 do
+    for _, s in ipairs(subjects) do
+      for _, p in ipairs(needles) do
+        for n = 1, 40 do
+          add(one(s, p)) add(two(s, p)) add(plain(s, p, n % 25 - 12))
+          add(from(s, p, n % 25 - 12))
+          local i, j = s:find(p, n % 9 - 4, true) add(i, j)
+          if s:find(p, 1, true) then h = h + 1 end
+        end
+        out[#out + 1] = h
+      end
+    end
+    print(round, h, #out, table.concat(out, " ", #out - 20))
+  end
+  -- Another function called `find` in the same place, and arguments of other types.
+  local t = { find = function(_, p) return p .. "!" end }
+  for i = 1, 100 do h = h + #tostring(one(i % 2 == 0 and t or "xyz", "y")) + #tostring((one("1234321", tostring(i % 3)))) end
+  print(h)
+end

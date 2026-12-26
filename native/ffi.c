@@ -274,8 +274,29 @@ static void loop_tonumber(uint64_t *c) {
   double v; memcpy(&v, c, 8);
   c[4] = v != v || (c[6] && v == (double)(int64_t)v) ? 0 : c[5];
 }
+/* `string.find` of string `c[3]` in string `c[2]` from place `c[4]` on, without patterns: the start, or 0 if it is not there, and the end
+   in `c[2]`. -1 if the pattern has magic characters and `c[5]` has no 1. With a 2 in `c[5]` as in the old versions. */
+static void loop_find(uint64_t *c) {
+  Strs *s = (Strs *)((char *)c + (int64_t)c[1]);
+  const uint8_t *t = s->blob + s->ents[c[2]].off, *p = s->blob + s->ents[c[3]].off;
+  uint64_t n = s->ents[c[2]].len, m = s->ents[c[3]].len;
+  int64_t init = (int64_t)c[4];
+  c[0] = (uint64_t)-1;
+  if (!(c[5] & 1))
+    for (uint64_t i = 0; i < m; i++) if (p[i] && strchr("^$*+?.([%-", p[i])) return;
+  uint64_t at = init > 0 ? (uint64_t)init - 1 : init == 0 || init < -(int64_t)n ? 0 : n + (uint64_t)init;
+  c[0] = 0;
+  if (at > n) { if (!(c[5] & 2)) return; at = n; }
+  if (!m) { c[0] = at + 1; c[2] = at; return; }
+  for (; m <= n - at; at++) {
+    const uint8_t *q = memchr(t + at, p[0], n - at - m + 1);
+    if (!q) return;
+    at = (uint64_t)(q - t);
+    if (!memcmp(q, p, m)) { c[0] = at + 1; c[2] = at + m; return; }
+  }
+}
 uint64_t opp_b_at(uint32_t which) {
-  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text, loop_num, loop_join, loop_rep, loop_key, loop_case, loop_tonumber };
+  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text, loop_num, loop_join, loop_rep, loop_key, loop_case, loop_tonumber, loop_find };
   return (uint64_t)(uintptr_t)all[which];
 }
 

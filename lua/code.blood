@@ -138,6 +138,8 @@ pub const F_SPLIT: u8 = 4
 pub const F_OLD: u8 = 8
 /// `jit.off` says to leave the function to the interpreter.
 pub const F_SLOW: u8 = 16
+/// Loops found another closure of this code where they had recorded one: they go by the code, not the closure.
+pub const F_ANEW: u8 = 32
 
 pub struct Func {
     pub p: Body

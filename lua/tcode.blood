@@ -237,7 +237,7 @@ fn Trace.share(mut t: Trace) {
         let x = t.ir[i]
         let pure = x.op <= IR_FLOAT || x.op == IR_NODE || x.op == IR_ELEM || (x.op >= IR_SQRT && x.op <= IR_IDIV) || x.op == IR_ARR || x.op == IR_ALEN ||
             (x.op >= IR_NODES && x.op <= IR_BYTE) || x.op == IR_BIT
-        let rare = x.op == IR_CAP || x.op == IR_PROTO || x.op == IR_META || x.op == IR_UP || x.op == IR_NODE || x.op == IR_NODES || x.op == IR_BOUND ||
+        let rare = x.op == IR_CAP || x.op == IR_PROTO || x.op == IR_UPIS || x.op == IR_META || x.op == IR_UP || x.op == IR_NODE || x.op == IR_NODES || x.op == IR_BOUND ||
             x.op == IR_WITHIN || x.op == IR_AMONG || x.op == IR_THERE || x.op == IR_BASE || x.op == IR_FITS || x.op == IR_OFS || x.op == IR_LEN ||
             (x.op == IR_LOAD && x.t.to_u32() == INT) || x.op == IR_ADD || x.op == IR_SUB || x.op == IR_MUL
         if x.snap == NONE { if !pure && !rare { first = NONE } }
@@ -359,7 +359,7 @@ priv fn has_place(x: Ins) -> bool {
     match x.op {
         IR_SLOT | IR_LOAD | IR_UP => x.t.to_u32() != NIL && x.t.to_u32() != TRUE && x.t.to_u32() != FALSE
         IR_ADD | IR_SUB | IR_MUL | IR_DIV | IR_MOD | IR_FLOAT => true
-        _ => x.op >= IR_ELEM && x.op != IR_LINK && x.op != IR_FROM && x.op != IR_POP && x.op != IR_BOUND && x.op != IR_AMONG && x.op != IR_FITS && x.op != IR_GONE && x.op != IR_KEYED && x.op != IR_CLEAR && x.op != IR_THERE && x.op != IR_ELEM && x.op != IR_WITHIN && x.op != IR_SPAN && x.op != IR_SNEW && x.op != IR_CNEW && x.op != IR_POKE && x.op != IR_CARG && x.op != IR_QUIET && (x.op != IR_CCALL || x.t.to_u32() != NIL) && x.op != IR_BASE && x.op != IR_DEPTH && x.op != IR_NOMORE && x.op != IR_HERE && x.op != IR_BACK
+        _ => x.op >= IR_ELEM && x.op != IR_LINK && x.op != IR_FROM && x.op != IR_POP && x.op != IR_BOUND && x.op != IR_AMONG && x.op != IR_FITS && x.op != IR_GONE && x.op != IR_UPIS && x.op != IR_KEYED && x.op != IR_CLEAR && x.op != IR_THERE && x.op != IR_ELEM && x.op != IR_WITHIN && x.op != IR_SPAN && x.op != IR_SNEW && x.op != IR_CNEW && x.op != IR_POKE && x.op != IR_CARG && x.op != IR_QUIET && (x.op != IR_CCALL || x.t.to_u32() != NIL) && x.op != IR_BASE && x.op != IR_DEPTH && x.op != IR_NOMORE && x.op != IR_HERE && x.op != IR_BACK
     }
 }
 
@@ -1624,6 +1624,30 @@ priv fn Out.one(mut o: Out, i: u64) {
             o.j.mi(false, X_CMP, RAX, 24, x.k.to_i64())
             o.leave(CC_NE, x.snap)
         }
+        IR_UPIS => {
+            let c = o.gpr(x.a, RAX)
+            if c != RAX { o.j.mov(RAX, c) }
+            o.j.shift(true, 4, RAX, 5)
+            o.j.rm(true, X_ADD, RAX, RBX, VM_CLOS)
+            o.j.ld(RAX, RAX, 0)
+            let n = (x.k & 0xffff).to_i64() * 4
+            let v = x.k >> 32
+            if x.k & 0x10000 == 0 { o.j.mi(false, X_CMP, RAX, n, v.to_i64()); o.leave(CC_NE, x.snap) }
+            else {
+                o.j.ldw(RAX, RAX, n)
+                o.j.shift(true, 4, RAX, 5)
+                o.j.rm(true, X_ADD, RAX, RBX, VM_UPS)
+                o.j.ldw(RCX, RBX, VM_CUR)
+                o.j.rm(false, X_CMP, RCX, RAX, 20)
+                o.leave(CC_NE, x.snap)
+                o.j.ldw(RCX, RAX, 16)
+                o.j.shift(true, 4, RCX, 4)
+                o.j.rm(true, X_ADD, RCX, RBX, VM_STK)
+                o.j.lea(RDX, RBP, slot_at(v))
+                o.j.rr(true, X_CMP, RCX, RDX)
+                o.leave(CC_NE, x.snap)
+            }
+        }
         // What never gets made.
         _ => {}
     }
@@ -1793,6 +1817,10 @@ pub fn Vm.trace_side(mut vm: Vm, i: u32, fi: u64) needs { Native } {
     let past = (guard == IR_BOUND || guard == IR_WITHIN) && vm.traces[t].ir[vm.traces[t].snaps[s].at].k == 1
     let other = past || guard == IR_CAP || (guard == IR_EQ && vm.traces[t].ir[rhs].op == IR_K && vm.traces[t].ir[rhs].t.to_u32() == FN)
     if past { vm.traces[t].past = true }
+    if guard == IR_EQ && other && vm.traces[t].ir[rhs].op == IR_K && vm.traces[t].ir[rhs].t.to_u32() == FN {
+        let p = vm.clos[vm.traces[t].ir[rhs].k].proto
+        if p < NATIVE { vm.hot[p].flags |= F_ANEW }
+    }
     if vm.traces[t].hoped(s.to_u64()) { vm.go_wide(t, fi); return }
     let now_mixed = guard == IR_LOAD && (ty == INT || ty == FLT) && vm.mode.old && vm.mix(t, s.to_u64())
     if now_mixed && vm.traces[t].root && !vm.traces[t].old && vm.versions(vm.traces[t].head) < 10 {
