@@ -452,6 +452,14 @@ the rest of the function ran in the interpreter: it now steps over one more inst
 now writes for strings without control characters. Left: date 0.47 (`gsub`, `find`, `unpack`, and `(n > 0 and floor or ceil)(n)`), stateful
 0.51, hump 0.63 (collections; `math.max` of an integer and a float is not recorded).
 
+Batch 9, the last (one library, luapower's heap: 0.18 to 0.33, left). Its heap of C structs took 44 times LuaJIT's time: `t[i] = t[j]`
+went through the FFI's Lua code, and no loop with it was compiled. The engine and loops copy the bytes now (433 to 135 ms for that part,
+LuaJIT 10). Left: the loop leaves 120,000 times at ways out that have to make references to structs, which never get code of their own;
+compiled functions read C struct fields through the interpreter; and a compiled function does not expect the closures that each heap
+has of its own. Tried without gain: trying side paths again that failed at a `return`, and side paths that return to a caller that
+wants another number of results. Also seen: two anonymous structs declared by the same text are one type here and two in LuaJIT, as
+the FFI keeps the types that it has parsed.
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in
