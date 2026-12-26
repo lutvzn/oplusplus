@@ -688,6 +688,20 @@ priv fn few_digits(x0: f64) -> bool {
     }
     false
 }
+/// Whether the `n` values from stack slot `at` on are a format with nothing but `%s` and plain text, and strings for it.
+fn Vm.only_strings_fit(vm: Vm, at: u64, n: u64) -> bool {
+    for i in 0..n { if vm.at(at + i).tag != STR { return false } }
+    let text = vm.s.view(vm.at(at).bits)
+    let used: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        if text[i] != 37 { i += 1; continue }
+        if i + 1 == text.len() || text[i + 1] != 115 { return false }
+        used += 1
+        i += 2
+    }
+    used < n
+}
 /// The values `rs` joined, which are `vs` now. For a collection or more memory the interpreter does it again.
 fn Vm.rec_join(mut vm: Vm, vs: Vec<Value>, rs: Vec<u32>) -> u32 needs { Native } {
     let parts = false
@@ -2479,6 +2493,17 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
             let words = [tabs, list, sep, pool]
             for i in 0..4 { let _ = vm.tr.emit(IR_CARG, 0, words[i], 0, i + 1) }
             v = vm.tr.emit(IR_CCALL, STR, 0, 0, Native.b_at(12))
+            let zero = vm.tr.k(Value.int(0))
+            if vm.tr.on { let _ = vm.tr.emit(IR_NE, INT, v, zero, NO_TEXT) }
+        }
+        // Strings put where `%s` is, which makes it a join.
+        if id == N_FORMAT && n >= 1 && n <= 5 && x.tag == STR && vm.only_strings_fit(abs + a + 1, n) {
+            let pool = vm.tr.k(Value.int(VM_ENTS - area(CALL)))
+            let count = vm.tr.k(Value.int(n.to_i64() - 1))
+            let words: Vec<u32> = [pool, count]
+            for i in 0..n { words.push(vm.rec_made(args[i])) }
+            for i in 0..words.len() { let _ = vm.tr.emit(IR_CARG, 0, words[i], 0, i + 1) }
+            v = vm.tr.emit(IR_CCALL, STR, 0, 0, Native.b_at(13))
             let zero = vm.tr.k(Value.int(0))
             if vm.tr.on { let _ = vm.tr.emit(IR_NE, INT, v, zero, NO_TEXT) }
         }

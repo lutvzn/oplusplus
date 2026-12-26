@@ -318,8 +318,32 @@ static void loop_concat(uint64_t *c) {
   if (end - s->end > 0x7fffffff) return;
   c[0] = text_id(s, s->blob + s->end, end - s->end);
 }
+/* `string.format(c[3], ...)` with the `c[2]` strings from `c[4]` on, for a format with nothing but text and `%s`; else 0, and when
+   there is no room. The pool is `c[1]` bytes from `c`. */
+static void loop_format(uint64_t *c) {
+  Strs *s = (Strs *)((char *)c + (int64_t)c[1]);
+  uint64_t end = s->end, used = 0, at = s->ents[c[3]].off, stop = at + s->ents[c[3]].len;
+  c[0] = 0;
+  while (at < stop) {
+    const uint8_t *p = s->blob + at, *q = memchr(p, '%', stop - at);
+    uint64_t len = q ? (uint64_t)(q - p) : stop - at;
+    if (s->room - end < len) return;
+    if (len) memcpy(s->blob + end, p, len);
+    end += len;
+    at += len;
+    if (!q) break;
+    if (at + 1 == stop || s->blob[at + 1] != 's' || used == c[2]) return;
+    uint64_t id = c[4 + used++], more = s->ents[id].len;
+    if (s->room - end < more) return;
+    if (more) memcpy(s->blob + end, s->blob + s->ents[id].off, more);
+    end += more;
+    at += 2;
+  }
+  if (end - s->end > 0x7fffffff) return;
+  c[0] = text_id(s, s->blob + s->end, end - s->end);
+}
 uint64_t opp_b_at(uint32_t which) {
-  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text, loop_num, loop_join, loop_rep, loop_key, loop_case, loop_tonumber, loop_find, loop_concat };
+  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text, loop_num, loop_join, loop_rep, loop_key, loop_case, loop_tonumber, loop_find, loop_concat, loop_format };
   return (uint64_t)(uintptr_t)all[which];
 }
 

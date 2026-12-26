@@ -696,3 +696,59 @@ number
 100	100	200	199
 300:-1,-2,-3,-4,-5,-6,-7,-8,-9,-10,-11,-12
 1 8954752 37694986631773904 37694986631773904 8865352
+%s	true	0	
+<%s|%s>	true	3	<|>
+%s expects an array	true	17	 expects an array
+none	true	4	none
+	true	0	
+%s%s	true	0	
+%%s %s	true	3	%s 
+%d/%s	true	2	1/
+%5s	true	5	     
+%-5s|	true	6	     |
+%s %q	true	3	 ""
+method expects an array7
+method expects an array14
+%s	true	0	
+<%s|%s>	true	3	<|>
+%s expects an array	true	17	 expects an array
+none	true	4	none
+	true	0	
+%s%s	true	0	
+%%s %s	true	3	%s 
+%d/%s	true	3	21/
+%5s	true	5	     
+%-5s|	true	6	     |
+%s %q	true	3	 ""
+method expects an array21
+method expects an array28
+method expects an array35
+%s	true	0	
+<%s|%s>	true	3	<|>
+%s expects an array	true	17	 expects an array
+none	true	4	none
+	true	0	
+%s%s	true	0	
+%%s %s	true	3	%s 
+%d/%s	true	3	41/
+%5s	true	5	     
+%-5s|	true	6	     |
+%s %q	true	3	 ""
+method expects an array42
+method expects an array49
+method expects an array56
+%s	true	0	
+<%s|%s>	true	3	<|>
+%s expects an array	true	17	 expects an array
+none	true	4	none
+	true	0	
+%s%s	true	0	
+%%s %s	true	3	%s 
+%d/%s	true	3	61/
+%5s	true	5	     
+%-5s|	true	6	     |
+%s %q	true	3	 ""
+method expects an array63
+method expects an array70
+method expects an array77
+format done

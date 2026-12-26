@@ -1529,3 +1529,34 @@ do -- a sum that needs no look, among sums that go round and do, is not given on
   end
   print(("%.0f %.0f %.0f %.0f %.0f"):format(f(300, 0xffffffff, 9007199254740993, 9007199254740993, 1)))
 end
+do -- string.format with nothing but %s and strings is made in compiled code; everything else as before
+  local format = string.format
+  local big = ("x"):rep(5000)
+  local function check(cond, msg) assert(cond, msg) return true end
+  local function one(f, a, b) return format(f, a, b) end
+  local function loop(f, a, b, n) local r = "" for i = 1, n do r = format(f, a, b) end return r end
+  local fmts = { "%s", "<%s|%s>", "%s expects an array", "none", "", "%s%s", "%%s %s", "%d/%s", "%5s", "%-5s|", "%s %q" }
+  local args = { { "a", "b" }, { "", "" }, { big, "y" }, { "1", "2" } }
+  for r = 1, 80 do
+    for _, f in ipairs(fmts) do
+      local v = args[r % #args + 1]
+      local a, b = v[1], v[2]
+      if f == "%d/%s" then a = r end
+      local ok1, x = pcall(one, f, a, b)
+      local ok2, y = pcall(loop, f, a, b, 30)
+      check(ok1 == ok2 and (not ok1 or x == y), format("differs for %s", f))
+      if r % 20 == 1 then print(f, ok1, ok1 and #x, ok1 and x:sub(1, 20)) end
+    end
+    local ok, e = pcall(check, r % 7 ~= 0, format("%s expects %s", "method", "an array" .. r))
+    if r % 7 == 0 then print((tostring(e):match("method.*"))) end
+    for i = 1, 40 do
+      assert(format("<%s>", "k" .. i) == "<k" .. i .. ">")
+      assert(format("%s,%s", i, "z") == i .. ",z")
+      assert(format("%s", i + 0.5) == i .. ".5" and format("%s", nil) == "nil" and format("%s", true) == "true")
+    end
+    local t = setmetatable({}, { __tostring = function() return "T" .. r end })
+    assert(format("%s", t) == "T" .. r and format("%s-%s", "a", t) == "a-T" .. r)
+    assert(not pcall(one, "%s %s %s", "a", "b"))
+  end
+  print "format done"
+end

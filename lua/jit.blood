@@ -1588,6 +1588,7 @@ priv fn single(id: u32, b: u64) -> bool {
         N_TYPE | N_GETMETATABLE | N_CHAR | N_TOSTRING | N_TONUMBER | N_UPPER | N_LOWER => b == 2,
         N_FMOD | N_RAWGET | N_REP => b == 3,
         N_SUB => b == 3 || b == 4,
+        N_FORMAT => b >= 2 && b <= 6,
         _ => false,
     }
 }
@@ -2029,7 +2030,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         lazy: [], made: [], lost: [], final: false, edges: [], raw: [], stops: [], early: false, cold: [], misses: []
     }
     for f in 0..12 { gen.libm[f] = vm.libm_at(f) }
-    for k in 0u32..12 { gen.helpers.push(Native.b_at(k)) }
+    for k in 0u32..14 { gen.helpers.push(Native.b_at(k)) }
     for i in 0..n { gen.code.push(vm.code[gen.first + i]); gen.redone.push(vm.code[gen.first + i]); gen.orig.push(i); gen.way_in.push(true); gen.call.push(0); gen.was.push(NO_VALUES) }
     // The function itself.
     gen.inl.push(Inl { up: 0, at: 0, a: 0, n: 0, want: 0, proto: p, first: gen.first, kb: 0, cl, exact: true, ups: [], tail: false, from: 0 })
@@ -2332,7 +2333,7 @@ priv fn inline_id(name: [u8]) -> u32 {
     else if name == b"pairs" { N_PAIRS } else if name == b"ipairs" { N_EACH } else if name == b"assert" { N_ASSERT } else if name == b"type" { N_TYPE }
     else if name == b"put" { N_PUT } else if name == b"tostring" { N_TOSTRING } else if name == b"tonumber" { N_TONUMBER }
     else if name == b"char" { N_CHAR } else if name == b"rep" { N_REP } else if name == b"upper" { N_UPPER } else if name == b"lower" { N_LOWER }
-    else if name == b"getmetatable" { N_GETMETATABLE } else if name == b"rawget" { N_RAWGET } else if name == b"find" { N_FIND }
+    else if name == b"getmetatable" { N_GETMETATABLE } else if name == b"rawget" { N_RAWGET } else if name == b"find" { N_FIND } else if name == b"format" { N_FORMAT }
     else { NONE }
 }
 
@@ -4581,6 +4582,7 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
         N_TYPE | N_GETMETATABLE | N_CHAR | N_TOSTRING | N_TONUMBER | N_UPPER | N_LOWER => b == 2 && want == 1,
         N_RAWGET | N_REP => b == 3 && want == 1,
         N_FIND => b >= 3 && b <= 5 && (want == 1 || want == 2) && !tail,
+        N_FORMAT => b >= 2 && b <= 6 && want == 1,
         N_INSERT => b == 3 && want == 0,
         N_PUT => b == 3 && (want == 0 || want == 1) && !tail,
         N_REMOVE => b == 2 && (want == 0 || want == 1),
@@ -4928,6 +4930,14 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.j.bind(none)
             for r in 0..want.to_u64() { s.j.stwi(RBP, rt(a + r), NIL.to_i64()) }
             s.j.bind(done)
+        }
+        N_FORMAT => {
+            // Only strings put where `%s` is: any other format leaves.
+            for i in 1..b { s.need(a + i, STR); s.get(RAX, a + i); s.pass_r(2 + i.to_i64(), RAX) }
+            s.pass_k(2, b.to_i64() - 2)
+            s.pass_k(1, VM_ENTS - VM_AREA - CALL.to_i64() * 8)
+            s.helper(13)
+            s.made_text(a)
         }
         N_REP | N_UPPER | N_LOWER => {
             s.need(a + 1, STR)
