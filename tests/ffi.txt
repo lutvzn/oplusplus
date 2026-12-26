@@ -433,3 +433,6 @@ false	tests/ffi.lua:272: attempt to perform arithmetic on 'unsigned char [64]' a
 915000	3	-4	-4	3	false	tests/ffi.lua:283: attempt to write to constant location
 22000	abcdefgh012345      abcdefgh012345      abcdefgh012345      	abcdefgh012345      abcdefghop
 xy
+21151812	3	true	117901063
+false	tests/ffi.lua:323: cannot convert 'const void *' to 'unsigned char *'
+false	tests/ffi.lua:324: cannot convert 'int *' to 'unsigned char *'

@@ -304,3 +304,22 @@ do
   for i = 1, 100 do ffi.copy(buf, "xy", i < 90 and 2 or 3) end
   print(ffi.string(buf))
 end
+
+-- `void *` as any pointer, and arrays of a fixed length, in loops too.
+do
+  local raw = ffi.new("unsigned char[64]", 7)
+  local vp = ffi.cast("void *", raw)
+  local P = ffi.typeof("struct { unsigned char *a; const int *b; void *c; int n; }")
+  local b = P(vp, ffi.cast("void *", raw), ffi.cast("void *", raw), 3)
+  local t = 0
+  for i = 1, 3000 do
+    b.a = vp; b.b = vp
+    local q = P(vp, nil, nil, i)
+    local x, y, z = ffi.new("int32_t[1]", i * 1.5), ffi.new("double[3]", i + 0.25), ffi.new("uint8_t[2]", 300 + i)
+    local w = ffi.new("int16_t[4]")
+    t = t + b.a[1] + q.a[2] + q.n + x[0] + y[0] + y[2] + z[0] + z[1] + w[3] + ffi.sizeof(x) + ffi.sizeof(y)
+  end
+  print(t, b.n, b.a == raw, b.b[0])
+  print(pcall(function() b.a = ffi.cast("const void *", raw) end))
+  print(pcall(function() b.a = ffi.cast("int *", raw) end))
+end

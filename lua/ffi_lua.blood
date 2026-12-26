@@ -42,10 +42,13 @@ local function access(t)
     local c = r.child
     local b = c.raw.kind == "enum" and c.raw.base or c.raw
     if c.const and (b.kind == "void" or b.kind == "num" and b.size == 1 and not b.bool) then t[12] = true end
+    if c.raw.kind == "void" and not c.const and not c.volatile then t[22] = true end
   end
   if (r.kind == "ptr" and s == t or r.kind == "array") and r.child.raw.size then
     t[1], t[3] = code(r.child, r.child.raw.size)
     if r.kind == "ptr" and s == r and r.child.raw.size > 0 then t[7] = r.child.raw.size end
+    local c = r.child.raw
+    if r.kind == "array" and s == t and r.size and not r.vla and c.kind == "num" and c.pk and not c.bool then t[23] = r.size end
     -- In a sum an array is a pointer to its first element.
     if r.kind == "array" and r.child.raw.size > 0 then t[7], t[20] = r.child.raw.size, ptr(r.child) end
   end

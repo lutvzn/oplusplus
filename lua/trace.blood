@@ -2055,7 +2055,7 @@ fn Vm.rec_poke(mut vm: Vm, v: Value, r: u32, key: Value, kr: u32, x: Value, rx0:
     let (at, d) = vm.rec_spot(s, v, r, key, kr)
     if !vm.tr.on { return }
     if s.how == 1 && x.tag == UDATA {
-        if vm.uds[x.bits].meta != s.ty { vm.tr.stop("store of other C data"); return }
+        if !vm.fits_pointer(x, s.ty) { vm.tr.stop("store of other C data"); return }
         rx = vm.rec_data(x, rx)
     } else if vm.takes_low_bits(s, x) { rx = vm.rec_data(x, rx) }
     else if !x.is_num() || (s.how == 1 && vm.t.v[s.ty].get_int(6).tag != INT) { vm.tr.stop("store of something else"); return }

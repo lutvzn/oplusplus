@@ -386,6 +386,10 @@ priv const C_STEPS: i64 = 7
 priv const C_DECAY: i64 = 20
 /// For a struct or a pointer to one: its `static const` names with their numbers.
 priv const C_CONSTS: i64 = 21
+/// Set for `void *`, which converts to any pointer.
+priv const C_VOIDP: i64 = 22
+/// For an array of numbers of a fixed length: its size.
+priv const C_FLAT: i64 = 23
 /// A function's result and parameters, a letter each; the parameters' types, and the result's.
 priv const C_SIGNATURE: i64 = 8
 priv const C_PARAMS: i64 = 9
@@ -469,13 +473,20 @@ priv fn Vm.c_made(mut vm: Vm) needs { Sys } fails { Throw } {
 /// Whether `x` is a 64-bit integer and `s` a smaller or equal whole number, which takes its low bits.
 pub fn Vm.takes_low_bits(vm: Vm, s: Spot, x: Value) -> bool { s.how == 0 && s.kind <= 7 && s.kind != M_BOOL && vm.wide_type(x) != 0 }
 
+/// Whether C data `x` may be kept where a pointer of type `ty` is, as it is.
+pub fn Vm.fits_pointer(vm: Vm, x: Value, ty: u32) -> bool {
+    if !vm.is_cdata(x) { return false }
+    let from = vm.uds[x.bits].meta
+    from == ty || (vm.t.v[from].get_int(C_VOIDP).tag == TRUE && vm.t.v[ty].get_int(C_POINTER).tag == TRUE)
+}
+
 /// `v[key] = x`, the same way.
 pub fn Vm.c_store(mut vm: Vm, v: Value, key: Value, x: Value) -> bool needs { Native } {
     let s = match vm.spot(v, key) { .Some(q) => q, .None => { return false } }
     if s.fixed || s.how == 2 { return false }
     let bits: u64 = 0
     if x.is_num() && s.kind != M_BOOL && (s.how == 0 || (vm.t.v[s.ty].get_int(C_WIDE_INT).tag == INT && (x.tag == INT || std.f64.abs(to_float(x)) < 9.0e18))) { bits = to_mem(x, s.kind) }
-    else if s.how == 1 && vm.is_cdata(x) && vm.uds[x.bits].meta == s.ty { bits = vm.uds[x.bits].data }
+    else if s.how == 1 && vm.fits_pointer(x, s.ty) { bits = vm.uds[x.bits].data }
     else if vm.takes_low_bits(s, x) { bits = vm.uds[x.bits].data }
     else { return false }
     let at = vm.spot_at(s, v, key)
@@ -751,6 +762,21 @@ fn Vm.c_block(mut vm: Vm, t: u32, f: u32) -> Value needs { Native } {
     vm.uds[v.bits].size = if at == 0 { 0 } else { std.num.max(n, 1) }
     v
 }
+/// An array of numbers of `n` bytes and type `t`: zeros, or all of them the number in `a`.
+fn Vm.c_array(mut vm: Vm, t: u32, n: u64, a: Args) -> Value needs { Sys } fails { Throw } {
+    let code = vm.t.v[t].get_int(C_ITEM).bits
+    let (kind, step) = ((code & 255).to_u32(), code >> 16)
+    if code >> 8 & 15 != 0 || (a.n == 1 && !vm.arg(a, 1).is_num()) { return VNIL }
+    vm.c_tidy()
+    vm.fits(n, vm.x.top)?
+    let at = Native.f_new(n, step)
+    if at == 0 { fail vm.error("not enough memory") }
+    let v = vm.new_udata(UD_CDATA, at, t)
+    vm.t.fresh += n
+    vm.uds[v.bits].size = std.num.max(n, 1)
+    if a.n == 1 { let bits = to_mem(vm.arg(a, 1), kind); for i in 0..n / step { Native.f_poke(at + i * step, kind, bits) } }
+    v
+}
 /// New data of type `t` with the values in `a`, or nil.
 fn Vm.c_make(mut vm: Vm, t: u32, a: Args) -> Value needs { Sys } fails { Throw } {
     // A string where a `const char*` or the like is wanted.
@@ -770,21 +796,25 @@ fn Vm.c_make(mut vm: Vm, t: u32, a: Args) -> Value needs { Sys } fails { Throw }
         }
         return vm.new_udata(UD_CDATA, cut(x, small), t)
     }
+    let flat = vm.t.v[t].get_int(C_FLAT)
+    if flat.tag == INT && a.n <= 1 { return vm.c_array(t, flat.bits, a)? }
     let (plan, f) = vm.plan_of(t)
     if plan == 0 || a.n > 8 { return VNIL }
     let spots: [u64; 8] = [0; 8]
     for i in 0..a.n {
         let v = vm.arg(a, i + 1)
         let name = vm.t.v[plan].get_int(i.to_i64() + 1)
-        if name.tag != STR || !v.is_num() { return VNIL }
+        if name.tag != STR { return VNIL }
         spots[i] = vm.t.v[f].get_str(name.bits).bits
-        if spots[i] >> 8 & 15 != 0 || spots[i] & 255 == M_BOOL.to_u64() { return VNIL }
+        if v.tag == UDATA {
+            if spots[i] >> 8 & 15 != 1 || !vm.fits_pointer(v, vm.t.v[vm.t.v[t].get_int(C_FIELD_TYPES).bits].get_str(name.bits).bits.to_u32()) { return VNIL }
+        } else if !v.is_num() || spots[i] >> 8 & 15 != 0 || spots[i] & 255 == M_BOOL.to_u64() { return VNIL }
     }
     vm.c_tidy()
     vm.fits(vm.t.v[f].get_int(S_SIZE).bits, vm.x.top)?
     let r = vm.c_block(t, f)
     if vm.uds[r.bits].data == 0 { fail vm.error("not enough memory") }
-    for i in 0..a.n { let kind = (spots[i] & 255).to_u32(); Native.f_poke(vm.uds[r.bits].data + (spots[i] >> 16), kind, to_mem(vm.arg(a, i + 1), kind)) }
+    for i in 0..a.n { let kind = (spots[i] & 255).to_u32(); Native.f_poke(vm.uds[r.bits].data + (spots[i] >> 16), kind, if vm.arg(a, i + 1).tag == UDATA { vm.uds[vm.arg(a, i + 1).bits].data } else { to_mem(vm.arg(a, i + 1), kind) }) }
     r
 }
 /// Pointer of type `t` to C's copy of string `id`.
