@@ -1764,3 +1764,32 @@ for round = 1, 3 do
   print(round, h)
 end
 end
+
+-- The iterator of `ipairs` called by hand in a loop, and `unpack` in a tail call.
+do
+local unpack = unpack or table.unpack
+local gen = ipairs({})
+local function step(t, i) return gen(t, i) end
+local function last(t) return unpack(t) end
+local lists = { {1,2,3}, {"a"}, {}, {2.5, 3.5, 4.5, 5.5}, {1,2,3,4,5,6,7,8,9,10}, setmetatable({4,5},{}), {[1]=1,[2]=2,x=3} }
+for round = 1, 3 do
+  for li = 1, #lists do
+    local t = lists[li]
+    local r = {}
+    for j = 1, 300 do
+      local i = j % 12
+      if j == 150 and li == 1 then t[4] = 4 end
+      if j == 200 and li == 1 then t[2] = nil end
+      if j == 250 and li == 1 then t[2] = 9 end
+      local a, b = step(t, i)
+      local c = gen(t, i + 0.0)
+      local n = select("#", step(t, i))
+      local x, y = last(t)
+      r[#r+1] = tostring(a) .. tostring(b) .. tostring(c) .. n .. tostring(x) .. tostring(y)
+    end
+    local h, s = 0, table.concat(r, ";")
+    for i = 1, #s do h = (h * 31 + s:byte(i)) % 1000000007 end
+    print(round, li, h, r[1], r[#r])
+  end
+end
+end

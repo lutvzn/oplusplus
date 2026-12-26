@@ -361,7 +361,8 @@ pub fn Vm.native(mut vm: Vm, id: u32, a: Args) -> u64 needs { Sys } fails { Thro
             let i = vm.need_int(a, 2)?.wrapping_add(1)
             let t = vm.arg(a, 1)
             let v = if vm.mode.old && t.tag == TAB { vm.t.v[t.bits].get(Value.int(i)) } else { vm.get(t, Value.int(i))? }
-            if v.is_nil() { vm.ret(a, VNIL) } else { vm.ret2(a, Value.int(i), v) }
+            // In LuaJIT and 5.1 the end is no value at all.
+            if v.is_nil() { if vm.mode.old { 0 } else { vm.ret(a, VNIL) } } else { vm.ret2(a, Value.int(i), v) }
         }
         N_GMATCH => vm.s_gmatch_next(a)?,
         N_WRAP => vm.co_wrapped(a)?,

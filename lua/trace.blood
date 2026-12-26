@@ -2325,6 +2325,12 @@ fn Vm.rec_string(mut vm: Vm, id: u32, at: u64, args: Vec<u32>, want: i32) -> u32
     vm.tr.emit(IR_SNEW, STR, args[0], span, 0)
 }
 /// The one result of a built-in function whose place was slot `at`.
+fn Vm.rec_results(mut vm: Vm, at: u64, want: i32, got: Vec<u32>) {
+    for x in at..vm.tr.now.len() { vm.tr.now[x] = 0 }
+    let n: u64 = if want < 0 { got.len() } else { want.to_u64() }
+    for x in 0..n { let v = if x < got.len() { got[x] } else { vm.tr.k(VNIL) }; vm.tr.set(at + x, v) }
+    vm.tr.open = if want < 0 { (at + got.len()).to_u32() } else { 0 }
+}
 fn Vm.rec_result(mut vm: Vm, at: u64, want: i32, r: u32) {
     for x in at..vm.tr.now.len() { vm.tr.now[x] = 0 }
     let n: u64 = if want < 0 { 1 } else { want.to_u64() }
@@ -2372,7 +2378,7 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
             return
         }
         // `unpack(t)` of a short list: each element is loaded, and another length leaves.
-        if fun.bits.to_u32() == N_UNPACK && n == 1 && !tail && vm.at(abs + a + 1).tag == TAB && vm.t.v[vm.at(abs + a + 1).bits].meta == 0 {
+        if fun.bits.to_u32() == N_UNPACK && n == 1 && vm.at(abs + a + 1).tag == TAB && vm.t.v[vm.at(abs + a + 1).bits].meta == 0 {
             let t = vm.at(abs + a + 1).bits
             let len = vm.t.v[t].len()
             if len > 8 || len > vm.t.v[t].dense() || o + a + len == 0 { vm.tr.stop("unpack of a long list"); return }
@@ -2389,10 +2395,30 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
                 let e = vm.rec_elem(args[0], k)
                 got.push(vm.rec_load(e, v))
             }
-            for x in o + a..vm.tr.now.len() { vm.tr.now[x] = 0 }
-            let kept: u64 = if want < 0 { len } else { want.to_u64() }
-            for x in 0..kept { let v = if x < len { got[x] } else { vm.tr.k(VNIL) }; vm.tr.set(o + a + x, v) }
-            vm.tr.open = if want < 0 { (o + a + len).to_u32() } else { 0 }
+            vm.rec_results(o + a, want, got)
+            return
+        }
+        // The iterator of `ipairs`, called by hand.
+        if fun.bits.to_u32() == N_IPAIRS && n == 2 && vm.at(abs + a + 1).tag == TAB && vm.at(abs + a + 2).is_num() {
+            let t = vm.at(abs + a + 1).bits
+            let at = vm.rec_index(vm.at(abs + a + 2), args[1])
+            if at.0.tag != INT || vm.t.v[t].meta != 0 { vm.tr.stop("ipairs of something else"); return }
+            let one = vm.tr.k(Value.int(1))
+            let next = vm.tr.emit(IR_ADD, INT, at.1, one, 0)
+            let _ = vm.tr.emit(IR_META, 0, args[0], 0, 0)
+            let v = vm.t.v[t].get_int(at.0.bits.to_i64() + 1)
+            let got: Vec<u32> = []
+            if v.is_nil() {
+                let _ = vm.tr.emit(IR_GONE, 0, args[0], next, 0)
+                if !vm.mode.old { got.push(vm.tr.k(VNIL)) } else if o + a == 0 { vm.tr.stop("ipairs of something else"); return }
+            } else {
+                if at.0.bits >= vm.t.v[t].dense() { vm.tr.stop("no such element"); return }
+                if vm.as_float(v) { v = Value.float(v.as_int().to_f64()); vm.t.v[t].put(at.0.bits, v) }
+                got.push(next)
+                let e = vm.rec_elem(args[0], next)
+                got.push(vm.rec_load(e, v))
+            }
+            vm.rec_results(o + a, want, got)
             return
         }
         let id = fun.bits.to_u32()
