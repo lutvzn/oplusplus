@@ -688,19 +688,29 @@ priv fn few_digits(x0: f64) -> bool {
     }
     false
 }
-/// Whether the `n` values from stack slot `at` on are a format with nothing but `%s` and plain text, and strings for it.
-fn Vm.only_strings_fit(vm: Vm, at: u64, n: u64) -> bool {
-    for i in 0..n { if vm.at(at + i).tag != STR { return false } }
+/// Whether loop_format of native/ffi.c can do the `n` values from stack slot `at` on, the first of which is the format.
+fn Vm.simple_format(vm: Vm, at: u64, n: u64) -> bool {
+    if vm.at(at).tag != STR { return false }
     let text = vm.s.view(vm.at(at).bits)
-    let used: u64 = 0
+    let used: u64 = 1
     let i: u64 = 0
     while i < text.len() {
         if text[i] != 37 { i += 1; continue }
-        if i + 1 == text.len() || text[i + 1] != 115 { return false }
+        i += 1
+        if i < text.len() && text[i] == 37 { i += 1; continue }
+        let from = i
+        while i < text.len() && i < from + 3 && text[i] >= 48 && text[i] <= 57 && (i > from || text[i] == 48) { i += 1 }
+        while i < text.len() && i < from + 3 && text[i] >= 48 && text[i] <= 57 { i += 1 }
+        if i >= text.len() || used >= n { return false }
+        let t = vm.at(at + used).tag
+        let how = text[i]
+        // `s`, or `d`, `x` and `X` of whole numbers.
+        if how == 115 { if i != from || (t != STR && t != INT) { return false } }
+        else if (how != 100 && how != 120 && how != 88) || t != INT { return false }
         used += 1
-        i += 2
+        i += 1
     }
-    used < n
+    true
 }
 /// The values `rs` joined, which are `vs` now. For a collection or more memory the interpreter does it again.
 fn Vm.rec_join(mut vm: Vm, vs: Vec<Value>, rs: Vec<u32>) -> u32 needs { Native } {
@@ -2407,6 +2417,15 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
             if vm.tr.on { vm.rec_result(o + a, want, r) }
             return
         }
+        if id == N_TONUMBER && n == 2 && x.tag == STR && vm.at(abs + a + 2).tag == INT {
+            let pool = vm.tr.k(Value.int(VM_ENTS - area(CALL)))
+            let words = [pool, vm.rec_made(args[0]), args[1]]
+            for i in 0..3 { let _ = vm.tr.emit(IR_CARG, 0, words[i], 0, i + 1) }
+            let r = vm.tr.emit(IR_CCALL, INT, 0, 0, Native.b_at(14))
+            let none = vm.tr.k(Value.int((1u64 << 63).to_i64()))
+            if vm.tr.on { let _ = vm.tr.emit(IR_NE, INT, r, none, NO_TEXT); vm.rec_result(o + a, want, r) }
+            return
+        }
         if id == N_TOSTRING && n >= 1 && (x.tag == STR || x.is_num()) {
             let r = args[0]
             if x.is_num() {
@@ -2496,10 +2515,12 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
             let zero = vm.tr.k(Value.int(0))
             if vm.tr.on { let _ = vm.tr.emit(IR_NE, INT, v, zero, NO_TEXT) }
         }
-        // Strings put where `%s` is, which makes it a join.
-        if id == N_FORMAT && n >= 1 && n <= 5 && x.tag == STR && vm.only_strings_fit(abs + a + 1, n) {
+        // A simple format, which is a join.
+        if id == N_FORMAT && n >= 1 && n <= 5 && x.tag == STR && vm.simple_format(abs + a + 1, n) {
             let pool = vm.tr.k(Value.int(VM_ENTS - area(CALL)))
-            let count = vm.tr.k(Value.int(n.to_i64() - 1))
+            let how = n - 1 + if vm.mode.old { 8 } else { 0 }
+            for i in 1..n { if vm.at(abs + a + 1 + i).tag == INT { how |= 16 << (i - 1) } }
+            let count = vm.tr.k(Value.int(how.to_i64()))
             let words: Vec<u32> = [pool, count]
             for i in 0..n { words.push(vm.rec_made(args[i])) }
             for i in 0..words.len() { let _ = vm.tr.emit(IR_CARG, 0, words[i], 0, i + 1) }

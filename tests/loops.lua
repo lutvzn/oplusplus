@@ -2085,3 +2085,45 @@ do -- string.format with nothing but %s and strings is made in compiled code; ev
   end
   print "format done"
 end
+do -- string.format with whole numbers in compiled code, and what has to leave
+  local format = string.format
+  local fmts = { "%d", "%5d|", "%05d", "%x", "%X", "%02x", "%08X", "%2d/%s", "%s=%d%%", "<%s>", "%-4d|", "%+d", "%.3d", "%i", "%100d", "%123d", "%0d", "%" }
+  local vals = { 0, 7, -7, 255, -255, 123456, 99999999999999, 123456789012345, -(2^31), 2^32 + 5, 3.5, 4.0, "12", "x" }
+  local function one(f, a, b) return format(f, a, b) end
+  local function run(f, a, b, n) local r for i = 1, n do r = format(f, a, b) end return r end
+  local h = 0
+  for r = 1, 3 do
+    for _, f in ipairs(fmts) do
+      for j, a in ipairs(vals) do
+        local ok1, x = pcall(one, f, a, j)
+        local ok2, y = pcall(run, f, a, j, 60)
+        assert(ok1 == ok2 and (not ok1 or x == y), f .. " differs")
+        if r == 3 then print(f, a, ok1, ok1 and x) end
+      end
+    end
+  end
+  for i = -300, 3000 do
+    local s = format("%d:%x:%03d:%s", i, i, i, i)
+    h = (h * 31 + #s + s:byte(-1) + s:byte(1)) % 1000003
+  end
+  print(h)
+end
+do -- tonumber with a base, in compiled code
+  local function one(s, b) return tonumber(s, b) end
+  local function run(s, b, n) local r for i = 1, n do r = tonumber(s, b) end return r end
+  local all = { "0", "7f", "FF", "-1a", "+10", "  12  ", "\t101\n", "", " ", "-", "g", "1 2", "z", "Zz", "7fffffffffff" }
+  for _, s in ipairs(all) do
+    for _, b in ipairs { 2, 8, 10, 16, 36 } do
+      local x, y = one(s, b), run(s, b, 80)
+      assert(x == y, s)
+      print(#s, s:sub(1, 12), b, x)
+    end
+  end
+  local h = 0
+  for i = 0, 3000 do
+    local x = tonumber(string.format("%x", i), 16)
+    assert(x == i)
+    h = h + x
+  end
+  print(h, pcall(run, "1", 1, 80), pcall(run, "1", 37, 80))
+end

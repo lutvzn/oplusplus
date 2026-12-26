@@ -1585,7 +1585,8 @@ priv fn single(id: u32, b: u64) -> bool {
     match id {
         N_SQRT | N_FLOOR | N_CEIL | N_SIN | N_COS | N_TAN | N_ASIN | N_ACOS | N_EXP | N_LOG | N_TOINT => b == 2,
         N_BYTE => b == 2 || b == 3,
-        N_TYPE | N_GETMETATABLE | N_CHAR | N_TOSTRING | N_TONUMBER | N_UPPER | N_LOWER => b == 2,
+        N_TYPE | N_GETMETATABLE | N_CHAR | N_TOSTRING | N_UPPER | N_LOWER => b == 2,
+        N_TONUMBER => b == 2 || b == 3,
         N_FMOD | N_RAWGET | N_REP => b == 3,
         N_SUB => b == 3 || b == 4,
         N_FORMAT => b >= 2 && b <= 6,
@@ -2030,7 +2031,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         lazy: [], made: [], lost: [], final: false, edges: [], raw: [], stops: [], early: false, cold: [], misses: []
     }
     for f in 0..12 { gen.libm[f] = vm.libm_at(f) }
-    for k in 0u32..14 { gen.helpers.push(Native.b_at(k)) }
+    for k in 0u32..15 { gen.helpers.push(Native.b_at(k)) }
     for i in 0..n { gen.code.push(vm.code[gen.first + i]); gen.redone.push(vm.code[gen.first + i]); gen.orig.push(i); gen.way_in.push(true); gen.call.push(0); gen.was.push(NO_VALUES) }
     // The function itself.
     gen.inl.push(Inl { up: 0, at: 0, a: 0, n: 0, want: 0, proto: p, first: gen.first, kb: 0, cl, exact: true, ups: [], tail: false, from: 0 })
@@ -4579,7 +4580,8 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
         N_ASSERT => b != 1 && (want == 0 || want == 1) && !tail,
         N_BYTE => ((b == 2 || b == 3) && want == 1) || (b == 4 && want >= 1 && want <= 8 && !tail && a + 8 < 256),
         N_SUB => (b == 3 || b == 4) && want == 1,
-        N_TYPE | N_GETMETATABLE | N_CHAR | N_TOSTRING | N_TONUMBER | N_UPPER | N_LOWER => b == 2 && want == 1,
+        N_TYPE | N_GETMETATABLE | N_CHAR | N_TOSTRING | N_UPPER | N_LOWER => b == 2 && want == 1,
+        N_TONUMBER => (b == 2 || b == 3) && want == 1,
         N_RAWGET | N_REP => b == 3 && want == 1,
         N_FIND => b >= 3 && b <= 5 && (want == 1 || want == 2) && !tail,
         N_FORMAT => b >= 2 && b <= 6 && want == 1,
@@ -4932,9 +4934,23 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.j.bind(done)
         }
         N_FORMAT => {
-            // Only strings put where `%s` is: any other format leaves.
-            for i in 1..b { s.need(a + i, STR); s.get(RAX, a + i); s.pass_r(2 + i.to_i64(), RAX) }
-            s.pass_k(2, b.to_i64() - 2)
+            // loop_format of native/ffi.c takes strings and whole numbers, and the simple formats; for others this leaves.
+            s.need(a + 1, STR)
+            s.pass_k(2, b.to_i64() - 2 + if s.old { 8 } else { 0 })
+            for i in 1..b {
+                let r = a + i
+                if i > 1 && s.fact(r) != STR {
+                    let number = s.j.label(); let go = s.j.label()
+                    s.guard(r, STR, number)
+                    s.j.jmp(go)
+                    s.j.bind(number)
+                    s.need(r, INT)
+                    s.j.mi(true, X_OR, RBX, VM_AREA + (CALL.to_i64() + 2) * 8, (16 << (i - 2)).to_i64())
+                    s.j.bind(go)
+                }
+                s.get(RAX, r)
+                s.pass_r(2 + i.to_i64(), RAX)
+            }
             s.pass_k(1, VM_ENTS - VM_AREA - CALL.to_i64() * 8)
             s.helper(13)
             s.made_text(a)
@@ -4970,6 +4986,21 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.helper(6)
             s.made_text(a)
             s.j.bind(done)
+        }
+        N_TONUMBER if b == 3 => {
+            s.need(a + 1, STR)
+            s.need(a + 2, INT)
+            s.get(RAX, a + 1)
+            s.pass_r(2, RAX)
+            s.get(RAX, a + 2)
+            s.pass_r(3, RAX)
+            s.pass_k(1, VM_ENTS - VM_AREA - CALL.to_i64() * 8)
+            s.helper(14)
+            s.j.ld(RCX, RBX, VM_AREA + CALL.to_i64() * 8)
+            s.j.ldw(RDX, RBX, VM_AREA + (CALL.to_i64() + 4) * 8)
+            s.j.test(false, RDX)
+            s.leave(CC_E)
+            s.got(a)
         }
         N_TONUMBER => {
             let text = s.j.label(); let have = s.j.label(); let done = s.j.label(); let float = s.j.label()

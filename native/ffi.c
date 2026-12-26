@@ -318,11 +318,13 @@ static void loop_concat(uint64_t *c) {
   if (end - s->end > 0x7fffffff) return;
   c[0] = text_id(s, s->blob + s->end, end - s->end);
 }
-/* `string.format(c[3], ...)` with the `c[2]` strings from `c[4]` on, for a format with nothing but text and `%s`; else 0, and when
-   there is no room. The pool is `c[1]` bytes from `c`. */
+/* `string.format(c[3], ...)` with the values from `c[4]` on, `c[2]` & 7 of them, for a format with nothing but text, `%%`, `%s` and,
+   for whole numbers, `%d`, `%x` and `%X` with a `0` and a width below 100. Of the other bits of `c[2]`, 8 is for numbers of up to
+   14 digits and 16 << i says that value i is a number and not a string. Else 0, and when there is no room. The pool is `c[1]` bytes
+   from `c`. */
 static void loop_format(uint64_t *c) {
   Strs *s = (Strs *)((char *)c + (int64_t)c[1]);
-  uint64_t end = s->end, used = 0, at = s->ents[c[3]].off, stop = at + s->ents[c[3]].len;
+  uint64_t n = c[2] & 7, old = c[2] & 8, end = s->end, used = 0, at = s->ents[c[3]].off, stop = at + s->ents[c[3]].len;
   c[0] = 0;
   while (at < stop) {
     const uint8_t *p = s->blob + at, *q = memchr(p, '%', stop - at);
@@ -332,18 +334,65 @@ static void loop_format(uint64_t *c) {
     end += len;
     at += len;
     if (!q) break;
-    if (at + 1 == stop || s->blob[at + 1] != 's' || used == c[2]) return;
-    uint64_t id = c[4 + used++], more = s->ents[id].len;
-    if (s->room - end < more) return;
-    if (more) memcpy(s->blob + end, s->blob + s->ents[id].off, more);
+    uint64_t width = 0, zero = 0;
+    if (++at == stop) return;
+    if (s->blob[at] == '%') { if (s->room == end) return; s->blob[end++] = '%'; at++; continue; }
+    if (s->blob[at] == '0') { zero = 1; at++; }
+    for (int i = 0; i < 2 && at < stop && s->blob[at] >= '0' && s->blob[at] <= '9'; i++) width = width * 10 + s->blob[at++] - '0';
+    if (at == stop || used == n) return;
+    uint8_t how = s->blob[at++];
+    uint64_t number = c[2] & 16u << used, v = c[4 + used++], more, neg = 0;
+    const uint8_t *from;
+    uint8_t t[24];
+    if (number) {
+      uint64_t k = sizeof t, base = how == 'x' || how == 'X' ? 16 : 10;
+      if (how != 's' && how != 'd' && base == 10) return;
+      neg = base == 10 && v >> 63;
+      uint64_t u = neg ? 0 - v : v;
+      if (how == 's' && old && u >= 100000000000000) return;
+      do t[--k] = (how == 'X' ? "0123456789ABCDEF" : "0123456789abcdef")[u % base]; while (u /= base);
+      from = t + k; more = sizeof t - k;
+    } else {
+      if (how != 's' || zero || width) return;
+      from = s->blob + s->ents[v].off; more = s->ents[v].len;
+    }
+    if (how == 's' && (zero || width)) return;
+    uint64_t pad = width > more + neg ? width - more - neg : 0;
+    if (s->room - end < more + neg + pad) return;
+    if (!zero) { memset(s->blob + end, ' ', pad); end += pad; }
+    if (neg) s->blob[end++] = '-';
+    if (zero) { memset(s->blob + end, '0', pad); end += pad; }
+    if (more) memcpy(s->blob + end, from, more);
     end += more;
-    at += 2;
   }
   if (end - s->end > 0x7fffffff) return;
   c[0] = text_id(s, s->blob + s->end, end - s->end);
 }
+/* `tonumber(c[2], c[3])` for a string that is a number in that base and has no more than 47 bits: the number, and 3, its tag, in
+   `c[4]`. Else `INT64_MIN` and 0. The pool is `c[1]` bytes from `c`. */
+static void loop_base(uint64_t *c) {
+  Strs *s = (Strs *)((char *)c + (int64_t)c[1]);
+  const uint8_t *p = s->blob + s->ents[c[2]].off, *e = p + s->ents[c[2]].len;
+  uint64_t base = c[3], v = 0, digits = 0, neg = 0;
+  c[0] = (uint64_t)1 << 63;
+  c[4] = 0;
+  if (base < 2 || base > 36) return;
+#define SPACE(x) ((x) == ' ' || ((x) >= 9 && (x) <= 13))
+  while (p < e && SPACE(*p)) p++;
+  while (p < e && SPACE(e[-1])) e--;
+#undef SPACE
+  if (p < e && (*p == '-' || *p == '+')) neg = *p++ == '-';
+  for (; p < e; p++, digits++) {
+    uint64_t d = *p >= '0' && *p <= '9' ? (uint64_t)(*p - '0') : (*p | 32) >= 'a' && (*p | 32) <= 'z' ? (uint64_t)((*p | 32) - 'a' + 10) : 36;
+    if (d >= base || v >= (uint64_t)1 << 47) return;
+    v = v * base + d;
+  }
+  if (!digits) return;
+  c[0] = neg ? 0 - v : v;
+  c[4] = 3;
+}
 uint64_t opp_b_at(uint32_t which) {
-  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text, loop_num, loop_join, loop_rep, loop_key, loop_case, loop_tonumber, loop_find, loop_concat, loop_format };
+  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text, loop_num, loop_join, loop_rep, loop_key, loop_case, loop_tonumber, loop_find, loop_concat, loop_format, loop_base };
   return (uint64_t)(uintptr_t)all[which];
 }
 
