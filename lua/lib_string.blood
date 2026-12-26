@@ -428,20 +428,21 @@ fn Vm.read_spec(mut vm: Vm, f: Value, i0: u64, mut sp: Spec) -> u64 fails { Thro
     if end - i0 + 1 >= 22 { fail vm.error("invalid format (too long)") }
     sp.any = end > i0
     let c: u8 = if end < n { vm.s.view(f.bits)[end] } else { 0 }
-    let flags: [u8] = match c {
+    // The old versions take any flag anywhere, and `%s` and `%c` are padded with spaces whatever it says.
+    let flags: [u8] = if vm.mode.old { b"-+#0 " } else { match c {
         'c' | 'p' | 's' => b"-",
         'd' | 'i' => b"-+0 ",
         'u' => b"-0",
         'o' | 'x' | 'X' => b"-#0",
         _ => b"-+#0 ",
-    }
+    } }
     while i < end && std.bytes.find_byte_opt(flags, vm.s.view(f.bits)[i]) is .Some(_) {
         match vm.s.view(f.bits)[i] { '-' => { sp.left = true }, '+' => { sp.plus = true }, ' ' => { sp.space = true }, '#' => { sp.alt = true }, _ => { sp.zero = true } }
         i += 1
     }
     let k: u64 = if i < end && vm.s.view(f.bits)[i] == '0' { 2 } else { 0 }
     while k < 2 && i < end && is_digit(vm.s.view(f.bits)[i]) { sp.width = sp.width * 10 + (vm.s.view(f.bits)[i] - '0').to_u64(); i += 1; k += 1 }
-    if i < end && vm.s.view(f.bits)[i] == '.' && c != 'c' && c != 'p' {
+    if i < end && vm.s.view(f.bits)[i] == '.' && ((c != 'c' && c != 'p') || vm.mode.old) {
         i += 1
         sp.prec = 0
         k = 0

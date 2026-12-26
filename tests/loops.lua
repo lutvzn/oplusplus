@@ -2205,3 +2205,18 @@ do -- a tail call of an object with `__call`, in compiled code
   local sum = 0
   print(pcall(function() for i = 1, 3000 do sum = sum + bad(i) end end) == false, sum)
 end
+do -- the old versions take any flag with any conversion
+  local flags = { "", "-", "+", " ", "#", "0", "-0", "+0", " 0", "#0", "-+", "00", "-#" }
+  local args = { s = "ab", c = 65, d = -42, i = 7, u = 42, o = 64, x = 255, X = 255, f = -3.5, e = 1234.5, g = 0.25, q = "a\"b\n" }
+  local h = {}
+  for _, conv in ipairs { "s", "c", "d", "i", "u", "o", "x", "X", "f", "e", "g", "q" } do
+    for _, f in ipairs(flags) do
+      for _, w in ipairs { "", "1", "8", ".0", ".3", "10.2" } do
+        local spec = "%" .. f .. w .. conv
+        local out
+        for i = 1, 90 do local ok, r = pcall(string.format, spec, args[conv]) out = ok and r or "error" end
+        print(spec, "[" .. out .. "]")
+      end
+    end
+  end
+end
