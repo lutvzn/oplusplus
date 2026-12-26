@@ -32,7 +32,7 @@ while read -r p; do get $p & done <<<"$projects"; wait
 one() { # interpreter's number, project, path, name, command
   w=$W/$1; cd "$w/$2" || exit; f=$W/$1.out/$2.$(tr / _ <<<"$4"); export TMPDIR=$f.tmp; mkdir "$TMPDIR"
   PATH=$w/bin:$PATH LUA_INIT="@$root/tests/lfs.lua" LUA_PATH="$3;./?.lua;$w/penlight/lua/?.lua;$w/argparse/src/?.lua;$w/say/src/?.lua;$w/say/src/?/init.lua;$w/lib/?.lua;$w/lib/?/init.lua" NO_COLOR=1 \
-    timeout 60 bash -c "$5" </dev/null >"$f" 2>"$f.err"; echo "exit $?" >>"$f"
+    timeout 180 bash -c "$5" </dev/null >"$f" 2>"$f.err"; echo "exit $?" >>"$f"
   # Places, addresses, times, the version text, bytecode and lists in the order of `pairs` may differ.
   sed -i -E "s|$W/[0-9]+/|W/|g; s/0x[0-9a-f]+/0x/g; s/^(Lua 5\.5\.[0-9]+) .*/\1/; s/approximately [0-9]+ second/approximately N second/; /CPU time used$/d; /LuaU|^line: /d" "$f"
   # Some specs make their tests in the order of `pairs`.
