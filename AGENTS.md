@@ -378,6 +378,15 @@ is rebuilt at most 3 times, not 30. Left, against LuaJIT (3x): loops are rebuilt
 leave the loop. Also tried: side code for ways out that make something (CNEW and tables), so that they count and get traces of their own. No gain on LuLPeg
 or small loops that make tables, so it was not kept.
 
+Closures made anew (2026-12-26): ftcsv's parser calls a local function of its own from the loop, so each parse made a new one. A call of a function with
+upvalues is guarded by its identity, so the loop was recorded anew 30 times and then left every round. Once such a guard fails, the function's prototype gets
+`F_ANEW`, and calls of it are guarded by the prototype and, for each upvalue, `IR_UPIS`: it is the same upvalue, or it is open at the same slot of the loop's
+frame. Variables of that frame must then be read from the slot even if nothing assigns to them (`rec_up`), as each closure's are others:
+`tests/fuzz/closures.py` finds that in half of its programs. 36 to 1 ns a round, ftcsv 1.1x. Also then: `string.find` without magic characters, or with
+`plain`, is C code (`loop_find`) in loops and compiled functions: 45 to 11 ns.
+
+LuaJIT, unlike O++, does not see `debug.upvaluejoin` in compiled code (LuaJIT issue 214, closed: not supported).
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in
