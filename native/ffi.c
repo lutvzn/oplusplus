@@ -216,7 +216,8 @@ static void loop_key(uint64_t *c) {
     if (x->kb == c[3] && x->kt == kt) { x->vb = c[4]; x->vt = vt; c[0] = 1; return; }
     if (x->next == UINT32_MAX) break;
   }
-  if (home->vt) {
+  /* A cleared entry keeps its key, as loops may have its address: the new one goes after it, like after a live one. */
+  if (home->kt) {
     Node *f = NULL;
     if (a + HOME(home->kb) != home) return;
 #undef HOME

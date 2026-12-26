@@ -1472,3 +1472,14 @@ do -- `table.concat` in loops: lists it takes and lists it leaves to the interpr
     local mix = {} for i = 1, 500 do mix[#mix + 1] = "ab" if #concat(mix) ~= 2 * i then print("bad", i) end end print(#concat(mix, "."))
   end
 end
+do -- a loop clears an entry, adds another key, and writes the cleared one again: the new one must not take its place
+  local function sum(t) local s, c = 0, 0 for k, v in pairs(t) do c = c + 1 s = s + v + #tostring(k) end return c, s end
+  local names = {} for i = 1, 900 do names[i] = "n" .. i end
+  for size = 1, 12 do
+    local t = {} for k = 1, size do t[k * 1000] = k end
+    local u = {} for k = 1, size do u["k" .. k] = k end
+    for i = 1, 300 do t[1000] = nil t[i * 7919] = i t[1000] = i + 0.5 end
+    for i = 1, 300 do u.k1 = nil u[names[i]] = i u.k1 = i + 0.5 end
+    print(size, sum(t)) print(size, sum(u))
+  end
+end
