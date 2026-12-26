@@ -49,3 +49,18 @@ do -- `rep` against joining the pieces one by one.
   end
   print(bad, #("ab"):rep(1000001, ","), (("ab"):rep(1000001, ","):gsub("ab,", "")), pcall(string.rep, "x", 1 << 60))
 end
+
+-- Whole numbers with nothing but a width in the specification.
+do
+  local out = {}
+  local values = { 0, 1, 9, 10, 255, 4096, 123456789, 2^31, 2^52, -1, -9, -255, -2147483648 }
+  for _, c in ipairs { "d", "i", "x", "X", "o", "u" } do
+    for _, w in ipairs { "", "0", "1", "2", "3", "08", "5", "12", "020", "30", "99" } do
+      for _, v in ipairs(values) do
+        local ok, s = pcall(string.format, "[%" .. w .. c .. "]", v)
+        out[#out + 1] = ok and s or "error"
+      end
+    end
+  end
+  print(table.concat(out))
+end

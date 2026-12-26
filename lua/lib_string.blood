@@ -421,6 +421,14 @@ fn Vm.read_spec(mut vm: Vm, f: Value, i0: u64, mut sp: Spec) -> u64 fails { Thro
         if at + 1 < n && is_digit(text[at]) { prec = prec * 10 + (text[at] - '0').to_i64(); at += 1 }
         if text[at] == 'f' || text[at] == 'g' { sp.any = true; sp.prec = prec; return at }
     }
+    if i0 + 2 < n && is_digit(vm.s.view(f.bits)[i0]) {
+        // `%02x`, `%5d` and the like.
+        let text = vm.s.view(f.bits)
+        let width = (text[i0] - '0').to_u64()
+        let at = i0 + 1
+        if is_digit(text[at]) { width = width * 10 + (text[at] - '0').to_u64(); at += 1 }
+        if at < n && (text[at] == 'd' || text[at] == 'x' || text[at] == 'X') { sp.any = true; sp.zero = text[i0] == '0'; sp.width = width; return at }
+    }
     let i = i0
     let end = i0
     // As in C, the whole run of these characters is the specification.
@@ -488,7 +496,9 @@ fn Vm.format(mut vm: Vm, a: Args) -> std.bytes.Bytes needs { Sys } fails { Throw
             'c' => { let v = vm.need_int(a, arg)?; pad(mut out, [(v.to_u64() & 255).to_u8()], sp, false) }
             'd' | 'i' => {
                 let v = vm.need_wide(a, arg)?
-                if !sp.any { out.push_i64(v) } else {
+                if !sp.any { out.push_i64(v) } else if sp.plain() {
+                    push_plain(mut out, if v < 0 { 0u64.wrapping_sub(v.to_u64()) } else { v.to_u64() }, 10, false, v < 0, sp)
+                } else {
                     let b = std.bytes.Bytes.new()
                     if v < 0 { b.push_byte('-') } else if sp.plus { b.push_byte('+') } else if sp.space { b.push_byte(' ') }
                     push_digits(mut b, if v < 0 { 0u64.wrapping_sub(v.to_u64()) } else { v.to_u64() }, 10, false, sp.prec)
@@ -497,6 +507,7 @@ fn Vm.format(mut vm: Vm, a: Args) -> std.bytes.Bytes needs { Sys } fails { Throw
             }
             'u' | 'o' | 'x' | 'X' => {
                 let v = vm.need_wide(a, arg)?.to_u64()
+                if sp.plain() { push_plain(mut out, v, if c == 'u' { 10 } else if c == 'o' { 8 } else { 16 }, c == 'X', false, sp); continue }
                 let b = std.bytes.Bytes.new()
                 if sp.alt && v != 0 { if c == 'x' { b.push_str("0x") } else if c == 'X' { b.push_str("0X") } }
                 let base: u64 = if c == 'u' { 10 } else if c == 'o' { 8 } else { 16 }
@@ -538,6 +549,29 @@ fn Vm.format(mut vm: Vm, a: Args) -> std.bytes.Bytes needs { Sys } fails { Throw
         }
     }
     out
+}
+
+/// Nothing but, perhaps, a width, with zeros or spaces before it.
+priv fn Spec.plain(sp: Spec) -> bool { !sp.left && !sp.plus && !sp.space && !sp.alt && sp.prec < 0 }
+
+/// A whole number for such a specification, without a buffer of its own.
+priv fn push_plain(mut out: std.bytes.Bytes, v0: u64, base: u64, upper: bool, minus: bool, sp: Spec) {
+    let tmp: [u8; 24] = [0; 24]
+    let n: u64 = 0
+    let v = v0
+    loop {
+        let d = (v % base).to_u8()
+        tmp[n] = if d < 10 { d + '0' } else if upper { d - 10 + 'A' } else { d - 10 + 'a' }
+        n += 1
+        v /= base
+        if v == 0 { break }
+    }
+    let len = n + if minus { 1 } else { 0 }
+    let fill = if sp.width > len { sp.width - len } else { 0 }
+    if !sp.zero { for _i in 0..fill { out.push_byte(' ') } }
+    if minus { out.push_byte('-') }
+    if sp.zero { for _i in 0..fill { out.push_byte('0') } }
+    while n > 0 { n -= 1; out.push_byte(tmp[n]) }
 }
 
 priv fn push_digits(mut out: std.bytes.Bytes, v0: u64, base: u64, upper: bool, prec: i64) {
