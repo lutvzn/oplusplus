@@ -1913,3 +1913,25 @@ do -- `string.char` of one byte in a loop, and out of range
     for i = 1, 300 do u = char(65 + i % 3 + 0.0) end print(u, char(66.0), #char(0))
   end
 end
+do -- a function that calls what it is given, too often another one to paste, with calls as last arguments
+  local ok, bit = pcall(require, "bit")
+  local max, min, abs, floor = math.max, math.min, math.abs, math.floor
+  local band, bor, rshift
+  if ok then band, bor, rshift = bit.band, bit.bor, bit.rshift
+  else band, bor, rshift = math.max, math.min, math.fmod end
+  local fs = { function(x) return x + 1 end, function(x) return x * 2 end, function(x) return x - 3 end }
+  local function z(ff, a, s)
+    a = max(ff(a), min(a, abs(s - 40)))
+    return bor(band(a, rshift(0xFFFFF, s % 7 + 1)), floor(abs(a / 7))) + max(s, min(a % 100, abs(s)))
+  end
+  local r = 0
+  for i = 1, 200000 do r = (r + z(fs[i % 3 + 1], i % 9973, i % 61)) % 1000003 end
+  print(r)
+  for round = 1, 2 do
+    local ok1, a = pcall(function() local t = 0 for i = 1, 3000 do t = t + z(fs[i % 3 + 1], i, i < 2990 and i % 61 or "x") end return t end)
+    print(ok1, ok1 and a or tostring(a):find("attempt to perform arithmetic", 1, true) ~= nil)
+    max = function(...) local a, b = ... return select("#", ...) + a + (b or 0) end
+    r = 0 for i = 1, 20000 do r = (r + z(fs[i % 3 + 1], i % 9973, i % 61)) % 1000003 end print(r)
+    max = math.max
+  end
+end

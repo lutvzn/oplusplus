@@ -1742,8 +1742,9 @@ priv fn Vm.paste_call(mut vm: Vm, mut s: Gen, mut d: Draft, f: Value, c: u64, a:
     true
 }
 
-/// Puts the code of small functions and methods in the place of their calls.
-priv fn Vm.paste(mut vm: Vm, mut s: Gen) {
+/// Puts the code of small functions and methods in the place of their calls, if `inline`. A call that gives the last
+/// argument of a built-in one is compiled as giving one result either way, or every such call would leave.
+priv fn Vm.paste(mut vm: Vm, mut s: Gen, inline: bool) {
     let n = s.code.len()
     let no = NONE.to_u64()
     let d = Draft.new()
@@ -1764,7 +1765,7 @@ priv fn Vm.paste(mut vm: Vm, mut s: Gen) {
         let known = i_b(c) != had
         if known || open != 0 { changed = true }
         let was = now.clone()
-        if i_op(c) == OP_CALL && i_b(c) != 0 && (i_c(c) == 1 || i_c(c) == 2) && vm.paste_call(mut s, mut d, now[a], c, a, 0, i, mut now) {
+        if inline && i_op(c) == OP_CALL && i_b(c) != 0 && (i_c(c) == 1 || i_c(c) == 2) && vm.paste_call(mut s, mut d, now[a], c, a, 0, i, mut now) {
             while own.len() < d.code.len() { own.push(false) }
             now = move was
             for r in a..256 { now[r] = s.seen[r] }
@@ -2047,7 +2048,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
     let ties = vm.ties_of(p)
     vm.ties[ties].pasted = []
     vm.keep_traced(p)
-    if guess && h.flags & F_SPLIT == 0 && (!vm.mode.old || h.flags & F_OLD != 0) { vm.paste(mut gen) }
+    if guess && (!vm.mode.old || h.flags & F_OLD != 0) { vm.paste(mut gen, h.flags & F_SPLIT == 0) }
     for i in 0..gen.ks.len() {
         let k = gen.ks[i]
         gen.names.push(if k.tag == STR { inline_id(vm.s.view(k.bits)) } else { NONE })
