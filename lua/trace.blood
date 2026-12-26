@@ -2078,7 +2078,7 @@ fn Vm.rec_wide(mut vm: Vm, op: u8, x: Value, rx: u32, y: Value, ry: u32) -> u32 
     if ty == 0 {
         let step = vm.steps(x)
         if step == 0 || !y.is_num() || how == IR_MUL || op == UNM { vm.tr.stop("operator on C data"); return 0 }
-        ty = vm.uds[x.bits].meta
+        ty = vm.stepped(x)
         a = vm.rec_data(x, rx)
         let n = vm.rec_trunc(ry)
         let size = vm.tr.k(Value.int(step))

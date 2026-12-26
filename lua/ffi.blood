@@ -380,6 +380,8 @@ priv const C_FIXED: i64 = 5
 priv const C_WIDE_INT: i64 = 6
 /// It is a pointer: one more element is the same type.
 priv const C_STEPS: i64 = 7
+/// For an array: the type of a pointer to its elements, which a sum with it has.
+priv const C_DECAY: i64 = 20
 /// A function's result and parameters, a letter each; the parameters' types, and the result's.
 priv const C_SIGNATURE: i64 = 8
 priv const C_PARAMS: i64 = 9
@@ -487,6 +489,13 @@ pub fn Vm.wide_of(vm: Vm, a: Value, b: Value) -> u32 {
     if x == 0 { y } else if y != 0 && vm.is_unsigned(y) { y } else { x }
 }
 
+/// The type of the pointer that a sum with `v`, a pointer or an array, gives.
+pub fn Vm.stepped(vm: Vm, v: Value) -> u32 {
+    let ct = vm.uds[v.bits].meta
+    let p = vm.t.v[ct].get_int(C_DECAY)
+    if p.tag == TAB { p.bits.to_u32() } else { ct }
+}
+
 /// The size of what a pointer that `v` is points to, or 0.
 pub fn Vm.steps(vm: Vm, v: Value) -> i64 {
     if !vm.is_cdata(v) { return 0 }
@@ -504,7 +513,7 @@ pub fn Vm.c_arith(mut vm: Vm, op: u8, a: Value, b: Value, dst: u64) -> bool need
         if step == 0 || !b.is_num() || (op != ADD && op != SUB) { return false }
         let n = as_whole(b) * step
         r = vm.uds[a.bits].data + (if op == ADD { n } else { 0 - n }).to_u64()
-        ty = vm.uds[a.bits].meta
+        ty = vm.stepped(a)
     } else {
         let x = match vm.whole_value(a) { .Some(q) => q, .None => { return false } }
         let y = match vm.whole_value(b) { .Some(q) => q, .None => { return false } }

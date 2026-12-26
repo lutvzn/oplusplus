@@ -428,3 +428,5 @@ const int*	false
 char*	false
 uint8_t*	false
 true
+288000	ctype<unsigned char *>	ctype<int *>	8		3
+false	tests/ffi.lua:272: attempt to perform arithmetic on 'unsigned char [64]' and 'number'

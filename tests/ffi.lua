@@ -257,3 +257,17 @@ do -- a string where a pointer is wanted: by calling the type, ffi.new and ffi.c
   for _, t in ipairs { "int*", "const int*", "char*", "uint8_t*" } do print(t, (pcall(ffi.new, t, "abc"))) end
   print(pcall(ffi.string, ffi.new("int[2]", 7, 0)) == false)
 end
+
+-- A sum with an array is a pointer to its elements, in loops too.
+do
+  local bytes, ints, pairs_ = ffi.new("uint8_t[64]"), ffi.new("int32_t[?]", 64), ffi.new("struct { int a, b; }[8]")
+  for i = 0, 63 do bytes[i], ints[i] = i, -i end
+  for i = 0, 7 do pairs_[i].a = i * 10 end
+  local t = 0
+  for i = 1, 3000 do
+    local p, q, s = bytes + i % 60, ints + i % 60, pairs_ + i % 8
+    t = t + p[0] + p[3] + q[1] + s.a + tonumber(ffi.cast("intptr_t", q - ints))
+  end
+  print(t, ffi.typeof(bytes + 1), ffi.typeof(ints + 2), ffi.sizeof(bytes + 1), ffi.string(bytes + 65 - 1, 0), (bytes + 5 - 2)[0])
+  print(pcall(function() return bytes * 2 end))
+end

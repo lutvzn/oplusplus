@@ -20,7 +20,7 @@ local types, M, index_of, newindex_of = {}, {}, nil, nil
 local parsed = {}
 local CT, VOID, INT, UINT, INT64, UINT64, DOUBLE, FLOAT, CHAR, CBOOL, COMPLEX, COMPLEXF
 
-local refto
+local refto, ptr
 -- How something of type t is read, in one number, and as which type.
 local function code(t, n)
   local r = t.raw
@@ -46,6 +46,8 @@ local function access(t)
   if (r.kind == "ptr" and s == t or r.kind == "array") and r.child.raw.size then
     t[1], t[3] = code(r.child, r.child.raw.size)
     if r.kind == "ptr" and s == r and r.child.raw.size > 0 then t[7] = r.child.raw.size end
+    -- In a sum an array is a pointer to its first element.
+    if r.kind == "array" and r.child.raw.size > 0 then t[7], t[20] = r.child.raw.size, ptr(r.child) end
   end
   if r.kind == "ptr" and s == t then s = r.child r = s.raw end
   if r.kind == "struct" then t[2], t[4], t[5] = r.names, r.kinds, s.const or nil end
@@ -74,7 +76,7 @@ local function qual(t, c, v)
   end
   return q
 end
-local function ptr(t)
+function ptr(t)
   local p = t.pointer
   if not p then p = make("ptr", 8, 8, { child = t, pk = I64 }) t.pointer = p end
   return p
