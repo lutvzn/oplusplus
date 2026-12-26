@@ -9,6 +9,14 @@ description: What O++ does not do, or does differently from standard Lua.
 - **Address space:** each interpreter reserves about 240 MB of addresses, which is not memory in use. It does not start under a lower `ulimit -v`, unless you [change that](/docs/command-line/#reserve-addresses).
 - **`os.date`:** `%Z` prints an offset instead of a name.
 
+## Scripts you don't trust
+
+O++ is not a sandbox. Run scripts from strangers in a separate process that the system restricts.
+
+- **Bytecode:** `load` also takes bytecode, unless its third argument is `"t"`. O++ checks it and refuses damaged files, but someone could still build a file that gets past the checks. Release 0.3 doesn't check the instructions at all.
+- **`ffi` and C modules** can read and write any memory, as in LuaJIT.
+- **Machine code:** a mistake in the compilers could let a script do harm. `-joff` turns them off.
+
 ## Mistakes in release 0.3
 
 These are fixed in the source code, and will be in the next release:

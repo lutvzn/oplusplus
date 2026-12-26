@@ -7,6 +7,7 @@ An entry needs: the version, what happens and what should, the shortest program 
 | Project | Problem | State |
 |---|---|---|
 | LuaJIT | [Tables filled from several results get a chain of traces](#luajit-tables-filled-from-several-results-get-a-chain-of-traces) | probably [#606](https://github.com/LuaJIT/LuaJIT/issues/606), open; a comment could add to it |
+| LuaJIT | [Large `uint64_t` numbers can become the wrong float](#luajit-large-uint64_t-numbers-can-become-the-wrong-float) | not reported; no issue found |
 | Blood | [A list that grows past 32 MB is copied](#blood-a-list-that-grows-past-32-mb-is-copied) | not reported; [#6020](https://github.com/anomalyco/blood/issues/6020), open, is about the same setting |
 | Blood | [Code for Intel Macs doesn't compile in pieces](#blood-code-for-intel-macs-doesnt-compile-in-pieces) | not reported; no short program yet |
 | Lua-Simple-XML-Parser | [The list of a node's properties has no values](#lua-simple-xml-parser-the-list-of-a-nodes-properties-has-no-values) | not reported; no issue found |
@@ -61,6 +62,30 @@ program that does the same, were right in 400 and 1,000 runs, so it depends on w
 
 Guess: a trace keeps the method that it found by the old `__index`. Not checked. Next: take parts out of the file until it stops.
 When making `tests/loops51.txt` anew, look at the difference: one of ten is wrong.
+
+## LuaJIT: large `uint64_t` numbers can become the wrong float
+
+State: not reported. A search of the issues on 26 December 2026 found none about it.
+Version: `b82d612f` (28 November 2026), x86-64 Linux.
+
+**What happens.** In compiled code, `tonumber` of a `uint64_t` from 2^63 on sometimes gives the float next to the nearest one. In the program below that is 25 of 400
+numbers, such as 11580069621631654884, which becomes 11580069621631655936 instead of 11580069621631653888. With `-joff` all are right.
+
+```lua
+local ffi = require "ffi"
+local a, u = ffi.new("uint64_t[400]"), 0x8000000000000401ULL
+for i = 0, 399 do a[i] = u u = u * 6364136223846793005ULL + 1442695040888963407ULL end
+local m = 0
+for i = 0, 399 do m = m + tonumber(a[i]) % 9 end
+print(m) --> -1712, and -5808 with -joff
+```
+
+**Cause**, read in the source and not tried: `asm_conv` in `lj_asm_x86.h` (line 887) converts it as a signed number and then adds 2^64, so it is rounded twice.
+
+**Fix**: for numbers with the top bit set, halve first and keep the lowest bit (`(x >> 1) | (x & 1)`), convert, and double the result.
+
+Found by a random program (ffi, 700003278). `tests/fuzz.sh` compares with LuaJIT as it is, so this shows up as a difference now and then: try `-joff` first. Another one
+(ffi, 700000965) was `ffi.copy` between places that overlap, which C leaves open.
 
 ## Blood: a list that grows past 32 MB is copied
 
