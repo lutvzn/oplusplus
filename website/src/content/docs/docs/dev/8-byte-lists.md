@@ -4,7 +4,7 @@ description: Why a value in a list takes 8 bytes, how that works with 64-bit who
 sidebar: { order: 2 }
 ---
 
-Lists had [16 bytes for each value](/docs/internals/memory/#values-in-lists) in normal mode up to release 0.3, and 8 in Lua 5.1 mode. The source code after it uses 8 in all modes, and in Lua 5.1 mode, large whole numbers in lists no longer become floats.
+Lists had [16 bytes for each value](/docs/internals/memory/#values-in-lists) in normal mode up to release 0.3, and 8 in Lua 5.1 mode. Since release 0.4 it's 8 in all modes, and in Lua 5.1 mode, large whole numbers in lists no longer become floats.
 
 ## How it works
 
@@ -46,4 +46,4 @@ table.insert(t, "x")
 print(#t)  --> 1 in Lua 5.1, 3 in O++ with --lua51
 ```
 
-The next `table.insert` then puts its value in the wrong place. Normal mode is right in both cases, and the source code after 0.3 is right in all modes.
+The next `table.insert` then puts its value in the wrong place. Normal mode is right in both cases, and release 0.4 is right in all modes.

@@ -3,7 +3,7 @@ title: Windows and Intel Macs
 description: How far O++ is on Windows and on Macs with Intel processors, how it is built for them, and what differs from Linux.
 ---
 
-O++ makes machine code for x86-64 processors on Linux, Windows and Intel Macs. Only Linux has downloads so far. The next release is meant to have them for all three.
+O++ makes machine code for x86-64 processors on Linux, Windows and Intel Macs. All three have [downloads](/docs/install/).
 
 | System | State |
 |---|---|
@@ -30,6 +30,7 @@ tests/port.sh ../lua    # on Windows (Git Bash) or the Mac: builds out/opp and t
 
 ## What is different on Windows
 
+- **The download is only the command**, as on Macs. The C library hasn't been built for either yet, and both lack the last tuning step of the Linux build, which made O++ about 5% faster in a test under Wine.
 - **C modules don't load.** They expect a `lua55.dll`, and the way O++ runs C code on its own stack is only written for Linux and macOS.
 - **`io.popen` waits** until the command has ended before Lua can read from it. A command that is written to starts when the file closes.
 - **No address space is reserved** at the start, because Windows counts it as memory in use. `--res` still reserves some.

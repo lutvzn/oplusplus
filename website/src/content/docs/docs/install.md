@@ -5,15 +5,28 @@ description: Download O++ or build it from source.
 
 ## Download
 
-[Releases](https://github.com/lutvzn/oplusplus/releases) have the `opp` command and the C library for Linux on x86-64. They need:
+[Releases](https://github.com/lutvzn/oplusplus/releases) have the `opp` command for processors with x86-64, SSE4.2 and POPCNT, which nearly all since 2011 have.
 
-- glibc 2.34 or newer, as in Ubuntu 22.04 and Debian 12
-- a processor with AVX2 and FMA. Versions after 0.3 only need SSE4.2 and POPCNT, which nearly all since 2011 have
+| System | File | Needs |
+|---|---|---|
+| **Linux** | `opp-0.4-linux-x86_64.tar.gz` | glibc 2.34 or newer, as in Ubuntu 22.04 and Debian 12 |
+| **Windows** | `opp-0.4-windows-x86_64.zip` | Windows 10 or newer |
+| **Intel Mac** | `opp-0.4-macos-x86_64.tar.gz` | macOS 15 or newer |
 
 ```sh
-tar xf opp-0.3-linux-x86_64.tar.gz
-opp-0.3-linux-x86_64/opp script.lua
+tar xf opp-0.4-linux-x86_64.tar.gz
+opp-0.4-linux-x86_64/opp script.lua
 ```
+
+The Linux download also has the C library, for [C, Python and other languages](/docs/guides/c-and-python/).
+
+The Windows and Mac programs aren't signed, so the system may refuse to start them after a download with a browser. On a Mac, this allows it:
+
+```sh
+xattr -d com.apple.quarantine opp-0.4-macos-x86_64/opp
+```
+
+[What differs on Windows and Macs](/docs/dev/platforms/)
 
 ## Build from source
 
@@ -41,4 +54,4 @@ blood build cabi --emit cdylib --emit-header out/opp.h -o out/libopp.so
 
 ## Other systems
 
-Machine code is made for x86-64 processors: on Linux, and in the newest source also on [Windows and Intel Macs](/docs/dev/platforms/). On other processors, O++ interprets everything.
+Machine code is made for x86-64 processors: on Linux, [Windows and Intel Macs](/docs/dev/platforms/). On other processors, O++ interprets everything.

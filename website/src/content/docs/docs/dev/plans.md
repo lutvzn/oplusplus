@@ -8,7 +8,6 @@ This section is for people who work on O++, or want to know why it is the way it
 
 ## Next
 
-- **Release 0.4**, with [LuaJIT mode](/docs/guides/lua-51/#what-luajit-mode-adds), fixes for [mistakes in 0.3](/docs/limits/#mistakes-in-release-03), and the first downloads for [Windows and Intel Macs](/docs/dev/platforms/).
 - **Loops that read a file line by line.** The code inside `for line in io.lines()` and `for word in s:gmatch()` isn't compiled as a loop yet, because the built-in function that delivers the next line stops the recording.
 - **LuaJIT's own benchmarks** where O++ is furthest behind, at 0.77 to 0.86 times its speed: `ray`, `recursive-ack`, `scimark-fft`, `recursive-fib` and `partialsums`.
 - **Larger programs**, in `bench/programs`: typically 1.19 times as fast as LuaJIT, but 0.7 to 0.9 times its speed in `lib_inspect`, `dijkstra` and `words`. In 19 other libraries that nobody had tuned for, it was typically 0.89×. The slowest were liluat (0.34×) and lua-algorithms (0.45×).

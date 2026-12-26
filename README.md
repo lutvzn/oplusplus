@@ -14,12 +14,20 @@ Embed O++ as a Blood package or load it as a C library from other languages. Cod
 
 ## Download
 
-[Releases](https://github.com/lutvzn/oplusplus/releases) have the `opp` command and the C library for Linux on x86-64. They need glibc 2.34 (Ubuntu 22.04, Debian 12 or newer) and, up to release 0.3, a CPU with AVX2 and FMA. Later ones only need SSE4.2 and POPCNT, which nearly all since 2011 have.
+[Releases](https://github.com/lutvzn/oplusplus/releases) have the `opp` command for x86-64 processors with SSE4.2 and POPCNT, which nearly all since 2011 have:
+
+| System | Needs |
+|---|---|
+| Linux | glibc 2.34: Ubuntu 22.04, Debian 12 or newer |
+| Windows | Windows 10 or newer |
+| Intel Mac | macOS 15 or newer |
 
 ```sh
-tar xf opp-0.3-linux-x86_64.tar.gz
-opp-0.3-linux-x86_64/opp script.lua
+tar xf opp-0.4-linux-x86_64.tar.gz
+opp-0.4-linux-x86_64/opp script.lua
 ```
+
+The Linux download also has the C library. Windows and Mac versions are new, and [differ in a few ways](https://oplusplus.org/docs/dev/platforms/).
 
 ## Build
 
@@ -132,7 +140,7 @@ O++ is faster than PUC Lua in all 45. Large numbers often come from loops where 
 
 ![Bar chart of O++ speed compared with LuaJIT on the same benchmarks: from 3.41× for insert down to 0.77× for ray.](assets/speed-luajit-dark.svg)
 
-The values are the CPU cycles used by PUC Lua 5.5.1 (`-O2`) or LuaJIT 2.1 divided by those used by O++, the median of 5 runs (3 for PUC Lua) on an Intel Core i7-13620H. This is the current source code, which is newer than release 0.3. Next to LuaJIT, O++ runs in LuaJIT mode. A few lines of two of our benchmarks are adapted there, and for Lua 5.5 a small file adds what LuaJIT's benchmarks need, such as the `bit` library.
+The values are the CPU cycles used by PUC Lua 5.5.1 (`-O2`) or LuaJIT 2.1 divided by those used by O++, the median of 5 runs (3 for PUC Lua) on an Intel Core i7-13620H. This is release 0.4. Next to LuaJIT, O++ runs in LuaJIT mode. A few lines of two of our benchmarks are adapted there, and for Lua 5.5 a small file adds what LuaJIT's benchmarks need, such as the `bit` library.
 
 [`bench/run.sh`](bench/run.sh) and [`bench/luajit.sh`](bench/luajit.sh) measure wall time. The second one downloads LuaJIT's benchmarks, because the licence of some of them is not clear. `bench/chart.py` draws the charts from this table.
 
@@ -196,7 +204,7 @@ The values are the CPU cycles used by PUC Lua 5.5.1 (`-O2`) or LuaJIT 2.1 divide
 - The collector works in small steps, but some parts still happen in one go: weak tables, finalizers and long texts. With
   hundreds of thousands of those, a program can pause for tens of milliseconds.
 - Each interpreter reserves about 240 MB of address space, not memory, so it does not start under a lower `ulimit -v`. `--no-res` reserves none, except 32 MB once there is machine code, and `--res size` another amount in megabytes; in Blood that is `Vm.with_reserve(bytes)`.
-- Windows and Intel Macs are new and not in a release yet. [What differs there](https://oplusplus.org/docs/dev/platforms/).
+- Windows and Intel Macs are new, and only have the command. [What differs there](https://oplusplus.org/docs/dev/platforms/).
 - `%Z` in `os.date` prints an offset.
 
 ## License

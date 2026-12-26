@@ -13,13 +13,13 @@ description: What O++ does not do, or does differently from standard Lua.
 
 O++ is not a sandbox. Run scripts from strangers in a separate process that the system restricts.
 
-- **Bytecode:** `load` also takes bytecode, unless its third argument is `"t"`. O++ checks it and refuses damaged files, but someone could still build a file that gets past the checks. Release 0.3 doesn't check the instructions at all.
+- **Bytecode:** `load` also takes bytecode, unless its third argument is `"t"`. O++ checks it and refuses damaged files, but someone could still build a file that gets past the checks. Releases before 0.4 didn't check the instructions at all.
 - **`ffi` and C modules** can read and write any memory, as in LuaJIT.
 - **Machine code:** a mistake in the compilers could let a script do harm. `-joff` turns them off.
 
 ## Mistakes in release 0.3
 
-These are fixed in the source code, and will be in the next release:
+Release 0.4 fixes these, so please update:
 
 - **`nan` in loops:** in some compiled loops, `x ~= x` doesn't notice that `x` has become `nan`.
 - **`pairs`:** in rare cases, a loop over a table with whole-number keys skips entries.

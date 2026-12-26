@@ -39,7 +39,7 @@ Very large or very small numbers go to `fmod`.
 
 ### On processors without FMA
 
-Versions after 0.3 also run on processors without that instruction. There, O++ gets the same exact result from ordinary multiplications, as long as the quotient is below 2^26:
+Since release 0.4, O++ also runs on processors without that instruction. There, it gets the same exact result from ordinary multiplications, as long as the quotient is below 2^26:
 
 - A divisor such as `1.5` or `360` uses so few binary digits that `q * b` is exact by itself.
 - Any other divisor, such as `0.1`, is split into two halves. Each half times `q` is exact, and the parts are subtracted one after the other.

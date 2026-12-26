@@ -29,11 +29,11 @@ Only in O++:
 | `--res size` | reserves about `size` megabytes of addresses, instead of 240 |
 | `--no-res` | reserves none at the start |
 | `--lua51` | runs [programs written for Lua 5.1](/docs/guides/lua-51/) |
-| `--luajit` | runs [programs written for LuaJIT](/docs/guides/lua-51/#what-luajit-mode-adds). Newer than release 0.3 |
+| `--luajit` | runs [programs written for LuaJIT](/docs/guides/lua-51/#what-luajit-mode-adds) |
 
 ## LuaJIT's options
 
-With `--luajit`, these work as in LuaJIT. They are newer than release 0.3.
+With `--luajit`, these work as in LuaJIT.
 
 | Option | What it does |
 |---|---|
@@ -63,5 +63,3 @@ opp --res 480 script.lua
 
 - **`--no-res`** is for systems that limit addresses, such as with `ulimit -v`. Some programs run a few percent slower. Machine code still gets an area of 32 MB, once there is any.
 - **`--res 480`** also covers loaded code. That lowers the highest point while loading more than about 1 MB of Lua code by a few megabytes. More than 480 rarely helps, and a size that the system can't give stops O++ at the start.
-
-These options are newer than release 0.3.

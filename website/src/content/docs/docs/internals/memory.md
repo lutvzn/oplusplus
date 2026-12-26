@@ -10,7 +10,7 @@ A Lua value is its content plus its type. Outside lists, O++ uses 16 bytes for e
 
 In a list, a value takes only 8 bytes. As in LuaJIT, the type hides in number patterns that no decimal uses. Lua 5.5 also has whole numbers of 64 bits, which leave no room for a type. The first time one beyond 2^46 goes into a list, O++ gives all lists 16 bytes for each value and carries on. [More about 8-byte lists](/docs/dev/8-byte-lists/).
 
-Release 0.3 has 8-byte lists only in [Lua 5.1 mode](/docs/guides/lua-51/), where such large numbers in lists may become floats instead.
+Up to release 0.3, only [Lua 5.1 mode](/docs/guides/lua-51/) had 8-byte lists, and such large numbers in lists could become floats there.
 
 ## Cleaning up
 

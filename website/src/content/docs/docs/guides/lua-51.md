@@ -6,7 +6,7 @@ sidebar: { order: 4 }
 
 ```sh
 opp --lua51 script.lua
-opp --luajit script.lua    # not in release 0.3
+opp --luajit script.lua
 ```
 
 A mode also turns on by itself when a script's first line names `lua5.1` or `luajit`, or when `opp` is started through a link with such a name. In Blood they are `vm.use_lua51()` and `vm.use_luajit()`, and in C `opp_lua51(L)` and `opp_luajit(L)`.
