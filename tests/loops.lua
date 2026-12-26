@@ -2489,3 +2489,17 @@ local function run(n) for i = 1, n do s = (s + parse("1.2." .. i % 7)) % 100003 
 for i = 1, 300 do run(100) end
 print(s)
 end
+
+-- `%q` in compiled code, which leaves for control characters.
+do
+  local strs = { "", "plain", 'a"b', "a\\b", "two\nlines", "\n", '\\"\n', "cr\r", "nul\0x", "tab\t1", "del\127", "high\200\255", "\"\"\"" , ("x"):rep(300) .. '"' }
+  local function quote(s, n) return ("<%q|%s %d>"):format(s, s, n) end
+  local h, out = 0, {}
+  for r = 1, 400 do
+    local s = strs[r % #strs + 1]
+    local q = quote(s, r) .. string.format("%q", s .. r % 3)
+    for i = 1, #q do h = (h * 31 + q:byte(i)) % 1000003 end
+    if r <= #strs then out[#out + 1] = #q end
+  end
+  print(h, table.concat(out, " "))
+end

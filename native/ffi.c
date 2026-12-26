@@ -381,9 +381,9 @@ static void loop_concat(uint64_t *c) {
   c[0] = text_id(s, s->blob + s->end, end - s->end);
 }
 /* `string.format(c[3], ...)` with the values from `c[4]` on, `c[2]` & 7 of them, for a format with nothing but text, `%%`, `%s` and,
-   for whole numbers, `%d`, `%x` and `%X` with a `0` and a width below 100. Of the other bits of `c[2]`, 8 is for numbers of up to
-   14 digits and 16 << i says that value i is a number and not a string. Else 0, and when there is no room. The pool is `c[1]` bytes
-   from `c`. */
+   for whole numbers, `%d`, `%x` and `%X` with a `0` and a width below 100, and `%q` for strings without control characters other
+   than newlines. Of the other bits of `c[2]`, 8 is for numbers of up to 14 digits and 16 << i says that value i is a number and not
+   a string. Else 0, and when there is no room. The pool is `c[1]` bytes from `c`. */
 static void loop_format(uint64_t *c) {
   Strs *s = (Strs *)((char *)c + (int64_t)c[1]);
   uint64_t n = c[2] & 7, old = c[2] & 8, end = s->end, used = 0, at = s->ents[c[3]].off, stop = at + s->ents[c[3]].len;
@@ -406,6 +406,21 @@ static void loop_format(uint64_t *c) {
     uint64_t number = c[2] & 16u << used, v = c[4 + used++], more, neg = 0;
     const uint8_t *from;
     uint8_t t[24];
+    if (how == 'q') {
+      /* A string without control characters other than newlines, which all modes write the same. */
+      if (number || zero || width) return;
+      from = s->blob + s->ents[v].off; more = s->ents[v].len;
+      if (s->room - end < 2 * more + 2) return;
+      s->blob[end++] = '"';
+      for (uint64_t i = 0; i < more; i++) {
+        uint8_t b = from[i];
+        if ((b < 32 && b != '\n') || b == 127) return;
+        if (b == '"' || b == '\\' || b == '\n') s->blob[end++] = '\\';
+        s->blob[end++] = b;
+      }
+      s->blob[end++] = '"';
+      continue;
+    }
     if (number) {
       uint64_t k = sizeof t, base = how == 'x' || how == 'X' ? 16 : 10;
       if (how != 's' && how != 'd' && base == 10) return;
