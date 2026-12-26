@@ -274,6 +274,8 @@ fn Vm.ffi(mut vm: Vm, a: Args, op: u32) -> u64 needs { Sys } fails { Throw } {
         27 => {
             let (to, from, n) = (vm.arg(a, 1), vm.arg(a, 2), vm.arg(a, 3))
             if vm.has_address(to) && vm.has_address(from) && n.tag == INT && n.bits < 1 << 32 { Native.f_copy(vm.uds[to.bits].data, vm.uds[from.bits].data, n.bits); return 0 }
+            // A string's bytes, with the zero after them.
+            if vm.has_address(to) && from.tag == STR && n.tag == INT && n.bits <= vm.s.len(from.bits) + 1 { let p = vm.c_text(from.bits); Native.f_copy(vm.uds[to.bits].data, p, n.bits); return 0 }
             let _ = vm.c_slow(a, "copies")?
             0
         }
@@ -556,9 +558,23 @@ pub fn Vm.c_arith(mut vm: Vm, op: u8, a: Value, b: Value, dst: u64) -> bool need
 }
 
 /// Whether `a < b` (`how` 0), `a <= b` (1) or `a == b` (2), if one is a 64-bit integer.
+/// What `==` compares of a pointer or an array; `nil` is the null pointer.
+pub fn Vm.address_of(vm: Vm, v: Value) -> Option<u64> {
+    if v.tag == NIL { return .Some(0) }
+    if !vm.is_cdata(v) { return .None }
+    let t = vm.uds[v.bits].meta
+    if vm.t.v[t].get_int(C_POINTER).tag != TRUE && vm.t.v[t].get_int(C_DECAY).tag != TAB { return .None }
+    .Some(vm.uds[v.bits].data)
+}
+
 pub fn Vm.c_compare(vm: Vm, how: u32, a: Value, b: Value) -> Option<bool> {
     let ty = vm.wide_of(a, b)
-    if ty == 0 { return .None }
+    if ty == 0 {
+        if how != 2 { return .None }
+        let x = match vm.address_of(a) { .Some(q) => q, .None => { return .None } }
+        let y = match vm.address_of(b) { .Some(q) => q, .None => { return .None } }
+        return .Some(x == y)
+    }
     let x = match vm.wide_value(a) { .Some(q) => q, .None => { return .None } }
     let y = match vm.wide_value(b) { .Some(q) => q, .None => { return .None } }
     if how == 2 { return .Some(x == y) }

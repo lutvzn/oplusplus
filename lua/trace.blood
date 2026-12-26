@@ -1909,7 +1909,8 @@ fn Trace.new_field(mut t: Trace, r: u32, k: u64) -> u32 {
 }
 fn Spot.place(s: Spot) -> u64 { s.kind.to_u64() | s.step.to_u64() << 8 }
 /// A function of the `ffi` library, by its number there.
-fn Vm.rec_ffi(mut vm: Vm, id: u32, at: u64, args: Vec<u32>) -> u32 {
+fn Vm.rec_ffi(mut vm: Vm, id: u32, at: u64, args: Vec<u32>) -> u32 needs { Native } {
+    if id == 27 && args.len() == 3 { vm.rec_copy(at, args); return 0 }
     let t = if args.len() > 0 { vm.c_type(vm.at(at)) } else { 0 }
     if t == 0 || (id != 24 && id != 26 && id != 29) || (id != 24 && args.len() < 2) { vm.tr.stop("ffi function $id"); return 0 }
     vm.rec_same(vm.at(at), args[0])
@@ -2118,10 +2119,28 @@ fn Vm.rec_bits(mut vm: Vm, op: u32, at: u64, args: Vec<u32>) -> u32 {
     }
     vm.tr.emit(IR_CNEW, UDATA, r, 0, ty.to_u64())
 }
+/// `ffi.copy(to, from, n)`, from C data or from a string that is always the same.
+fn Vm.rec_copy(mut vm: Vm, at: u64, args: Vec<u32>) needs { Native } {
+    let (to, from, n) = (vm.at(at), vm.at(at + 1), vm.at(at + 2))
+    // The interpreter has made C's copy of the string by now.
+    let copy = if from.tag == STR && vm.tr.ir[args[1]].op == IR_K && from.bits < vm.s.copies.len() { vm.s.copies[from.bits] } else { 0 }
+    let text = copy != 0
+    if !vm.has_address(to) || (!text && !vm.has_address(from)) || n.tag != INT { vm.tr.stop("ffi.copy"); return }
+    let d = vm.rec_data(to, args[0])
+    let s = if text { vm.tr.k(Value.int(copy.to_i64())) } else { vm.rec_data(from, args[1]) }
+    let limit = vm.tr.k(Value.int(if text { vm.s.len(from.bits).to_i64() + 1 } else { -1 }))
+    if vm.tr.on { vm.rec_buffer_call(16, [d, s, args[2], limit]) }
+}
 /// A comparison of C data, `how` as in `c_compare`.
 fn Vm.rec_wide_cmp(mut vm: Vm, how: u32, op: u8, x: Value, rx: u32, y: Value, ry: u32) {
     let yes = match vm.c_compare(how, x, y) { .Some(q) => q, .None => { vm.tr.stop("comparison of C data"); return } }
     if how != 2 && vm.is_unsigned(vm.wide_of(x, y)) { vm.tr.stop("unsigned comparison"); return }
+    if vm.wide_of(x, y) == 0 {
+        let p = if x.tag == NIL { vm.tr.k(Value.int(0)) } else { vm.rec_data(x, rx) }
+        let q = if y.tag == NIL { vm.tr.k(Value.int(0)) } else { vm.rec_data(y, ry) }
+        if vm.tr.on { vm.rec_cmp(op, p, q, yes) }
+        return
+    }
     let a = vm.rec_whole(x, rx)
     let b = vm.rec_whole(y, ry)
     if vm.tr.on { vm.rec_cmp(op, a, b, yes) }
@@ -2382,6 +2401,7 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
             return
         }
         if id >= N_FFI && id < N_FFI + 30 {
+            if id - N_FFI == 27 && want != 0 { vm.tr.stop("ffi.copy"); return }
             v = vm.rec_ffi(id - N_FFI, abs + a + 1, args)
             if vm.tr.on { vm.rec_result(o + a, want, v) }
             return

@@ -453,8 +453,15 @@ static void loop_base(uint64_t *c) {
   c[0] = neg ? 0 - v : v;
   c[4] = 3;
 }
+/* `ffi.copy`: `c[3]` bytes from `c[2]` to `c[1]`; 0, so that the interpreter does it, if that is more than `c[4]`. */
+static void loop_move(uint64_t *c) {
+  uint64_t n = c[3];
+  if (n >= 1u << 31 || n > c[4]) { c[0] = 0; return; }
+  opp_f_copy(c[1], c[2], n);
+  c[0] = 1;
+}
 uint64_t opp_b_at(uint32_t which) {
-  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text, loop_num, loop_join, loop_rep, loop_key, loop_case, loop_tonumber, loop_find, loop_concat, loop_format, loop_base, loop_chars };
+  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text, loop_num, loop_join, loop_rep, loop_key, loop_case, loop_tonumber, loop_find, loop_concat, loop_format, loop_base, loop_chars, loop_move };
   return (uint64_t)(uintptr_t)all[which];
 }
 

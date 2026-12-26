@@ -282,3 +282,25 @@ do
   for i = 1, 3000 do t = t + s.A * 100 + p.B + a[i % 2].A + null.B + s.x + p[0].x end
   print(t, s.A, p.B, a[1].B, null.A, pcall(function() s.A = 1 end))
 end
+
+-- Pointers compared with each other and with nil, and copies, in loops too.
+do
+  local buf, other = ffi.new("uint8_t[?]", 4096), ffi.new("char[?]", 64)
+  local p, null = ffi.cast("uint8_t *", buf), ffi.cast("uint8_t *", 0)
+  ffi.copy(other, "0123456789")
+  local n, names = 0, { "abcdefgh", "ijklmnop" }
+  for i = 1, 3000 do
+    local q = p + i % 3
+    if q == nil then n = n + 1 end
+    if null == nil then n = n + 2 end
+    if q ~= p then n = n + 4 end
+    if q == buf then n = n + 8 end
+    if nil ~= null then n = n + 16 end
+    ffi.copy(buf + (i % 100) * 20, "abcdefgh", i % 9)
+    ffi.copy(p + (i % 100) * 20 + 8, other, i % 7)
+    ffi.copy(q + 2000, names[i % 2 + 1], 8)
+  end
+  print(n, ffi.string(buf, 60), ffi.string(buf + 1980, 30))
+  for i = 1, 100 do ffi.copy(buf, "xy", i < 90 and 2 or 3) end
+  print(ffi.string(buf))
+end

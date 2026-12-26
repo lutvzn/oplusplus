@@ -431,3 +431,5 @@ true
 288000	ctype<unsigned char *>	ctype<int *>	8		3
 false	tests/ffi.lua:272: attempt to perform arithmetic on 'unsigned char [64]' and 'number'
 915000	3	-4	-4	3	false	tests/ffi.lua:283: attempt to write to constant location
+22000	abcdefgh012345      abcdefgh012345      abcdefgh012345      	abcdefgh012345      abcdefghop
+xy
