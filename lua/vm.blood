@@ -770,17 +770,34 @@ fn Vm.call_nested(mut vm: Vm, func: u64, n: u64, want: i32) needs { Sys } fails 
         let f = vm.x.frames[vm.x.frames.len() - 1]
         let at: u32 = if vm.jit.off || vm.x.hmask != 0 || f.kind != K_LUA { 0 } else { vm.jat[f.pc] }
         // Straight into machine code; if that leaves early the interpreter goes on from there.
-        if at == 0 || vm.machine(at.to_u64()) != 1 { vm.exec(me, floor)? }
+        if at == 0 || !vm.machine_nested(at, f.pc, me, floor)? { vm.exec(me, floor)? }
     }
 }
 
-/// Runs the machine code at `at` for the newest frame. 1 if a `C_FRESH` call returned, 2 if a loop is about to be
-/// recorded; otherwise the interpreter goes on with the newest frame.
-pub fn Vm.machine(mut vm: Vm, at: u64) -> u32 needs { Sys } {
+/// `machine` for the `C_FRESH` call above `floor` of thread `me`. Whether it returned.
+@inline
+fn Vm.machine_nested(mut vm: Vm, at: u32, from: u32, me: u32, floor: u64) -> bool needs { Sys } fails { Throw } {
+    let how = try { vm.machine(at.to_u64(), from.to_u64())? } catch { Throw { .. } => NONE }
+    if how == NONE {
+        vm.recover(me, floor)?
+        if vm.exit { vm.exit = false; return true }
+    }
+    how == 1
+}
+
+/// Runs the machine code at `at` for the newest frame, which is at instruction `from`. 1 if a `C_FRESH` call returned, 2 if a loop is
+/// about to be recorded or the interpreter has to look at the newest frame, 3 as `go_on`; otherwise the interpreter goes on with
+/// the newest frame's instruction.
+pub fn Vm.machine(mut vm: Vm, at: u64, from: u64) -> u32 needs { Sys } fails { Throw } {
     vm.x.frames.reserve(8)
     Native.enter(mut vm, vm.jc[0] + at)
     if vm.jc[4] != 0 { vm.jc[4] = 0; return 1 }
-    if vm.area[0] == 0 { return 0 }
+    if vm.area[0] == 0 { return vm.go_on(from)? }
+    vm.machine_event()
+}
+
+/// What machine code left for: a loop to be recorded, or a way out of one.
+pub fn Vm.machine_event(mut vm: Vm) -> u32 needs { Sys } {
     let out = vm.area[0] - 1
     vm.area[0] = 0
     // A hot loop, about to go round.
@@ -820,7 +837,7 @@ fn Vm.test_nested(mut vm: Vm, f: Value, x: Value, y: Value) -> bool needs { Sys 
         let floor = vm.x.frames.len()
         vm.x.frames.push(Frame { func: p.to_u32(), base: p.to_u32() + 1, pc: h.code, cl: f.bits.to_u32(), kb: h.k, nvar: 2, want: 1, cdst: 0, saved: 0, nret: 0, kind: K_LUA, cont: C_FRESH, flags: 0, ext: 0 })
         let me = vm.cur
-        if vm.machine(h.entry.to_u64()) != 1 { vm.exec(me, floor)? }
+        if !vm.machine_nested(h.entry, h.code, me, floor)? { vm.exec(me, floor)? }
     } else { vm.call_nested(p, 2, 1)? }
     vm.x.top = p
     !vm.at(p).falsy()

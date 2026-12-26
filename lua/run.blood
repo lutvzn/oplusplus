@@ -84,6 +84,178 @@ fn Vm.grown(mut vm: Vm, fi: u64) needs { Sys } fails { Throw } {
     if vm.t.fresh > vm.t.limit && vm.gc.max != NO_LIMIT && vm.x.frames.len() == fi + 1 { vm.collect_at(vm.scratch())? }
 }
 
+/// Does the instruction at which machine code left frame `fi`, if it is one of those that this happens to most, and leaves
+/// the frame's `pc` behind it. False if the interpreter has to: then nothing has changed. The same as in `run`, but
+/// without all that `run` has to look at around it, which costs more than most instructions do.
+@overflow(wrap) @inline(always)
+fn Vm.step_one(mut vm: Vm, fi: u64) -> bool needs { Sys } fails { Throw } {
+    let base = vm.x.frames[fi].base.to_u64()
+    if base + SLACK > vm.x.stk.len() { return false }
+    let pc = vm.x.frames[fi].pc.to_u64()
+    let i = vm.code[pc]
+    let a = base + i_a(i).to_u64()
+    match i_op(i) {
+        OP_CALL => {
+            let b = i_b(i)
+            let n = if b != 0 { b - 1 } else { vm.x.top - a - 1 }
+            let want = i_c(i).to_i32() - 1
+            let f = Value { tag: vm.x.stk[a].tag, bits: vm.x.stk[a].bits }
+            if a + n + 256 + SLACK > vm.x.stk.len() { return false }
+            if f.tag == FN {
+                let p = vm.clos[f.bits].proto
+                if p >= NATIVE { return false }
+                vm.x.frames[fi].pc = pc.to_u32() + 1
+                vm.enter_lua(p, f.bits, a, n, want)
+                return true
+            }
+            if f.tag != NAT { return false }
+            vm.x.frames[fi].pc = pc.to_u32() + 1
+            if in_place_id(f.bits.to_u32()) && vm.in_place(f.bits.to_u32(), a, n, want) {
+                if vm.t.fresh > vm.t.limit { vm.collect_at(a + 1)? }
+                return true
+            }
+            vm.nat = a
+            vm.x.top = a + 1 + n
+            vm.pend = Frame { func: a.to_u32(), base: a.to_u32() + 1, pc: 0, cl: 0, kb: 0, nvar: 0, want, cdst: 0, saved: 0, nret: 0, kind: K_NAT, cont: C_CALL, flags: 0, ext: 0 }
+            let nr = vm.native(f.bits.to_u32(), Args { base: a + 1, n })?
+            if nr == SWITCH { return true }
+            vm.nat = 0
+            if want < 0 { vm.x.top = a + nr } else {
+                let k = nr
+                while k < want.to_u64() { vm.x.stk[a + k].tag = NIL; vm.x.stk[a + k].bits = 0; k += 1 }
+            }
+            if vm.s.fresh > vm.s.limit || vm.t.fresh > vm.t.limit { vm.collect_at((if want < 0 { vm.x.top } else { a + want.to_u64() }))? }
+            if vm.x.hmask & 2 != 0 { let p = vm.pend; vm.hook_native(b"return", p, nr)? }
+            true
+        }
+        OP_SETTABLE | OP_SETFIELD => {
+            let t = Value { tag: vm.x.stk[a].tag, bits: vm.x.stk[a].bits }
+            if t.tag != TAB { return false }
+            let kb = vm.x.frames[fi].kb.to_u64()
+            let v = if i_k(i) { vm.k[kb + i_c(i)] } else { vm.x.stk[base + i_rc(i).to_u64()] }
+            let key = if i_op(i) == OP_SETFIELD { vm.k[kb + i_b(i)] } else { vm.x.stk[base + i_rb(i).to_u64()] }
+            vm.x.frames[fi].pc = pc.to_u32() + 1
+            vm.t.wrote(mut vm.gc, t.bits, key, v)
+            if key.tag == INT {
+                if vm.t.v[t.bits].update_int(key.bits - 1, v) { return true }
+                if vm.t.v[t.bits].meta == 0 { vm.t.fresh += vm.t.v[t.bits].set_int(key.bits.to_i64(), v); vm.grown(fi)?; return true }
+            } else if key.tag == STR {
+                if vm.t.v[t.bits].update(STR, key.bits, v) { return true }
+                if vm.t.v[t.bits].meta == 0 { vm.t.fresh += vm.t.v[t.bits].set(key, v); vm.grown(fi)?; return true }
+            }
+            let _ = vm.set_index(t, key, v, i_a(i).to_i64())?
+            vm.grown(fi)?
+            true
+        }
+        OP_GETTABLE => {
+            let b = i_rb(i).to_u64()
+            let o = vm.x.stk[base + b]
+            let key = vm.x.stk[base + i_rc(i).to_u64()]
+            vm.x.frames[fi].pc = pc.to_u32() + 1
+            if o.tag == TAB && key.tag == STR {
+                let v = vm.t.chain(o.bits, key.bits)
+                if v.tag != NONE { vm.put(a, v); return true }
+            }
+            vm.index(o, key, a, b.to_i64())?
+            true
+        }
+        OP_RETURN => {
+            if i_k(i) { return false }
+            vm.x.frames[fi].pc = pc.to_u32() + 1
+            let n = if i_b(i) != 0 { i_b(i) - 1 } else { vm.x.top - a }
+            let fr = vm.x.frames[fi]
+            let to = fr.func.to_u64()
+            for k in 0..n { vm.x.stk[to + k] = vm.x.stk[a + k] }
+            vm.x.frames.truncate(fi)
+            vm.finish(fr, n)?
+            true
+        }
+        OP_NEWTABLE => {
+            if vm.t.fresh > vm.t.limit { return false }
+            let na = i_c(i)
+            let nh: u64 = if i_b(i) == 0 { 0 } else { 1 << (i_b(i) - 1) }
+            vm.t.refill(na, nh)
+            let id = vm.t.alloc()
+            if nh != 0 || na != 0 { vm.t.reserve(id.to_u64(), na, nh) }
+            vm.x.stk[a].tag = TAB
+            vm.x.stk[a].bits = id.to_u64()
+            vm.x.frames[fi].pc = pc.to_u32() + 1
+            true
+        }
+        OP_TAILCALL => {
+            let n = if i_b(i) != 0 { i_b(i) - 1 } else { vm.x.top - a - 1 }
+            let f = Value { tag: vm.x.stk[a].tag, bits: vm.x.stk[a].bits }
+            if a + n + 512 + SLACK > vm.x.stk.len() { return false }
+            if f.tag != FN || vm.clos[f.bits].proto >= NATIVE {
+                if f.tag != NAT { return false }
+                vm.x.frames[fi].pc = pc.to_u32() + 1
+                vm.precall(a, n, -1, C_CALL, 0, 0)?
+                return true
+            }
+            if i_k(i) { vm.close_ups(base) }
+            let h = vm.hot[vm.clos[f.bits].proto]
+            let to = vm.x.frames[fi].func.to_u64()
+            for k in 0..n + 1 { vm.x.stk[to + k] = vm.x.stk[a + k] }
+            for k in n + 1..h.params.to_u64() + 1 { vm.x.stk[to + k] = VNIL }
+            vm.x.frames[fi].base = to.to_u32() + 1
+            vm.x.frames[fi].pc = h.code
+            vm.x.frames[fi].cl = f.bits.to_u32()
+            vm.x.frames[fi].kb = h.k
+            vm.x.frames[fi].nvar = n.to_u32()
+            vm.x.frames[fi].flags = FL_TAIL
+            vm.x.frames[fi].ext = 0
+            true
+        }
+        OP_GETUPVAL => {
+            let v = vm.get_up(vm.clos[vm.x.frames[fi].cl].up[i_b(i)])
+            vm.put(a, v)
+            vm.x.frames[fi].pc = pc.to_u32() + 1
+            true
+        }
+        _ => false,
+    }
+}
+
+@inline(always)
+fn Vm.enter_lua(mut vm: Vm, p: u32, f: u64, func: u64, n: u64, want: i32) {
+    let h = vm.hot[p]
+    let k = n
+    while k < h.params.to_u64() { vm.x.stk[func + 1 + k].tag = NIL; vm.x.stk[func + 1 + k].bits = 0; k += 1 }
+    vm.x.frames.push(Frame { func: func.to_u32(), base: func.to_u32() + 1, pc: h.code, cl: f.to_u32(), kb: h.k, nvar: n.to_u32(), want, cdst: 0, saved: 0, nret: 0, kind: K_LUA, cont: C_CALL, flags: 0, ext: 0 })
+}
+
+/// Goes on after machine code that was entered at instruction `from` has left, for as long as `step_one` knows what to do and there
+/// is machine code to go on with. 1 if a `C_FRESH` call returned; 2 if the interpreter has to look at the newest frame, 3 if it
+/// may be behind a call with no way in; 0 if it has to do the instruction there.
+@overflow(wrap)
+pub fn Vm.go_on(mut vm: Vm, from0: u64) -> u32 needs { Sys } fails { Throw } {
+    let from = from0
+    loop {
+        if vm.jc[JC_SPLIT] != 0 || vm.jc[JC_STOP] != 0 || vm.x.hmask != 0 { return 0 }
+        let fi = vm.x.frames.len() - 1
+        let pc = vm.x.frames[fi].pc.to_u64()
+        if pc == from && vm.t.phase == GC_IDLE {
+            let cl = vm.x.frames[fi].cl.to_u64()
+            let p = vm.clos[cl].proto.to_u64()
+            let m = vm.hot[p].misses
+            if m != NONE && m % ODD_ONE < JIT_MISSES {
+                vm.hot[p].misses = m + 1
+                if (m + 1) % ODD_ONE == JIT_MISSES { vm.jit_compile(p, vm.x.frames[fi].base.to_u64(), cl, false); return 0 }
+            }
+        }
+        if !vm.step_one(fi)? { return 0 }
+        if vm.exit || vm.nat != 0 || vm.x.hmask != 0 || vm.tr.on || vm.jc[JC_STOP] != 0 { return 2 }
+        from = vm.x.frames[vm.x.frames.len() - 1].pc.to_u64()
+        let at = vm.jat[from]
+        if at == 0 { return 3 }
+        if vm.settle() { return 2 }
+        vm.x.frames.reserve(8)
+        Native.enter(mut vm, vm.jc[0] + at.to_u64())
+        if vm.jc[4] != 0 { vm.jc[4] = 0; return 1 }
+        if vm.area[0] != 0 { return vm.machine_event() }
+    }
+}
+
 @overflow(wrap) @inline(never)
 pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
     let fi: u64 = 0
@@ -149,11 +321,10 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
             }
             warm = false
             let at = vm.jat[pc]
-            let from = pc
             // It has no way in behind a call that it compiled as giving one result: go on to the next one after that.
             if left { left = false; if at == 0 { one = vm.code[pc] } }
             if at != 0 && !vm.settle() {
-                match vm.machine(at.to_u64()) { 1 => return, 2 => continue, _ => () }
+                match vm.machine(at.to_u64(), pc)? { 1 => return, 2 => continue, 3 => { left = true; continue }, _ => () }
                 left = true
                 fi = vm.x.frames.len() - 1
                 base = vm.x.frames[fi].base.to_u64()
@@ -168,12 +339,6 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
                     for up in 0..std.num.min(vm.x.frames.len(), 8) {
                         let f = vm.x.frames[fi - up]
                         if f.kind == K_LUA && vm.clos[f.cl].proto.to_u64() == p { vm.jit_compile(p, f.base.to_u64(), f.cl.to_u64(), true); break }
-                    }
-                } else if pc == from && vm.t.phase == GC_IDLE {
-                    let p = vm.clos[cl].proto.to_u64()
-                    if vm.hot[p].misses != NONE && vm.hot[p].misses % ODD_ONE < JIT_MISSES {
-                        vm.hot[p].misses += 1
-                        if vm.hot[p].misses % ODD_ONE == JIT_MISSES { vm.jit_compile(p, base, cl, false) }
                     }
                 }
             }
