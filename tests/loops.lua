@@ -1606,3 +1606,18 @@ do -- a cleared list that is filled again while the hash part has the key after 
     for r = 1, 3 do local k, m = 0 for k in next, f(n) do s = s + k c = c + 1 if c > 9999 then break end end end
   end print(s, c)
 end
+do -- `..` outside loops of its own: all kinds of parts, metamethods, errors, collections, and many parts.
+  local function j(a, b) return a .. b end local function k(a, b, c) return a .. "-" .. b .. ":" .. c end local function own(a) local x = "<" .. a local y = x .. ">" return x, y end
+  local function many(a, b) return a .. b .. a .. b .. a .. b, a .. b .. a .. b .. a .. b .. a .. b end
+  local m = setmetatable({}, { __concat = function(x, y) return (type(x) == "table" and "T" or x) .. (type(y) == "table" and "T" or y) end })
+  local h, n = 0, 0 local vals = { "a", "", 7, -12, 0.5, "long text of more than eight", m, 123456789012, 1e15 + 0.5, ("x"):rep(300) }
+  for r = 1, 40 do for i = 1, #vals do for l = 1, #vals do for _, s in ipairs { j(vals[i], vals[l]), (k(vals[l], vals[i], r)), (select(2, own(vals[l]))) } do n = n + #s h = (h * 31 + #s + (s:byte(r % (#s + 1) + 1) or 1)) % 1000003 end end end end print(n, h)
+  local keep = {} for r = 1, 30000 do keep[r % 50 + 1] = j("t", r) .. j(r, "u") if r % 9000 == 0 then collectgarbage() end end print(keep[1], keep[50], many("p", 3))
+  for _, v in ipairs { true, print, {} } do for r = 1, 60 do pcall(j, "a", v) end print((select(2, pcall(j, "a", v))), (select(2, pcall(j, v, 1)))) end
+end
+do -- `string.format` in itself, after an error, and `%q` with every byte.
+  local o = setmetatable({}, { __tostring = function() return ("<%s|%d>"):format("in", 5) end }) local all = {} for i = 0, 255 do all[i + 1] = string.char(i) .. (i % 3 == 0 and "7" or "") end
+  local q = ("%q"):format(table.concat(all)) local h = 0 for i = 1, #q do h = (h * 31 + q:byte(i)) % 1000003 end print(#q, h, ("%q %q"):format("", 'a"b\\c'))
+  for i = 1, 3 do print(("%s-%d-%s-%5d|%x%c%%"):format("a", i, tostring(o), i, 255, 65), pcall(string.format, "%d %d", 1), (("%s"):rep(4)):format(tostring(o), ("%d"):format(i), "", ("x"):rep(20))) end
+  print(pcall(string.format, "%"), pcall(string.format, "%y", 1), pcall(string.format, "%10q", "x"))
+end

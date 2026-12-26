@@ -538,3 +538,13 @@ false
 593074
 407250
 441	147
+731100	699378
+t3000030000u	t2999929999u	p3p3p3	p3p3p3p3
+tests/loops51.lua:1081: attempt to concatenate local 'b' (a boolean value)	tests/loops51.lua:1081: attempt to concatenate local 'a' (a boolean value)
+tests/loops51.lua:1081: attempt to concatenate local 'b' (a function value)	tests/loops51.lua:1081: attempt to concatenate local 'a' (a function value)
+tests/loops51.lua:1081: attempt to concatenate local 'b' (a table value)	tests/loops51.lua:1081: attempt to concatenate local 'a' (a table value)
+417	608124	"" "a\"b\\c"
+a-1-<in|5>-    1|ffA%	false	<in|5>1xxxxxxxxxxxxxxxxxxxx
+a-2-<in|5>-    2|ffA%	false	<in|5>2xxxxxxxxxxxxxxxxxxxx
+a-3-<in|5>-    3|ffA%	false	<in|5>3xxxxxxxxxxxxxxxxxxxx
+false	false	true	"x"

@@ -5267,6 +5267,32 @@ priv fn Gen.made_text(mut s: Gen, a: u64) {
     s.j.st(RBP, rb(a), RAX)
     s.tag(a, STR)
 }
+/// Joins the `n` registers from `a` on, if they are strings and numbers that loop_join knows.
+priv fn Gen.join(mut s: Gen, a: u64, n: u64) {
+    if n > 6 { s.stop(); return }
+    s.pass_k(2, n.to_i64() + if s.old { 8 } else { 0 })
+    for i in 0..n {
+        let r = a + i
+        if s.fact(r) != STR {
+            let number = s.j.label(); let float = s.j.label(); let go = s.j.label()
+            let how = VM_AREA + (CALL.to_i64() + 2) * 8
+            s.guard(r, STR, number)
+            s.j.jmp(go)
+            s.j.bind(number)
+            s.guard(r, INT, float)
+            s.j.mi(true, X_OR, RBX, how, (16 << i).to_i64())
+            s.j.jmp(go)
+            s.j.bind(float)
+            if s.old { s.need(r, FLT); s.j.mi(true, X_OR, RBX, how, (1024 << i).to_i64()) } else { s.stop() }
+            s.j.bind(go)
+        }
+        s.get(RAX, r)
+        s.pass_r(3 + i.to_i64(), RAX)
+    }
+    s.pass_k(1, VM_ENTS - VM_AREA - CALL.to_i64() * 8)
+    s.helper(6)
+    s.made_text(a)
+}
 /// Looks for the key rsi (hash edi, tag r9d) in the hash part of the table at rax alone: its value as from `field`, or nil.
 priv fn Gen.raw_key(mut s: Gen) {
     let look = s.j.label(); let step = s.j.label(); let none = s.j.label(); let done = s.j.label()
@@ -6149,6 +6175,7 @@ priv fn Gen.one(mut s: Gen, i: u64) {
             s.j.bind(done)
             s.put_int(a, RCX)
         }
+        OP_CONCAT => s.join(a, i_b(i)),
         OP_JMP => s.goto((s.pc.to_i64() + 1 + i_sbx(i)).to_u64()),
         OP_EQ => s.equal(i, a, b),
         OP_EQK => s.equal_k(i, a, kb),
