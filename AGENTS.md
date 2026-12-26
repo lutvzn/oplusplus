@@ -317,6 +317,10 @@ Objects that loops make and keep (`meta` 0.70x to 2.5x, `oop` 0.95x to 2.2x): `s
 for an outer `a` and every store to a global, was only recorded for C data. Such loops were never compiled: `count = count + 1` 4.2 to 0.5 ns.
 Of the 20 programs only `lru` gained (1.09x). Try small tests in a function too, not just in the main chunk. Not yet: `setmetatable` for other tables.
 
+`pcall` (0.85x to 1.7x) was not the calls: `t[k] = nil` where there is nothing stopped the recording. Now that checks that nothing is there and does
+nothing, or in a list without a metatable stores nil whatever is there. Left: new number keys in a table whose entries are in the hash part, as when it was
+not filled in order (`loop_key` takes strings, tables and functions only). None of the 20 programs gained.
+
 A crash, in version 0.3 too: a table that is only made in a loop and is in itself (`local t = {} t.y = t`) made `Trace.used` call itself
 without end. `Trace.holds` finds it now, and the table is really made. `tests/fuzz/objects.py` finds this. `made.py` had made empty programs
 in the container, whose Python is older, and those are all the same: `fuzz.sh` now says when a generator fails.

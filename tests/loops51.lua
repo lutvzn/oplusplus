@@ -1051,3 +1051,11 @@ do -- fields of outer tables and globals that loops write: new ones, cleared one
   local function swap(n) local c = 0 for i = 1, n do gx = i if i == n - 20 then setmetatable(_G, { __newindex = function(t, k, v) rawset(t, k, v) c = c + 1 end }) end if i == n - 10 then gx = nil end if i > n - 5 then gnew = i end end setmetatable(_G, nil) return c, gx, gnew end print(swap(400)) gx, gy, gnew = nil
   local none local function bad(n) local t = { x = 1 } none = t for i = 1, n do if i == n then none = nil end none.x = i end end print((pcall(bad, 300)))
 end
+do -- nil stored where there may be nothing: lists, their ends, fields, other keys, tables that are not made, and `__newindex`.
+  local function list(n) local t, h = {}, 0 for i = 1, 64 do t[i] = i end for i = 1, n do local v = nil if i * i % 7 < 3 then v = i end t[i % 64 + 1] = v if t[i % 64 + 1] ~= v then h = -1e9 end if i % 64 == 0 then for j = 1, 64 do h = (h * 3 + (t[j] or 1)) % 1000003 end end end return ("%d"):format(h) end print(list(3000))
+  local function ends(n) local t, h = {}, 0 for i = 1, n do for j = 1, 6 do t[j] = i end for j = 8, i % 7, -1 do if j > 0 then t[j] = nil end end h = (h * 3 + #t) % 1000003 t[#t + 1] = i h = (h * 3 + #t) % 1000003 end return ("%d"):format(h) end print(ends(900))
+  local function other(n) local t, c = { 1, 2, 3 }, 0 for i = 1, n do t[i + 100] = nil t["k" .. i % 9] = nil t[t] = nil t.x = nil t[-1] = nil if i == n - 50 then t.x = 1 t[-1] = 2 t.k3 = 3 t[t] = 4 end for k in pairs(t) do c = c + 1 end end return c end print(other(400))
+  local function new(n) local c = 0 for i = 1, n do local t = { x = i } t.y = nil if t.y == nil then c = c + t.x end t.z = i t.y = i if t.y then c = c + 1 end end return ("%d"):format(c) end print(new(500))
+  local log = 0 local m = setmetatable({}, { __newindex = function(t, k, v) log = log + (v == nil and 1 or 100) end }) local function meta(t, n) for i = 1, n do t.x = nil t[i % 5 + 1] = nil t["a" .. i % 3] = nil end return log end print(meta({}, 300), meta(m, 300), meta({ 1, 2, 3 }, 300))
+  local function late(n) local t = {} log = 0 for i = 1, n do t.x = nil t[1] = nil t[50] = nil if i == n - 10 then setmetatable(t, getmetatable(m)) end end return log end print(late(500))
+end

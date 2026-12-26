@@ -916,7 +916,14 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
             let key = vm.k[kb + i_b(i)].bits
             let n = vm.t.v[t.bits].find(STR, key)
             let ref: u32 = 0
-            if v.is_nil() && (vm.tr.new_table(r) || n == NONE || vm.t.v[t.bits].nodes[n].vt.to_u32() == NIL) { vm.tr.stop("store of nil"); return }
+            if v.is_nil() && (n == NONE || vm.t.v[t.bits].nodes[n].vt.to_u32() == NIL) {
+                // Nothing happens, as long as there is nothing.
+                if vm.t.v[t.bits].meta != 0 { vm.tr.stop("store of nil"); return }
+                let _ = vm.tr.emit(IR_META, 0, r, 0, 0)
+                let _ = vm.tr.emit(IR_LACKS, 0, r, 0, key)
+                return
+            }
+            if v.is_nil() && vm.tr.new_table(r) { vm.tr.stop("store of nil"); return }
             if n != NONE && vm.t.v[t.bits].nodes[n].vt.to_u32() != NIL { ref = vm.rec_node(r, t.bits, n, key); let _ = vm.tr.emit(IR_THERE, 0, ref, 0, 0) }
             else if vm.tr.new_table(r) { ref = vm.tr.emit(IR_NEWKEY, STR, r, 0, key) }
             else { let kr = vm.tr.k(vm.k[kb + i_b(i)]); vm.rec_key(t, r, vm.k[kb + i_b(i)], kr, v, x); return }
@@ -1005,7 +1012,8 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
                 let x = if i_k(i) { vm.tr.k(v) } else { vm.tr.get(o + c, v) }
                 kr = vm.rec_made(kr)
                 x = vm.rec_made(x)
-                if v.is_nil() && (vm.tr.new_table(r) || vm.t.v[t.bits].get(k).is_nil()) { vm.tr.stop("store of nil"); return }
+                if v.is_nil() && (vm.tr.new_table(r) || (vm.t.v[t.bits].get(k).is_nil() && vm.t.v[t.bits].meta != 0)) { vm.tr.stop("store of nil"); return }
+                if v.is_nil() && vm.t.v[t.bits].get(k).is_nil() { let _ = vm.tr.emit(IR_META, 0, r, 0, 0); let _ = vm.tr.emit(IR_GONE, 0, r, kr, 0); return }
                 if vm.tr.new_table(r) || vm.t.v[t.bits].get(k).is_nil() { vm.rec_key(t, r, k, kr, v, x); return }
                 let at = vm.rec_find(r, kr, k)
                 let _ = vm.tr.emit(IR_THERE, 0, at, 0, 0)
@@ -1020,10 +1028,15 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
             let v = if i_k(i) { vm.k[kb + i_c(i)] } else { vm.at(abs + c) }
             let x = if i_k(i) { vm.tr.k(v) } else { vm.tr.get(o + c, v) }
             if v.is_nil() {
-                if vm.tr.new_table(r) || vm.t.v[t.bits].get_int(k.bits.to_i64()).is_nil() || (k.bits - 1 >= vm.t.v[t.bits].dense() && vm.too_soon()) { vm.tr.stop("store of nil"); return }
+                let gone = vm.t.v[t.bits].get_int(k.bits.to_i64()).is_nil()
                 let list = k.bits - 1 < vm.t.v[t.bits].dense()
+                let plain = vm.t.v[t.bits].meta == 0
+                if vm.tr.new_table(r) || (gone && !plain) || (!list && vm.too_soon()) { vm.tr.stop("store of nil"); return }
+                // In a list without a metatable it does not matter what is there.
+                if plain && (list || gone) { let _ = vm.tr.emit(IR_META, 0, r, 0, 0) }
+                if gone && !list { let _ = vm.tr.emit(IR_GONE, 0, r, kr, 0); return }
                 let e = if list { vm.rec_elem(r, kr) } else { vm.rec_find(r, kr, k) }
-                let _ = vm.tr.emit(IR_THERE, 0, e, 0, 0)
+                if !(plain && list) { let _ = vm.tr.emit(IR_THERE, 0, e, 0, 0) }
                 let _ = vm.tr.emit(IR_STORE, 0, e, x, 0)
                 let _ = if list { vm.tr.emit(IR_CLEAR, 0, r, kr, 0) } else { vm.tr.emit(IR_CLEAR, 0, 0, 0, 0) }
                 return
