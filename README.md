@@ -126,7 +126,7 @@ There are 45 benchmarks: 16 of this project, and 29 that LuaJIT's author collect
 
 O++ is faster than PUC Lua in all 45. Large numbers often come from loops where work disappears: O++ and LuaJIT do once what stays the same in every round, and don't create objects that nothing needs. Six of our own used to be mostly that (`meta`, `inherit`, `oop`, `strops`, `gc` and `pcall`); now they keep what they make, as most programs do. Larger programs gain less.
 
-[`bench/programs`](bench/programs) has 20 larger programs: 12 that work with well-known Lua libraries, and 8 ordinary ones. There O++ is typically 1.6× as fast as PUC Lua, and level with LuaJIT: ahead in 9, level in 3, behind in 8. Before we looked for what slowed them down, it was 0.74× as fast as LuaJIT, which is closer to what to expect from a program that nobody has looked at. [`bench/programs.sh`](bench/programs.sh) measures their elapsed time.
+[`bench/programs`](bench/programs) has 20 larger programs: 12 that work with well-known Lua libraries, and 8 ordinary ones. There O++ is typically 1.6× as fast as PUC Lua, and level with LuaJIT: ahead in 9, level in 3, behind in 8. But we've looked for what slowed many of them down. On 10 other libraries, timed on 25 December 2026 before we had looked at any of them, O++ was typically **0.76×** as fast as LuaJIT: from 1.7× (Markdown) down to 0.12× (LuLPeg) and 0.02× (SHA-2, which uses 64-bit integers of LuaJIT's FFI). Expect something like that from your own programs. [`bench/programs.sh`](bench/programs.sh) measures their elapsed time.
 
 ![Bar chart of O++ speed compared with PUC Lua on 45 benchmarks: from 44.7× for array3d down to 1.35× for meteor.](assets/speed-dark.svg)
 

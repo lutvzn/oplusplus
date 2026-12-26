@@ -84,10 +84,38 @@ priv fn Table.used(t: Table, from: u64) -> u64 {
     n
 }
 
-/// Moves `n` array slots.
+/// Copies one packed slot as it is.
+@inline(always)
+priv fn Table.copy_half(mut t: Table, to: u64, from: u64) {
+    let c = t.arr[from / 2]
+    let w = if from & 1 == 0 { c.a } else { c.b }
+    if to & 1 == 0 { t.arr[to / 2].a = w } else { t.arr[to / 2].b = w }
+}
+/// Moves `n` array slots by one: from `from` on, up or down.
 pub fn Table.shift(mut t: Table, to: u64, from: u64, n: u64) {
     if t.bits & T_PACKED == 0 { t.arr.copy_within(to, from, n); return }
-    for k in 0..n { let i = if to > from { n - 1 - k } else { k }; let v = t.at(from + i); t.put(to + i, v) }
+    // When packed, whole cells at a time as far as possible: queues do this a lot.
+    if to < from {
+        let i = to; let end = to + n
+        if i & 1 != 0 && i < end { t.copy_half(i, i + 1); i += 1 }
+        let m = (end - i) / 2
+        if m > 0 {
+            let xs = t.arr.slice_mut(i / 2, i / 2 + m + 1)
+            for k in 0..m { let c = Cell { a: xs[k].b, b: xs[k + 1].a }; xs[k] = c }
+            i += m * 2
+        }
+        if i < end { t.copy_half(i, i + 1) }
+    } else {
+        let i = to + n
+        if i & 1 != 0 && i > to { i -= 1; t.copy_half(i, i - 1) }
+        let m = (i - to) / 2
+        if m > 0 {
+            let xs = t.arr.slice_mut(i / 2 - m - 1, i / 2)
+            for k in 0..m { let c = Cell { a: xs[m - 1 - k].b, b: xs[m - k].a }; xs[m - k] = c }
+            i -= m * 2
+        }
+        if i > to { t.copy_half(i - 1, i - 2) }
+    }
 }
 
 /// One more array slot, for `v`.

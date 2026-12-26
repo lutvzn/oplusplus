@@ -354,6 +354,13 @@ A wrong result from `79a8c82` on, found by a random program: `c + 1` then `+ 655
 `c` that comes with `c + 1` (`k` = 5). If nothing else read `c + 1`, `Out.one` left out the look too, and sums past 2^53 were not
 rounded. Only in the old modes. An instruction with a way out must not be left out because its result is not needed.
 
+Ten libraries that nobody had looked at (2026-12-25, `266b4ce`, `--luajit`, medians of 5, against LuaJIT): markdown 1.68x, etlua 1.37x, tiny-ecs 1.13x, bump 0.86x,
+xml2lua 0.84x, Jumper 0.68x, ftcsv 0.54x, tinyyaml 0.43x, LuLPeg 0.12x, pure_lua_SHA 0.02x; median 0.76x. The libraries are in `out/fresh`, the programs in
+`out/fresh-programs` (not in git). Once tuned for, they are no fair test: take others. tinyyaml was `table.remove(t, 1)`, slower than in 0.3 since lists are packed:
+`Table.shift` unpacked and packed each value. Now it moves whole cells, 16.5 to 0.5 us for 1,000 entries, tinyyaml 350 to 202 ms. Left, only looked at in a profile:
+SHA-2 stops recording at `bit` functions with 64-bit C data (built-in functions 158 to 167); LuLPeg takes 797 ms here and 176 in 5.5 mode, probably as it uses
+the FFI if there is one ("index of userdata").
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in

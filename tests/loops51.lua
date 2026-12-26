@@ -1132,3 +1132,25 @@ do -- objects with 5 to 8 fields, some of them nil; `...` passed on by a tail ca
   end
   print(bad)
 end
+do
+-- insert and remove at every place of lists of every small length, against a plain model
+local function check(big)
+  local bad, h = 0, 0
+  for n = 0, 40 do for p = 1, n + 1 do
+    local t, m = {}, {}
+    local function v(i) local k = i % 6 if k == 0 then return i elseif k == 1 then return i + 0.5 elseif k == 2 then return "s" .. i elseif k == 3 then return i % 4 == 1 elseif k == 4 then return -i end return check end
+    for i = 1, n do t[i] = v(i) m[i] = t[i] end
+    if big then t[1] = big m[1] = big end
+    table.insert(t, p, "new") for i = #m, p, -1 do m[i + 1] = m[i] end m[p] = "new"
+    if #t ~= #m then bad = bad + 1 end for i = 1, #m + 2 do if t[i] ~= m[i] then bad = bad + 1 end end
+    local q = (p * 7) % #m + 1 local a, b = table.remove(t, q), m[q] for i = q, #m do m[i] = m[i + 1] end
+    if a ~= b or #t ~= #m then bad = bad + 1 end for i = 1, #m + 2 do if t[i] ~= m[i] then bad = bad + 1 end end
+    while #t > 0 do local x, y = table.remove(t, 1), m[1] for i = 1, #m do m[i] = m[i + 1] end if x ~= y or #t ~= #m or t[1] ~= m[1] or t[#t] ~= m[#m] then bad = bad + 1 end end
+    t[1] = 1 h = h + #t
+  end end
+  return bad, h
+end
+print(check()) print(check(2 ^ 53 * 4)) print(check(9007199254740993))
+local t = {} for i = 1, 9 do t[i] = i end t[4] = nil table.insert(t, 2, "x") table.remove(t, 1) print(t[1], t[2], t[3], t[4], t[8], t[9])
+local q, s = {}, 0 for i = 1, 5000 do q[#q + 1] = i if i % 3 == 0 then s = s + table.remove(q, 1) * i end if i % 500 == 0 then collectgarbage() end end print(#q, s)
+end
