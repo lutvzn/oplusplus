@@ -2215,7 +2215,8 @@ fn Vm.rec_string(mut vm: Vm, id: u32, at: u64, args: Vec<u32>, want: i32) -> u32
     for i in 1..n { if vm.at(at + 1 + i).tag != INT { return 0 } }
     let one = vm.tr.k(Value.int(1))
     let zero = vm.tr.k(Value.int(0))
-    if id == N_BYTE && n <= 2 && want == 1 {
+    // In range it is one result, also where all there are go to the next call.
+    if id == N_BYTE && n <= 2 && (want == 1 || want < 0) {
         let i = if n == 2 { vm.at(at + 2).bits.to_i64() } else { 1 }
         if i <= 0 || i > len { vm.tr.stop("no such byte"); return 0 }
         let k = if n == 2 { args[1] } else { one }
@@ -2449,6 +2450,17 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
             }
         }
         if id == N_CHAR && n == 1 && x.tag == INT && x.bits < 256 { v = vm.tr.emit(IR_CHR, STR, args[0], 0, 0) }
+        if id == N_CONCAT && (n == 1 || (n == 2 && vm.at(abs + a + 2).tag == STR)) && x.tag == TAB && vm.t.v[x.bits].only_strings() {
+            let list = vm.rec_made(args[0])
+            let tabs = vm.tr.k(Value.int(VM_TABS - area(CALL)))
+            let sep = if n == 2 { args[1] } else { vm.tr.k(Value.int(0)) }
+            let pool = vm.tr.k(Value.int(VM_ENTS - area(CALL)))
+            let words = [tabs, list, sep, pool]
+            for i in 0..4 { let _ = vm.tr.emit(IR_CARG, 0, words[i], 0, i + 1) }
+            v = vm.tr.emit(IR_CCALL, STR, 0, 0, Native.b_at(12))
+            let zero = vm.tr.k(Value.int(0))
+            if vm.tr.on { let _ = vm.tr.emit(IR_NE, INT, v, zero, NO_TEXT) }
+        }
         if id == N_FIND && n >= 2 && n <= 4 && x.tag == STR && want >= 0 {
             vm.rec_find_text(abs + a + 1, args, o + a, want)
             return

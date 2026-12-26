@@ -249,6 +249,7 @@ pub const N_REP: u32 = 34
 pub const N_REVERSE: u32 = 35
 pub const N_SUB: u32 = 36
 pub const N_UPPER: u32 = 37
+pub const N_CONCAT: u32 = 41
 pub const N_INSERT: u32 = 43
 pub const N_REMOVE: u32 = 46
 pub const N_ABS: u32 = 49

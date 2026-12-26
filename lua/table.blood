@@ -640,6 +640,13 @@ pub fn Table.resize_nodes(mut t: Table, size: u64) -> u64 {
 
 /// A border: `#t` without metamethods.
 @inline
+/// Whether it is a list of strings that `loop_concat` in native/ffi.c takes.
+pub fn Table.only_strings(t: Table) -> bool {
+    if t.meta != 0 || t.nodes.len() != 0 { return false }
+    for i in 0..t.n.to_u64() { if t.at(i).tag != STR { return false } }
+    true
+}
+
 pub fn Table.len(t: Table) -> u64 {
     let n = t.n.to_u64()
     if n == 0 || t.at(n - 1).tag != NIL { return n }

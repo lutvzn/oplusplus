@@ -614,3 +614,26 @@ nil,nil,nil,nil nil,nil,nil,nil nil,nil,nil,nil nil,nil,nil,nil nil,nil,nil,nil 
 474917
 474917
 474917
+361073	bcdefghijklmnopqrstuvwxyz0123456789+/ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefg
+361073	bcdefghijklmnopqrstuvwxyz0123456789+/ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefg
+361073	bcdefghijklmnopqrstuvwxyz0123456789+/ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefg
+true	end
+289
+48000	K-k4	K+-+k4
+13770
+a/b
+true	a
+0
+1499
+48000	K-k4	K+-+k4
+13770
+a/b
+true	a
+0
+1499
+48000	K-k4	K+-+k4
+13770
+a/b
+true	a
+0
+1499

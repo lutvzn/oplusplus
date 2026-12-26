@@ -295,8 +295,30 @@ static void loop_find(uint64_t *c) {
     if (!memcmp(q, p, m)) { c[0] = at + 1; c[2] = at + m; return; }
   }
 }
+/* The strings of list `c[2]` of those `c[1]` bytes from `c`, with string `c[3]` (or nothing, for 0) between them; the pool is `c[4]`
+   bytes from `c`. Only a list with no hash part or metatable and nothing but strings; 0 for another, and when there is no room. */
+static void loop_concat(uint64_t *c) {
+  Table *t = *(Table **)((char *)c + (int64_t)c[1]) + c[2];
+  Strs *s = (Strs *)((char *)c + (int64_t)c[4]);
+  uint64_t end = s->end, sep = c[3] ? s->ents[c[3]].len : 0;
+  c[0] = 0;
+  if (t->meta || t->nnodes) return;
+  for (uint64_t i = 0; i < t->n; i++) {
+    uint64_t id;
+    if (t->bits & 2) { uint64_t q = ((uint64_t *)t->arr)[i]; if (q >> 47 != 0x1fff5) return; id = q & 0x7fffffffffff; }
+    else { uint64_t *v = (uint64_t *)t->arr + 2 * i; if ((uint32_t)v[1] != 5) return; id = v[0]; }
+    uint64_t len = s->ents[id].len, more = i ? sep : 0;
+    if (s->room - end < more + len) return;
+    if (more) memcpy(s->blob + end, s->blob + s->ents[c[3]].off, more);
+    end += more;
+    if (len) memcpy(s->blob + end, s->blob + s->ents[id].off, len);
+    end += len;
+  }
+  if (end - s->end > 0x7fffffff) return;
+  c[0] = text_id(s, s->blob + s->end, end - s->end);
+}
 uint64_t opp_b_at(uint32_t which) {
-  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text, loop_num, loop_join, loop_rep, loop_key, loop_case, loop_tonumber, loop_find };
+  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text, loop_num, loop_join, loop_rep, loop_key, loop_case, loop_tonumber, loop_find, loop_concat };
   return (uint64_t)(uintptr_t)all[which];
 }
 

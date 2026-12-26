@@ -1955,3 +1955,45 @@ do -- `string.byte(s, i, i)` where one result is wanted, in loops and compiled f
     local m = 0 for k = 1, 2000 do local x = byte(s, k % (n + 3) + 1, k % (n + 3) + 1) m = m + (x or 1000) end print(m)
   end
 end
+do -- `string.byte` whose results all go to the next call, in loops
+  local byte, char, select = string.byte, string.char, select
+  local abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  local function count(...) return select("#", ...) end
+  for round = 1, 3 do
+    local t, r = {}, 0
+    for i = 1, 4000 do
+      t[#t + 1] = char(byte(abc, i % 64 + 1))
+      r = r + math.max(1, byte(abc, i % 61 + 1)) + count(byte(abc, i % 70 + 1)) + count(1, byte(abc))
+    end
+    print(r, table.concat(t):sub(-70))
+  end
+  print(pcall(function() for i = 1, 100 do local c = char(byte(abc, i)) end return "end" end))
+  local m = 0 for i = -80, 80 do m = m + count(i, byte(abc, i)) end print(m)
+end
+do -- `table.concat` in loops: lists it takes and lists it leaves to the interpreter
+  local big = { math.maxinteger or 2^62 }
+  local concat, char = table.concat, string.char
+  for round = 1, 3 do
+    local t, s, n = {}, "", 0
+    for i = 1, 3000 do
+      t[1], t[2], t[3] = char(65 + i % 26), "-", char(97 + i % 26) .. i % 7
+      s = concat(t) n = n + #s + #concat(t, ", ") + #concat(t, "") 
+    end
+    print(n, s, concat(t, "+"))
+    local r = 0
+    for i = 1, 2000 do
+      local u = {}
+      for k = 1, i % 6 do u[k] = "x" .. k end
+      r = r + #concat(u, ":")
+      if i % 97 == 0 then u[1] = i u[2] = 1.5 r = r + #concat(u) end
+      if i % 89 == 0 then u.name = "n" r = r + #concat(u) end
+      if i % 83 == 0 then setmetatable(u, { __index = function() return "?" end }) r = r + #concat(u, ",") end
+    end
+    print(r)
+    local v = { "a", "b", "c" } v[3] = nil
+    for i = 1, 200 do s = concat(v, i % 2 == 0 and "/" or "") end print(s)
+    print(pcall(function() local w = { "a" } for i = 1, 200 do if i == 150 then w[2] = {} end s = concat(w) end end) == false, s)
+    local e = {} for i = 1, 200 do s = concat(e, "z") end print(#s)
+    local mix = {} for i = 1, 500 do mix[#mix + 1] = "ab" if #concat(mix) ~= 2 * i then print("bad", i) end end print(#concat(mix, "."))
+  end
+end
