@@ -396,6 +396,20 @@ The rest of batch 1 (2026-12-26, 0.75 to 0.80 on the ten libraries):
 - A way out to the interpreter costs about 9 ns (measured with `rawset`), so counting ways out says little. Pattern matching is about as fast as LuaJIT's on xml2lua's patterns.
 Left: SHA-2 spends about 30% of its time compiling functions, 30 of 83 times again because a loop in them was traced; `unpack` with a range and FFI struct reads leave compiled functions (LuLPeg).
 
+Batch 3 (2026-12-26, 0.54 to 0.83). What was slow, and is now in compiled code: `bit` with floats, `string.char`, `byte` and
+`concat` passed to a call, 64-bit integers stored into smaller C numbers, `table.insert`, strings turned into C pointers (that
+went through the FFI's Lua code), and `string.format` with `%s`, `%d`, `%x`, `%X` (the message of an `assert` is made on each
+call) and `tonumber` with a base. A pattern set was rebuilt on every use when two shared a cache slot; which do depends on the
+strings' ids, so one mode can be much slower than another on the same program. Left: md5 (casts and reading C data are not
+compiled), utf8-lua (generates Lua code at run time; spread out), cw-lua (spread out).
+
+Random programs found four bugs, three of them from the number keys that loops add: a cleared entry taken for a new key, one
+refilled after the list had reached its key, and a sum given a look without a way out (older). When loops keep addresses into a
+table, ask what the interpreter may move or add while they do.
+
+Not as LuaJIT, in the interpreter too: `tonumber` with a base takes no `0x` and no fraction, and wraps large values instead of
+rounding them; `string.format` rejects `%03s`; some arithmetic errors do not name the variable.
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in
