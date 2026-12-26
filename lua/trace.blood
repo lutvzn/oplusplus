@@ -333,12 +333,12 @@ priv fn Trace.holds(t: Trace, r: u32, x: u32) -> bool {
     }
     false
 }
-/// New table `r` has to be made: the next recording does that, with room for the fields that it has by now. What is
-/// remembered is where it is made, times 16, plus that room.
+/// New table `r` has to be made: the next recording does that, with room for the fields that it has by now (not counting
+/// its list). What is remembered is where it is made, times 16, plus that room.
 pub fn Trace.needs(mut t: Trace, r: u32) {
     if t.ir[r].op != IR_NEW || t.ir[r].t.to_u32() != TAB { return }
     let n: u32 = 0
-    for i in r.to_u64()..t.ir.len() { if t.ir[i].op == IR_NEWKEY && t.ir[i].a == r { n += 1 } }
+    for i in r.to_u64()..t.ir.len() { if t.ir[i].op == IR_NEWKEY && t.ir[i].a == r && t.ir[i].t.to_u32() == STR { n += 1 } }
     let room: u32 = if n <= 2 { n } else if n <= 4 { 4 } else { 8 }
     t.need.push((t.ir[r].k >> 32).to_u32() * 16 + room)
 }
