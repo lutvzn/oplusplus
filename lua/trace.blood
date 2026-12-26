@@ -2504,6 +2504,16 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
             }
         }
         if id == N_CHAR && n == 1 && x.tag == INT && x.bits < 256 { v = vm.tr.emit(IR_CHR, STR, args[0], 0, 0) }
+        let bytes = id == N_CHAR && n >= 2 && n <= 6
+        for y in 0..n { if vm.at(abs + a + 1 + y).tag != INT { bytes = false } }
+        if bytes {
+            let words: Vec<u32> = [vm.tr.k(Value.int(VM_ENTS - area(CALL))), vm.tr.k(Value.int(n.to_i64()))]
+            for y in 0..n { words.push(vm.rec_made(args[y])) }
+            for y in 0..words.len() { let _ = vm.tr.emit(IR_CARG, 0, words[y], 0, y + 1) }
+            v = vm.tr.emit(IR_CCALL, STR, 0, 0, Native.b_at(15))
+            let zero = vm.tr.k(Value.int(0))
+            if vm.tr.on { let _ = vm.tr.emit(IR_NE, INT, v, zero, NO_TEXT) }
+        }
         if id == N_CONCAT && (n == 1 || (n == 2 && vm.at(abs + a + 2).tag == STR)) && x.tag == TAB && vm.t.v[x.bits].only_strings() {
             let list = vm.rec_made(args[0])
             let tabs = vm.tr.k(Value.int(VM_TABS - area(CALL)))

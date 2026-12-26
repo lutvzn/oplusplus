@@ -1602,3 +1602,25 @@ do -- tonumber with a base, in compiled code
   end
   print(h, pcall(run, "1", 1, 80), pcall(run, "1", 37, 80))
 end
+do -- string.char with several numbers, in compiled code
+  local function run(n)
+    local t, h = {}, 0
+    for i = 1, n do
+      local a, b, c = i % 256, (i * 7) % 256, (i * 13) % 256
+      local s = string.char(a, b)
+      local u = string.char(a, b, c, a)
+      local w = string.char(c, b, a, 0, 255, i % 256)
+      assert(#s == 2 and #u == 4 and #w == 6 and u:byte(3) == c and w:byte(5) == 255)
+      t[#t % 16 + 1] = s
+      h = (h * 31 + u:byte(1) + w:byte(1) + s:byte(2)) % 1000003
+    end
+    return h, table.concat(t):len()
+  end
+  print(run(5000))
+  local function fn(a, b, c) return string.char(a, b, c) end
+  for i = 1, 3000 do assert(fn(65, 66, i % 26 + 65):byte(1) == 65) end
+  print(fn(72, 105, 33), (pcall(fn, 1, 2, 256)), (pcall(fn, -1, 2, 3)))
+  local x = 0
+  local ok, e = pcall(function() for i = 1, 400 do x = x + #string.char(i % 200, i) end end)
+  print(ok, x)
+end

@@ -1585,7 +1585,8 @@ priv fn single(id: u32, b: u64) -> bool {
     match id {
         N_SQRT | N_FLOOR | N_CEIL | N_SIN | N_COS | N_TAN | N_ASIN | N_ACOS | N_EXP | N_LOG | N_TOINT => b == 2,
         N_BYTE => b == 2 || b == 3,
-        N_TYPE | N_GETMETATABLE | N_CHAR | N_TOSTRING | N_UPPER | N_LOWER => b == 2,
+        N_TYPE | N_GETMETATABLE | N_TOSTRING | N_UPPER | N_LOWER => b == 2,
+        N_CHAR => b >= 2 && b <= 7,
         N_TONUMBER => b == 2 || b == 3,
         N_FMOD | N_RAWGET | N_REP => b == 3,
         N_SUB => b == 3 || b == 4,
@@ -2031,7 +2032,7 @@ pub fn Vm.jit_compile(mut vm: Vm, p: u64, base: u64, cl: u64, guess: bool) needs
         lazy: [], made: [], lost: [], final: false, edges: [], raw: [], stops: [], early: false, cold: [], misses: []
     }
     for f in 0..12 { gen.libm[f] = vm.libm_at(f) }
-    for k in 0u32..15 { gen.helpers.push(Native.b_at(k)) }
+    for k in 0u32..16 { gen.helpers.push(Native.b_at(k)) }
     for i in 0..n { gen.code.push(vm.code[gen.first + i]); gen.redone.push(vm.code[gen.first + i]); gen.orig.push(i); gen.way_in.push(true); gen.call.push(0); gen.was.push(NO_VALUES) }
     // The function itself.
     gen.inl.push(Inl { up: 0, at: 0, a: 0, n: 0, want: 0, proto: p, first: gen.first, kb: 0, cl, exact: true, ups: [], tail: false, from: 0 })
@@ -4580,7 +4581,8 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
         N_ASSERT => b != 1 && (want == 0 || want == 1) && !tail,
         N_BYTE => ((b == 2 || b == 3) && want == 1) || (b == 4 && want >= 1 && want <= 8 && !tail && a + 8 < 256),
         N_SUB => (b == 3 || b == 4) && want == 1,
-        N_TYPE | N_GETMETATABLE | N_CHAR | N_TOSTRING | N_UPPER | N_LOWER => b == 2 && want == 1,
+        N_TYPE | N_GETMETATABLE | N_TOSTRING | N_UPPER | N_LOWER => b == 2 && want == 1,
+        N_CHAR => b >= 2 && b <= 7 && want == 1,
         N_TONUMBER => (b == 2 || b == 3) && want == 1,
         N_RAWGET | N_REP => b == 3 && want == 1,
         N_FIND => b >= 3 && b <= 5 && (want == 1 || want == 2) && !tail,
@@ -4891,6 +4893,17 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             s.tag(a, TAB)
         }
         N_SUB => s.sub_string(a, b),
+        N_CHAR if b > 2 => {
+            for k in 0..b - 1 {
+                s.need(a + 1 + k, INT)
+                s.get(RAX, a + 1 + k)
+                s.pass_r(3 + k.to_i64(), RAX)
+            }
+            s.pass_k(1, VM_ENTS - VM_AREA - CALL.to_i64() * 8)
+            s.pass_k(2, b.to_i64() - 1)
+            s.helper(15)
+            s.made_text(a)
+        }
         N_CHAR => {
             s.need(a + 1, INT)
             s.get(RAX, a + 1)

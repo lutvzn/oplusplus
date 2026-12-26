@@ -142,6 +142,15 @@ static uint64_t text_id(Strs *s, const uint8_t *d, uint64_t n) {
 }
 /* The one with the `c[2]` bytes at `c[1]`; the pool is `c[3]` bytes from `c`. */
 static void loop_text(uint64_t *c) { c[0] = text_id((Strs *)((char *)c + (int64_t)c[3]), (const uint8_t *)(uintptr_t)c[1], c[2]); }
+/* `string.char` of the `c[2]` whole numbers from `c[3]` on; 0 if one is no byte. The pool is `c[1]` bytes from `c`. */
+static void loop_chars(uint64_t *c) {
+  Strs *s = (Strs *)((char *)c + (int64_t)c[1]);
+  uint8_t t[8];
+  uint64_t n = c[2];
+  c[0] = 0;
+  for (uint64_t i = 0; i < n; i++) { if (c[3 + i] > 255) return; t[i] = (uint8_t)c[3 + i]; }
+  c[0] = text_id(s, t, n);
+}
 /* Strings and numbers joined: `c[2]` & 7 of them from `c[3]` on. Of its other bits, 8 is for numbers of up to 14 digits, 16 << i says
    that number i is a whole one, and 1024 << i that it is a float, only with 8. The pool is `c[1]` bytes from `c`. As `Vm.concat`. */
 static void loop_join(uint64_t *c) {
@@ -392,7 +401,7 @@ static void loop_base(uint64_t *c) {
   c[4] = 3;
 }
 uint64_t opp_b_at(uint32_t which) {
-  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text, loop_num, loop_join, loop_rep, loop_key, loop_case, loop_tonumber, loop_find, loop_concat, loop_format, loop_base };
+  static void (*const all[])(uint64_t *) = { loop_put, loop_int, loop_skip, loop_reset, loop_text, loop_num, loop_join, loop_rep, loop_key, loop_case, loop_tonumber, loop_find, loop_concat, loop_format, loop_base, loop_chars };
   return (uint64_t)(uintptr_t)all[which];
 }
 
