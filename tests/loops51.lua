@@ -2003,3 +2003,12 @@ do
   end
   print(h, table.concat(out, " "))
 end
+do -- _ENV is a name like any other here
+  local r = { _ENV, rawget(_G, "_ENV"), (pcall(function() return _ENV.x end)) }
+  assert(r[1] == nil and r[2] == nil and r[3] == false)
+  _ENV = 3 assert(_G._ENV == 3 and _ENV == 3 and print) _ENV = nil
+  local function own(_ENV, n) local function up() _ENV.n = _ENV.n + n return _ENV.n end up() return up(), tostring(_ENV.n), type(math) end
+  print("_ENV", own({ n = 1 }, 5))
+  for _ENV = 1, 2 do assert(_ENV and print) end
+  local f = setfenv(function() seen = _ENV return seen end, { _ENV = 7 }) print(f(), getfenv(f).seen)
+end

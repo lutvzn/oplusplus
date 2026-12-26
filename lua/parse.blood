@@ -104,7 +104,13 @@ priv fn Comp.show(c: Comp, id: u32) -> str { std.text.from_utf8_lossy(c.s.view(i
 
 // Variables and scopes.
 
-priv fn Comp.new_var(mut c: Comp, name: u32, kind: u8) -> i64 {
+/// What a variable is called here. The older versions have no `_ENV`, but it is the compiler's name for the place of the
+/// globals, so a program's own variable with that name gets another one.
+/// shortcut: `debug.getlocal` and error messages show the space, a name of its own for the hidden one would need all that looks for `_ENV`.
+priv fn Comp.own_name(mut c: Comp, name: u32) -> u32 { if c.mode.old && name == c.env { c.s.intern(b"_ENV ") } else { name } }
+
+priv fn Comp.new_var(mut c: Comp, name0: u32, kind: u8) -> i64 {
+    let name = c.own_name(name0)
     c.vars.push(Var { name, kind, reg: 0, info: 0, v: VNIL, set: false, taken: false, named_const: false })
     c.vars.len().to_i64() - 1 - c.f.first_var
 }
@@ -274,7 +280,8 @@ priv fn Comp.global_var(mut c: Comp, name: u32) -> Exp fails { Refused } {
 priv fn Comp.single_var(mut c: Comp) -> Exp fails { Refused } { let name = c.name()?; c.named_var(name)? }
 priv fn Comp.named_var(mut c: Comp, name: u32) -> Exp fails { Refused } {
     let var = Exp.new(V_GLOBAL, -1)
-    c.find_name(c.outer.len(), name, mut var, true)?
+    let own = c.own_name(name)
+    c.find_name(c.outer.len(), own, mut var, true)?
     if var.k != V_GLOBAL { return var }
     let info = var.info
     if info == -2 { fail c.semantic("variable '${c.show(name)}' not declared") }
