@@ -170,6 +170,7 @@ pub struct Jit {
     pub chain_from: u64
     pub resume: u64
     pub special: u64
+    pub give: u64
     pub close: u64
     pub capture: u64
     pub next: u64
@@ -202,7 +203,7 @@ pub struct Jit {
     pub t_flt: u64
 }
 
-pub fn Jit.new() -> Jit { Jit { off: false, used: 0, base: 0, heat: JIT_HEAT, enter: 0, exit: 0, chain: 0, place: 0, done: 0, chain_from: 0, resume: 0, special: 0, close: 0, capture: 0, next: 0, random: 0, tausworthe: 0, paused: false, passes: 0, stale: false, resume_co: 0, packed: false, unpack: 0, pack: 0, modulo: 0, newer: false, loose: false, yield_co: 0, tested: 0, oper: 0, object: 0, t_int: 0, t_flt: 0 } }
+pub fn Jit.new() -> Jit { Jit { off: false, used: 0, base: 0, heat: JIT_HEAT, enter: 0, exit: 0, chain: 0, place: 0, done: 0, chain_from: 0, resume: 0, special: 0, give: 0, close: 0, capture: 0, next: 0, random: 0, tausworthe: 0, paused: false, passes: 0, stale: false, resume_co: 0, packed: false, unpack: 0, pack: 0, modulo: 0, newer: false, loose: false, yield_co: 0, tested: 0, oper: 0, object: 0, t_int: 0, t_flt: 0 } }
 
 /// Whether machine code has to follow Windows' rules for calls.
 priv fn win64() -> bool { std.os.target() is .Windows }
@@ -612,6 +613,55 @@ priv fn shared(mut g: Jit, ix: u64, eq: u64, fmod: u64) -> Vec<u8> {
     j.st(RBX, VM_TOP, RAX)
     j.bind(filled)
     j.ri(true, X_SUB, R14, 2 * FRAME_SIZE)
+    j.far(0xe9, g.resume)
+
+    // Returns the rcx values from [rsi] on, from the frame at r14; eax has the instruction's number.
+    g.give = j.buf.len()
+    let next = j.label(); let moved = j.label(); let nils = j.label(); let ready = j.label(); let open = j.label(); let lua = j.label()
+    j.m(0, false, 0x80, X_CMP, R14, F_CONT); j.b(C_FRESH)
+    let plain = j.label()
+    j.jcc(CC_BE, plain)
+    j.far(0xe9, g.special)
+    j.bind(plain)
+    j.ldw(RDI, R14, 0)
+    j.shift(true, 4, RDI, 4)
+    j.rm(true, X_ADD, RDI, RBX, VM_STK)
+    j.movi(R9, 0)
+    j.bind(next)
+    j.rr(false, X_CMP, R9, RCX)
+    j.jcc(CC_AE, moved)
+    j.ld(R8, RSI, 0)
+    j.st(RDI, 0, R8)
+    j.ldw(R8, RSI, 8)
+    j.stw(RDI, 8, R8)
+    j.ri(true, X_ADD, RSI, 16)
+    j.ri(true, X_ADD, RDI, 16)
+    j.ri(false, X_ADD, R9, 1)
+    j.jmp(next)
+    j.bind(moved)
+    j.ldw(RSI, R14, F_WANT)
+    j.movi(R9, 0)
+    j.test(false, RSI)
+    j.jcc(CC_S, open)
+    j.bind(nils)
+    j.rr(false, X_CMP, RCX, RSI)
+    j.jcc(CC_AE, ready)
+    j.st(RDI, 0, R9)
+    j.stw(RDI, 8, R9)
+    j.ri(true, X_ADD, RDI, 16)
+    j.ri(false, X_ADD, RCX, 1)
+    j.jmp(nils)
+    j.bind(open)
+    j.ldw(RAX, R14, 0)
+    j.rr(false, X_ADD, RAX, RCX)
+    j.st(RBX, VM_TOP, RAX)
+    j.bind(ready)
+    j.m(0, false, 0x80, X_CMP, R14, F_CONT); j.b(C_CALL)
+    j.lea(R14, R14, -FRAME_SIZE)
+    j.jcc(CC_E, lua)
+    j.mi(true, X_ADD, RBX, VM_DONE, 1)
+    j.far(0xe9, g.done)
+    j.bind(lua)
     j.far(0xe9, g.resume)
 
     // The node to store a value (tag r8d) for key rsi (hash edi, tag r9d) in the table at rax: the
@@ -4720,6 +4770,8 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
         N_RAWGET | N_REP => b == 3 && want == 1,
         N_FIND => b >= 3 && b <= 5 && (want == 1 || want == 2) && !tail,
         N_FORMAT => b >= 2 && b <= 6 && want == 1,
+        N_LEN => b == 2 && want == 1,
+        N_UNPACK => b == 2 && want <= 8 && (!tail || s.call[s.pc] == 0),
         N_INSERT => b == 3 && want == 0,
         N_PUT => b == 3 && (want == 0 || want == 1) && !tail,
         N_REMOVE => b == 2 && (want == 0 || want == 1),
@@ -5355,6 +5407,59 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
                 s.j.stw(RSI, 8, RDX)
                 s.j.stw(RAX, T_N, RCX)
                 if want == 1 { s.j.st(RBP, rb(a), RDI); s.j.stw(RBP, rt(a), R8) }
+            }
+        }
+        N_LEN => {
+            s.need(a + 1, STR)
+            s.string_of(a + 1)
+            s.j.ldw(RCX, RCX, 8)
+            s.put_int(a, RCX)
+        }
+        N_UNPACK => {
+            let done = s.j.label()
+            s.table_of(a + 1)
+            if !s.old { s.j.mi(false, X_CMP, RAX, T_META, 0); s.leave(CC_NE) }
+            s.j.ldw(R9, RAX, T_N)
+            // The stack has room for that, whatever the function has.
+            s.j.ri(false, X_CMP, R9, 200)
+            s.leave(CC_A)
+            s.j.movi(RSI, 0)
+            s.j.test(false, R9)
+            s.j.jcc(CC_E, done)
+            // With a nil at the end the list is shorter.
+            s.j.mov(RSI, R9)
+            s.j.slot(s.g.packed, RSI)
+            s.j.is_nil(s.g.packed, RSI, 1)
+            s.leave(CC_E)
+            s.j.ld(RSI, RAX, T_ARR)
+            s.j.movi(R8, 0)
+            s.j.lea(RDI, RBP, rb(a))
+            let next = s.j.here()
+            if s.g.packed { s.j.ld(RCX, RSI, 0); s.j.far(0xe8, s.g.unpack) } else { s.j.ld(RCX, RSI, 0); s.j.ldw(RDX, RSI, 8) }
+            s.j.st(RDI, 0, RCX)
+            s.j.stw(RDI, 8, RDX)
+            s.j.ri(true, X_ADD, RSI, if s.g.packed { 8 } else { 16 })
+            s.j.ri(true, X_ADD, RDI, 16)
+            s.j.ri(false, X_ADD, R8, 1)
+            s.j.rr(false, X_CMP, R8, R9)
+            s.j.jcc(CC_B, next)
+            s.j.bind(done)
+            if want >= 0 && !tail {
+                s.j.movi(RDX, 0)
+                for k in 0..want {
+                    let there = s.j.label()
+                    s.j.ri(false, X_CMP, R9, k)
+                    s.j.jcc(CC_A, there)
+                    s.j.st(RBP, rb(a + k.to_u64()), RDX)
+                    s.j.stw(RBP, rt(a + k.to_u64()), RDX)
+                    s.j.bind(there)
+                }
+            } else {
+                s.j.rm(false, X_ADD, R9, R14, F_BASE)
+                s.j.ri(false, X_ADD, R9, a.to_i64())
+                s.j.st(RBX, VM_TOP, R9)
+                // As below, but with all of them.
+                if tail { s.pc += 1; s.give_all(a); s.pc -= 1; s.j.bind(lua); return }
             }
         }
         N_SELECT => {
@@ -6172,6 +6277,15 @@ priv fn Gen.ret(mut s: Gen, a: u64, n: u64) {
     s.j.bind(back)
     s.j.far(0xe9, s.g.exit)
 }
+/// Returns the values from register `a` to the last of an open number.
+priv fn Gen.give_all(mut s: Gen, a: u64) {
+    s.j.ld(RCX, RBX, VM_TOP)
+    s.j.rm(false, X_SUB, RCX, R14, F_BASE)
+    s.j.ri(false, X_SUB, RCX, a.to_i64())
+    s.j.lea(RSI, RBP, rb(a))
+    s.j.movi(RAX, s.first + s.orig[s.pc])
+    s.j.far(0xe9, s.g.give)
+}
 /// Goes on in frame `r14`, or at `none` if that has no machine code there.
 priv fn Gen.go_back(mut s: Gen, none: u32) {
     s.j.load_frame()
@@ -6576,7 +6690,12 @@ priv fn Gen.one(mut s: Gen, i: u64) {
         OP_NEWTABLE => s.new_table(i, a),
         OP_RETURN0 => s.ret(a, 0),
         OP_RETURN1 => s.ret(a, 1),
-        OP_RETURN => { let n = i_b(i); if n == 0 || n > 9 || a + n >= 256 { s.stop(); return }; if i_k(i) { s.close(0) }; s.ret(a, n - 1) }
+        OP_RETURN => { 
+            let n = i_b(i)
+            if n > 9 || a + n >= 256 || (n == 0 && s.call[s.pc] != 0) { s.stop(); return }
+            if i_k(i) { s.close(0) }
+            if n == 0 { s.give_all(a) } else { s.ret(a, n - 1) }
+        }
         OP_CLOSE => { s.close(a); s.j.m(0, false, 0x80, X_AND, R14, F_FLAGS); s.j.b(~FL_REDO) }
         OP_CLOSURE => s.closure(a, i_bx(i)),
         OP_SETLIST => s.set_list(a, i_b(i), i_c32(i)),
