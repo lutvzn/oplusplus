@@ -460,6 +460,20 @@ has of its own. Tried without gain: trying side paths again that failed at a `re
 wants another number of results. Also seen: two anonymous structs declared by the same text are one type here and two in LuaJIT, as
 the FFI keeps the types that it has parsed.
 
+All nine batches, looked at again (2026-12-26, `e4a8ed3`, `--luajit`, geometric means against LuaJIT). Three builds in one run, on the 69 drawn
+programs that run on all of them: 0.62 with the build from before the batches (`4966444`), 0.65 with the one that each batch was first measured
+with, 0.78 at the end. So programs that nobody had tuned for gained about 6%, and the rest came from looking at them: expect about 0.65 for a
+new library. 23 of all 81 are ahead of LuaJIT, 11 below 0.5. The 20 programs gained 1.05x (1.07x with `--luajit`), `lru` most (2x); the 29
+benchmarks did not change.
+
+What these numbers do not show: all of these programs keep little alive. With 100,000 small tables more in memory (made in `LUA_INIT`, the time for
+that taken off), batch 7 goes from 0.80 to 0.74 and batch 8 from 0.86 to 0.76: O++ takes 1.12 and 1.18 times as long, LuaJIT 1.03 and 1.05.
+classic takes 1.72 times as long, hump 1.43. A likely cause, not shown: loops that store objects leave while the collector marks, as they have no
+write barrier. Estimate the gain before building one.
+
+Loops with more than 100 ways are slower since `MAX_SIDE` (60 ways and 4 functions: 145 to 235 ms), and then as slow as LuaJIT's. Not as LuaJIT, in the
+interpreter too: `tonumber("-0", 10)` gives 0, not -0.
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in
