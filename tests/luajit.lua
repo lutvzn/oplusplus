@@ -50,3 +50,13 @@ show(buffer.decode("\6\254\255\255\255"), buffer.decode("\10\3\1\2\0")[1])
 for _, bad in ipairs { "", "\255", "\1\1", "\6\1", "\7", "\9\1", "\40abc", "\224" } do show(fails(buffer.decode, bad)) end
 local loop = {} loop.l = loop show(fails(buffer.encode, print), fails(buffer.encode), fails(buffer.encode, loop))
 show(b:encode(1):encode("a"):put("rest"):decode(), b:decode(), b)
+
+do -- table constructors: constant items first, then the others in their order
+local function s(t) local r = {} for i = 1, 6 do r[i] = tostring(t[i]) end r[7] = tostring(t.a) return table.concat(r, " ") end
+local x, k = "x", 1 local function f(...) return ... end
+print(s{ false, [1] = true }, s{ [1] = true, false }, s{ x, [1] = true }, s{ [1] = true, x })
+print(s{ 1, [1] = x }, s{ [1] = x, 1 }, s{ x, [k] = 5 }, s{ [k] = 5, x }, s{ 7, [k] = 5 })
+print(s{ 1, 2, 3, [2] = x, [3] = "c" }, s{ f(1, 2, 3), [2] = "z" }, s{ [2] = "z", f(1, 2, 3) }, s{ [2] = x, f(1, 2, 3) })
+print(s{ a = x, a = 1 }, s{ a = 1, a = x }, s{ a = 1, a = 2 }, s{ a = nil, a = 3 }, s{ a = 3, a = nil }, s{ [1] = nil, 4 }, s{ 4, [1] = nil }, s{ x, [1] = nil }, s{ nil, [1] = 6 }, s{ [1] = 6, nil })
+print(s{ [1.0] = x, 2 }, s{ 2, [1.0] = 3 }, s{ x, x, [2] = f(9), [k + 1] = 8 }, s{ [2] = f(9), x, x }, s{ -1, [1] = 3 }, s{ (f(1)), [1] = 3 }, s{ function() end and 1, [1] = 2 })
+end

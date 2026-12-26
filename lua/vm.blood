@@ -297,7 +297,7 @@ pub struct Vm {
     pub rng: [u64; 4]
     /// The loop and guard at which `trace.blood`'s code left, plus one, the registers then, and values that found none.
     /// From 96 on it is `Asm.switch_code`'s.
-    pub area: [u64; 278]
+    pub area: [u64; 310]
     /// For each of `traces`, where the function's own code for that loop is, after the jump to the loop's; or 0.
     pub cont: Vec<u32>
     /// How often each way out of each of `traces` was taken, from `Done.hits` on.
@@ -409,7 +409,7 @@ pub fn Vm.blank(stack: u64) -> Vm {
     Vm {
         jc: [0; 8]
         jat: [], jit: Jit.new()
-        rng: [1, 2, 3, 4], area: [0; 278], cont: [], hits: [], side: [], side_tries: [], backs: [], libm: [0; 12]
+        rng: [1, 2, 3, 4], area: [0; 310], cont: [], hits: [], side: [], side_tries: [], backs: [], libm: [0; 12]
         x: Exec.new(stack)
         code: [], k: [], hot: []
         clos: []
@@ -779,9 +779,15 @@ pub fn Vm.machine(mut vm: Vm, at: u64) -> u32 needs { Sys } {
     if vm.area[0] == 0 { return 0 }
     let out = vm.area[0] - 1
     vm.area[0] = 0
-    if out >> 40 == 0 { vm.trace_exit(out); return 0 }
     // A hot loop, about to go round.
     let top = vm.x.frames.len() - 1
+    if out >> 40 == 0 {
+        let n = vm.traces.len()
+        vm.trace_exit(out)
+        if vm.traces.len() < n || !vm.other_type(out) { return 0 }
+        vm.trace_side(vm.traces[out >> 16].hits + (out & 0xffff).to_u32(), top)
+        return 2
+    }
     if out >> 40 == 3 {
         let i = vm.traces[(out & 0xffffffff) >> 16].hits + (out & 0xffff).to_u32()
         let n = vm.traces.len()

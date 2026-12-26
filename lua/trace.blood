@@ -372,7 +372,7 @@ fn Trace.emit(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
         // x + x is as exact, and faster.
         IR_MUL if ty == FLT && y.op == IR_K && y.k == 0x4000000000000000 => return t.emit(IR_ADD, FLT, a, a, 0),
         IR_MUL if ty == FLT && x.op == IR_K && x.k == 0x4000000000000000 => return t.emit(IR_ADD, FLT, b, b, 0),
-        IR_BIT if k == 0 && (x.op == IR_BIT || (x.op == IR_AND && (t.byte_like(x.a) || t.byte_like(x.b)))) => return a,
+        IR_BIT if k == 0 && ((x.op == IR_BIT && x.k < 64) || (x.op == IR_AND && (t.byte_like(x.a) || t.byte_like(x.b)))) => return a,
         // The float that `old_arith` gives for a product, so nothing has to be looked at.
         IR_FLOAT if x.op == IR_MUL && x.k == 1 => {
             let p = t.emit(IR_FLOAT, FLT, x.a, 0, 0)
@@ -764,7 +764,7 @@ pub fn Trace.most(mut t: Trace, r: u32, depth: u64) -> u64 {
         IR_K => std.num.min(if x.k.to_i64() < 0 { 0 - x.k } else { x.k }, 1 << 62),
         IR_SLEN | IR_LEN | IR_ALEN => 1u64 << 40,
         IR_SLOT => { let m = ANY_INT; for s in t.index { if s == x.k { m = 1 << 50 } }; m }
-        IR_BIT => 1u64 << 32,
+        IR_BIT if x.k < 64 => 1u64 << 32,
         // Larger ones are floats in a list, see `Value.pack`.
         IR_LOAD if t.unit == 8 && t.ir[x.a].op == IR_ELEM => 1u64 << 46,
         IR_BYTE => 255u64,
@@ -1815,6 +1815,12 @@ fn Vm.rec_make(mut vm: Vm, t: u32, at: u64, args: Vec<u32>) -> u32 {
         let x = if args.len() == 0 { vm.tr.k(Value.int(0)) } else { vm.rec_whole(vm.at(at), args[0]) }
         return if vm.tr.on { vm.tr.emit(IR_CNEW, UDATA, x, 0, t.to_u64()) } else { 0 }
     }
+    let small = vm.small_type(t)
+    if small != 0 && args.len() <= 1 {
+        let x = if args.len() == 0 { vm.tr.k(Value.int(0)) } else { vm.rec_whole(vm.at(at), args[0]) }
+        if vm.tr.on { x = vm.rec_narrow(x, small) }
+        return if vm.tr.on { vm.tr.emit(IR_CNEW, UDATA, x, 0, t.to_u64()) } else { 0 }
+    }
     let (plan, fields) = vm.plan_of(t)
     if plan == 0 || vm.t.v[plan].get_int(args.len().to_i64()).tag != STR && args.len() > 0 { vm.tr.stop("new C data"); return 0 }
     let r = vm.tr.emit(IR_NEW, UDATA, 0, 0, t.to_u64())
@@ -1997,7 +2003,7 @@ fn Vm.rec_trunc(mut vm: Vm, r: u32) -> u32 { if vm.tr.ir[r].t.to_u32() == FLT { 
 /// The whole number that `v`, C data or a number, is to be; 0 if it is something else.
 fn Vm.rec_whole(mut vm: Vm, v: Value, r: u32) -> u32 {
     if v.is_num() { return vm.rec_trunc(r) }
-    if vm.wide_type(v) == 0 { vm.tr.stop("operator on userdata"); return 0 }
+    if vm.wide_type(v) == 0 && (!vm.is_cdata(v) || vm.small_type(vm.uds[v.bits].meta) == 0) { vm.tr.stop("operator on userdata"); return 0 }
     vm.rec_data(v, r)
 }
 /// Arithmetic with C data.
@@ -2021,6 +2027,31 @@ fn Vm.rec_wide(mut vm: Vm, op: u8, x: Value, rx: u32, y: Value, ry: u32) -> u32 
     }
     if !vm.tr.on { return 0 }
     let r = vm.tr.emit(how, INT, a, b, 0)
+    vm.tr.emit(IR_CNEW, UDATA, r, 0, ty.to_u64())
+}
+/// Function `op` of the `bit` library with 64-bit integers, as `Vm.fast_bits` does it; 0 if there are none.
+fn Vm.rec_bits(mut vm: Vm, op: u32, at: u64, args: Vec<u32>) -> u32 {
+    let ty = vm.bits_type(op, at, args.len())
+    if ty == 0 { return 0 }
+    let r = vm.rec_whole(vm.at(at), args[0])
+    if !vm.tr.on { return 0 }
+    if op == 0 { return vm.tr.emit(IR_BIT, INT, r, 0, 0) }
+    if op == 1 { let ones = vm.tr.k(Value.int(-1)); r = vm.tr.emit(IR_XOR, INT, r, ones, 0) }
+    else if op <= 4 {
+        for i in 1..args.len() {
+            let y = vm.rec_whole(vm.at(at + i), args[i])
+            if !vm.tr.on { return 0 }
+            r = vm.tr.emit(if op == 2 { IR_AND } else if op == 3 { IR_OR } else { IR_XOR }, INT, r, y, 0)
+        }
+    } else {
+        let y: u32 = 0
+        if op <= 9 {
+            if args.len() < 2 || vm.at(at + 1).tag == FLT { return 0 }
+            y = vm.rec_whole(vm.at(at + 1), args[1])
+            if !vm.tr.on { return 0 }
+        }
+        r = vm.tr.emit(IR_BIT, INT, r, y, op.to_u64() | 64)
+    }
     vm.tr.emit(IR_CNEW, UDATA, r, 0, ty.to_u64())
 }
 /// A comparison of C data, `how` as in `c_compare`.
@@ -2246,7 +2277,10 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
         if id >= N_BIT && id < N_BIT + 11 && n >= 1 {
             let whole = true
             for y in 0..n { if vm.at(abs + a + 1 + y).tag != INT { whole = false } }
-            if whole { v = vm.tr.bit(id - N_BIT, args) }
+            if whole { v = vm.tr.bit(id - N_BIT, args) } else {
+                v = vm.rec_bits(id - N_BIT, abs + a + 1, args)
+                if !vm.tr.on { return }
+            }
         }
         if n >= 1 && x.is_num() {
             if id == N_SQRT { let y = vm.rec_float(args[0]); v = vm.tr.emit(IR_SQRT, FLT, y, 0, 0) }
@@ -2298,8 +2332,16 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
             vm.rec_result(o + a, want, y)
             return
         }
-        if id == N_BYTE && n == 3 && want > 1 && want <= 8 && x.tag == STR && vm.at(abs + a + 2).tag == INT && vm.at(abs + a + 3).tag == INT {
-            let (from, to) = (vm.at(abs + a + 2).as_int(), vm.at(abs + a + 3).as_int())
+        if id == N_BYTE && n == 3 && want > 1 { for y in 1..3u64 {
+            // Whole numbers that are floats.
+            let f = vm.at(abs + a + 1 + y)
+            if f.tag != FLT || num_to_int(f).is_none() { continue }
+            let x = vm.tr.emit(IR_TRUNC, INT, args[y], 0, 0)
+            let z = vm.tr.emit(IR_FLOAT, FLT, x, 0, 0)
+            vm.rec_cmp(IR_EQ, z, args[y], true)
+            args[y] = x
+        } }
+        if id == N_BYTE && n == 3 && want > 1 && want <= 8 && x.tag == STR && num_to_int(vm.at(abs + a + 2)) is .Some(from) && num_to_int(vm.at(abs + a + 3)) is .Some(to) {
             if from <= 0 || to > vm.s.len(x.bits).to_i64() || to - from != want.to_i64() - 1 { vm.tr.stop("other bytes"); return }
             let many = vm.tr.k(Value.int(want.to_i64() - 1))
             let by = vm.tr.emit(IR_SUB, INT, args[2], args[1], 0)

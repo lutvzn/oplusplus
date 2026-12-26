@@ -459,6 +459,22 @@ priv fn Comp.bracket(mut c: Comp) -> Exp fails { Refused } {
     e
 }
 
+/// The constant that key `e` is, as tables have it, or nil.
+priv fn Comp.const_key(c: Comp, e: Exp) -> Value {
+    if !e.plain() { return VNIL }
+    match e.k {
+        V_TRUE => Value.bool(true),
+        V_FALSE => Value.bool(false),
+        V_K => c.f.p.k[e.info.to_u64()],
+        V_NUM => match num_to_int(e.v) { .Some(i) => Value.int(i), .None => e.v },
+        V_STR => e.v,
+        _ => VNIL,
+    }
+}
+
+/// LuaJIT begins with a copy of a table with all constant items, and then stores the others in their order. So a constant
+/// must not replace another value here: `loose` tells which list items are no constants, and `keys` has such keys.
+/// shortcut: a constant does replace what a key that is no constant stored before it, as in `{ [k] = 5, 7 }` with `k` = 1.
 priv fn Comp.constructor(mut c: Comp) -> Exp fails { Refused } {
     let line = c.line
     let pc = c.abc(OP_NEWTABLE, 0, 0, 0)
@@ -467,6 +483,9 @@ priv fn Comp.constructor(mut c: Comp) -> Exp fails { Refused } {
     let na: i64 = 0
     let nh: i64 = 0
     let pending: i64 = 0
+    let jit = c.mode.binary
+    let loose: Vec<bool> = []
+    let keys: Vec<Value> = []
     let v = Exp.new(V_VOID, 0)
     let spare = MAX_REGS - c.f.free
     let batch: i64 = if spare >= 160 { spare / 5 } else if spare >= 80 { 10 } else { 1 }
@@ -484,17 +503,41 @@ priv fn Comp.constructor(mut c: Comp) -> Exp fails { Refused } {
         }
         if c.t.t == 91 || (c.t.t == TK_NAME && c.look_ahead()? == 61) {
             let reg = c.f.free
+            if jit && c.t.t == 91 && pending > 0 {
+                c.set_list(t.info, na, pending)
+                na += pending
+                pending = 0
+                reg = c.f.free
+            }
             let key = if c.t.t == TK_NAME { Exp.str_lit(Value.string(c.name()?)) } else { c.bracket()? }
+            let id = if jit { c.const_key(key) } else { VNIL }
             nh += 1
             c.need(61)?
             let slot = t
             c.indexed(mut slot, key)?
             let val = c.expr()?
-            c.store(slot, mut val)?
+            let had = false
+            if id.tag != NIL {
+                if !val.plain() { keys.push(id) } else {
+                    had = id.tag == INT && id.bits > 0 && id.bits <= loose.len() && loose[id.bits - 1]
+                    for k in keys { if k.tag == id.tag && k.bits == id.bits { had = true } }
+                }
+            }
+            if !had { c.store(slot, mut val)? }
             c.f.free = reg
         } else {
             v = c.expr()?
-            pending += 1
+            let had = false
+            if jit {
+                let i = loose.len() + 1
+                loose.push(!v.plain())
+                if v.plain() { for k in keys { if k.tag == INT && k.bits == i { had = true } } }
+            }
+            if had {
+                if pending > 0 { c.set_list(t.info, na, pending); na += pending; pending = 0 }
+                na += 1
+                v.k = V_VOID
+            } else { pending += 1 }
         }
         if !c.accept(44)? && !c.accept(59)? { break }
     }

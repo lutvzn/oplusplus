@@ -60,6 +60,8 @@ priv fn Exp.jumps(e: Exp) -> bool { e.t != e.f }
 pub fn Exp.is_var(e: Exp) -> bool { e.k >= V_LOCAL && e.k <= V_INDEX_STR }
 pub fn Exp.is_indexed(e: Exp) -> bool { e.k >= V_INDEXED && e.k <= V_INDEX_STR }
 pub fn Exp.multi(e: Exp) -> bool { e.k == V_CALL || e.k == V_VARARG }
+/// Nil, true, false, a number or a string, which LuaJIT puts into a table's template.
+pub fn Exp.plain(e: Exp) -> bool { e.k >= V_NIL && e.k <= V_STR && !e.jumps() }
 priv fn Exp.is_num(e: Exp) -> bool { e.k == V_NUM && !e.jumps() }
 priv fn Exp.is_int(e: Exp) -> bool { e.is_num() && e.v.tag == INT }
 priv fn Exp.is_const_kind(e: Exp) -> bool { e.k == V_K || e.k == V_NUM || e.k == V_STR || e.k == V_TRUE }

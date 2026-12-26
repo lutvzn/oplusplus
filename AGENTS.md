@@ -358,8 +358,17 @@ Ten libraries that nobody had looked at (2026-12-25, `266b4ce`, `--luajit`, medi
 xml2lua 0.84x, Jumper 0.68x, ftcsv 0.54x, tinyyaml 0.43x, LuLPeg 0.12x, pure_lua_SHA 0.02x; median 0.76x. The libraries are in `out/fresh`, the programs in
 `out/fresh-programs` (not in git). Once tuned for, they are no fair test: take others. tinyyaml was `table.remove(t, 1)`, slower than in 0.3 since lists are packed:
 `Table.shift` unpacked and packed each value. Now it moves whole cells, 16.5 to 0.5 us for 1,000 entries, tinyyaml 350 to 202 ms. Left, only looked at in a profile:
-SHA-2 stops recording at `bit` functions with 64-bit C data (built-in functions 158 to 167); LuLPeg takes 797 ms here and 176 in 5.5 mode, probably as it uses
+LuLPeg takes 797 ms here and 176 in 5.5 mode, probably as it uses
 the FFI if there is one ("index of userdata").
+
+SHA-2 (0.02x to 0.35x, 2,115 to 97 ms) was no gap in the compiler at first: the library tells LuaJIT from Lua by `({false, [1] = true})[1]`, which we had
+as Lua does. LuaJIT begins with a copy of a table with all constant items, so other values win (`Comp.constructor`, only with `mode.binary`; not covered: a
+key that is no constant before a constant item, `{ [k] = 5, 7 }`). Then it used the FFI, and that was slower still, until: shifts and rotations of 64 bits in loops
+(`IR_BIT` with `k` from 64 on, `Vm.rec_bits`), `int32_t(x)` and the like (`C_SMALL`; such C data has its number in place), `s:byte(i, j)` with floats as places, room for 56
+instead of 24 values in memory (`SPILLS`; `ROUNDS` is now at the end of `Vm.area`), and `Vm.other_type`: a loop recorded with a table in a variable that
+has C data later was left each round, as ways out that make something do not count themselves. That last one is still so for all other guards: such a way out never gets code of its own.
+Also as LuaJIT now: `bit` functions with a float next to a 64-bit integer take all of its bits. Left, per hash, 1.2 to 5 times LuaJIT's time: `blake2s`, `sha512` and `blake2b` most.
+None of the other nine libraries, the 20 programs or the 29 benchmarks changed.
 
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds

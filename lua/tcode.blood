@@ -5,9 +5,9 @@ namespace opp
 
 // Places: 0 is none, 1 to 15 a general register, 16 to 31 an xmm one, 40 and up a slot of `area`.
 priv const SPILL: u8 = 40
-priv const SPILLS: u64 = 24
-/// After those, how many rounds loops have left before one is recorded, by their place.
-pub const ROUNDS: u64 = 64
+priv const SPILLS: u64 = 56
+/// In `Vm.area`: how many rounds loops have left before one is recorded, by their place.
+pub const ROUNDS: u64 = 278
 priv const MORE_ROUNDS: u64 = 61
 priv const TRIES: u32 = 4
 /// After how many times a way out gets code of its own.
@@ -376,7 +376,7 @@ priv fn Trace.lives(mut t: Trace, mut last: Vec<u32>, mut full: Vec<bool>) -> st
         let at = if x.op == IR_PHI { end } else { i.to_u32() }
         // Bit library calls only read the low 32 bits. Unchecked integer sums and
         // bitwise operations propagate that demand; exits need the entire value.
-        let low = x.op == IR_BIT || (!full[i] && (x.snap == NONE || x.k == 5) && x.t.to_u32() == INT &&
+        let low = (x.op == IR_BIT && x.k < 64) || (!full[i] && (x.snap == NONE || x.k == 5) && x.t.to_u32() == INT &&
             (x.op == IR_ADD || x.op == IR_SUB || x.op == IR_MUL || x.op == IR_AND || x.op == IR_OR || x.op == IR_XOR))
         for r in t.reads(x) {
             if r == 0 { continue }
@@ -1490,6 +1490,21 @@ priv fn Out.one(mut o: Out, i: u64) {
             if o.at[i] == 0 { return }
             let a = o.gpr(x.a, RAX)
             let d = o.dest(i, RAX)
+            if x.k >= 64 {
+                // The same with all 64 bits.
+                if x.k == 74 {
+                    if a != RAX { o.j.mov(RAX, a) }
+                    o.j.b(0x48); o.j.b(0x0f); o.j.b(0xc8)
+                    if d != RAX { o.j.mov(d, RAX) }
+                } else {
+                    if a != d { o.j.mov(d, a) }
+                    let how: u8 = match x.k & 63 { 5 => 4, 6 => 5, 7 => 7, 8 => 0, _ => 1 }
+                    if o.ir[x.b].op == IR_K { o.j.shift(true, how, d, (o.ir[x.b].k & 63).to_u8()) }
+                    else { let b = o.gpr(x.b, RCX); if b != RCX { o.j.mov(RCX, b) }; o.j.r(0, true, 0xd3, how, d) }
+                }
+                o.keep(i, d, false)
+                return
+            }
             let r = if x.k == 0 { a } else if x.k == 10 { RAX } else { d }
             if a != r { o.j.movw(r, a) }
             if x.k == 10 { o.j.b(0x0f); o.j.b(0xc8) }
@@ -1753,6 +1768,18 @@ fn Vm.mix_at(mut vm: Vm, pc: u32) {
     for p in vm.mixed { if p == pc { return } }
     vm.mixed.push(pc)
 }
+/// Whether loop `n` >> 16 was left at snapshot `n` & 0xffff once more because a variable has no table or C data as when it was
+/// recorded, and that often enough to start over. Only for ways out that make something, as others count themselves.
+@overflow(wrap)
+fn Vm.other_type(mut vm: Vm, n: u64) -> bool {
+    let id = n >> 16
+    if !vm.traces[id].root || vm.traces[id].old || vm.traces[id].head == NONE { return false }
+    let x = vm.traces[id].ir[vm.traces[id].snaps[n & 0xffff].at]
+    if x.op != IR_SLOT || (x.t.to_u32() != TAB && x.t.to_u32() != UDATA) || vm.versions(vm.traces[id].head) >= 3 { return false }
+    let i = vm.traces[id].hits.to_u64() + (n & 0xffff)
+    vm.hits[i] += 1
+    vm.hits[i] == 0
+}
 /// Records what comes after way out `i`, which is often taken.
 @overflow(wrap)
 pub fn Vm.trace_side(mut vm: Vm, i: u32, fi: u64) needs { Native } {
@@ -1774,8 +1801,8 @@ pub fn Vm.trace_side(mut vm: Vm, i: u32, fi: u64) needs { Native } {
         vm.redo_loop(fi, vm.traces[t].head)
         return
     }
-    if vm.traces[t].root && !vm.traces[t].old && (other || (guard == IR_SLOT || guard == IR_LOAD) && ty == INT) {
-        // Integers have probably become floats, or a function was made anew: that is likely to stay, so start over,
+    if vm.traces[t].root && !vm.traces[t].old && (other || (guard == IR_SLOT || guard == IR_LOAD) && ty == INT || guard == IR_SLOT && (ty == TAB || ty == UDATA)) {
+        // Integers have probably become floats, a function was made anew, or a variable has C data for a table: that is likely to stay, so start over,
         // unless that was tried.
         if vm.versions(vm.traces[t].head) < (if other { 30u64 } else { 3 }) {
             vm.traces[t].old = true

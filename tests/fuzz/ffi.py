@@ -41,6 +41,9 @@ def wide(d=0):
         if is_wide(t): c += [lambda n=n: f's.{n}'] * 2
     for j, k in enumerate(kinds):
         if is_wide(k): c += [lambda j=j: f'a{j}[{index()}]'] * 2
+    c += [lambda: f'ffi.new("{pick(INTS)}", i)', lambda: f'T{R.randrange(6)}(i * {R.randint(-99999, 99999)})']
+    if d < 2: c += [lambda: f'bit.{pick(["bxor", "band", "bor"])}({wide(d+1)}, {pick(["i", "n", "-7", "2^40"])}, {wide(d+1)})', lambda: f'bit.{pick(["rol", "ror", "lshift", "rshift", "arshift"])}(bit.bxor({wide(d+1)}, 1LL), {pick([str(R.randint(0, 70)), "i", "n % 64 - n % 1"])})',
+        lambda: f'bit.bswap(bit.bnot(bit.bor({wide(d+1)}, 1LL)))', lambda: f'T{R.randrange(6)}({wide(d+1)}) + 1LL', lambda: f'int64(T{R.randrange(6)}({num(d+1)}))']
     if d < 2: c += [lambda: f'({wide(d+1)} {pick("+-*")} {pick([wide, lambda _: "i"])(d+1)})'] * 4 + [lambda: f'bit.{pick(["band", "bor", "bxor"])}({wide(d+1)}, 255LL)', lambda: f'bit.{pick(["lshift", "rshift", "arshift", "rol"])}({wide(d+1)}, {R.randint(0, 9)})', lambda: f'({wide(d+1)} / {R.randint(1, 9)})']
     return pick(c)()
 def cond():
@@ -56,8 +59,9 @@ def stmt(d=0):
         lambda: 'local q = ffi.cast("uint8_t *", str) n = q[i % 5]']
     if d < 2: c += [lambda: f'if {cond()} then {stmt(d+1)} else {stmt(d+1)} end'] * 3
     return pick(c)()
+p('local int64 = ffi.typeof "int64_t" local T0, T1, T2, T3, T4, T5 = ffi.typeof "int8_t", ffi.typeof "uint8_t", ffi.typeof "int16_t", ffi.typeof "uint16_t", ffi.typeof "int32_t", ffi.typeof "uint32_t"')
 p('local last')
-p('local function show(...) local r = {...} for i = 1, select("#", ...) do local x = r[i] if type(x) == "number" then x = ("%.10g"):format(x) if x:find "nan" then x = "nan" end end io.write(tostring(x), " ") end print() end')
+p('local function show(...) local r = {...} for i = 1, select("#", ...) do local x = r[i] if tostring(x):find "^cdata<%w+ ?%w*>" and tonumber(x) then x = tonumber(x) end if type(x) == "number" then x = ("%.10g"):format(x) if x:find "nan" then x = "nan" end end io.write(tostring(x), " ") end print() end')
 p('local function state() show(n, m, w, u, v.x, v.y, ffi.string(str))')
 p('  show(%s)' % ', '.join(f's.{n}, t["in"].{n}' for n, _ in fields))
 p('  if last then show(%s) end' % ', '.join(f'last.{n}' for n, _ in fields))

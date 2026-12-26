@@ -35,6 +35,7 @@ local function access(t)
   local r = s.raw
   if s == INT64 then t[6] = 1 elseif s == UINT64 then t[6] = 2 end
   if t.kind == "ref" then t[6] = nil end
+  if t.kind == "num" and (t.raw.pk or I64) < I64 and not t.raw.bool then t[19] = t.raw.pk end
   if r.kind == "ptr" and s == t then t[17] = true end
   if (r.kind == "ptr" and s == t or r.kind == "array") and r.child.raw.size then
     t[1], t[3] = code(r.child, r.child.raw.size)
@@ -1855,7 +1856,7 @@ function hooks.bit(op, ...)
     return conv(id, v, false, i and i .. " to 'bit'" or nil)
   end
   local function whole(v, own)
-    if type(v) == "number" then return op >= 5 and op <= 9 and bit.tobit(v) & 0xffffffff or bit.tobit(v) end
+    if type(v) == "number" then return conv(id, v, false) end
     return operand(nil, v)
   end
   local n = select('#', ...)

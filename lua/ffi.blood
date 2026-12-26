@@ -499,8 +499,8 @@ pub fn Vm.c_arith(mut vm: Vm, op: u8, a: Value, b: Value, dst: u64) -> bool need
         r = vm.uds[a.bits].data + (if op == ADD { n } else { 0 - n }).to_u64()
         ty = vm.uds[a.bits].meta
     } else {
-        let x = match vm.wide_value(a) { .Some(q) => q, .None => { return false } }
-        let y = match vm.wide_value(b) { .Some(q) => q, .None => { return false } }
+        let x = match vm.whole_value(a) { .Some(q) => q, .None => { return false } }
+        let y = match vm.whole_value(b) { .Some(q) => q, .None => { return false } }
         let un = vm.is_unsigned(ty)
         match op {
             ADD => r = x + y,
@@ -538,39 +538,43 @@ pub fn Vm.c_compare(vm: Vm, how: u32, a: Value, b: Value) -> Option<bool> {
     .Some(if how == 0 { x.to_i64() < y.to_i64() } else { x.to_i64() <= y.to_i64() })
 }
 
-/// `bnot band bor bxor lshift rshift arshift rol ror`, numbered from 1, with 64-bit integers.
+/// The type that `bit` function `op` gives for the `n` arguments from stack slot `at` on, some of them 64-bit integers; or 0.
+pub fn Vm.bits_type(vm: Vm, op: u32, at: u64, n: u64) -> u32 {
+    let ty: u32 = 0
+    // The type of a shift is that of the first one.
+    for i in 0..if op >= 2 && op <= 4 { n } else { std.num.min(n, 1) } {
+        let t = vm.wide_type(vm.at(at + i))
+        if ty == 0 || vm.is_unsigned(t) { ty = t }
+    }
+    ty
+}
+/// `bnot band bor bxor lshift rshift arshift rol ror bswap`, numbered from 1, with 64-bit integers.
 @overflow(wrap)
 priv fn Vm.fast_bits(mut vm: Vm, a: Args, op: u32) -> Option<Value> {
-    if op == 0 || op > 9 || a.n == 0 { return .None }
-    let ty: u32 = 0
-    let x: u64 = 0
-    for i in 1..a.n + 1 {
-        let v = vm.arg(a, i)
-        // The type of a shift is that of the first one.
-        if op >= 5 && i > 1 { break }
-        if vm.is_cdata(v) && vm.wide_type(v) == 0 { return .None }
-        if v.tag != INT && v.tag != UDATA { return .None }
-        ty = vm.wide_of(if ty == 0 { VNIL } else { vm.arg(a, i - 1) }, v)
-        if ty == 0 { return .None }
-        if i > 1 && vm.is_unsigned(vm.wide_type(vm.arg(a, 1))) { ty = vm.wide_type(vm.arg(a, 1)) }
-    }
-    if a.n > 2 { return .None }
-    x = vm.wide_value(vm.arg(a, 1)) ?? 0
-    if op == 1 { x = ~x } else {
-        if a.n < 2 { return .None }
-        let v = vm.arg(a, 2)
-        if v.tag != INT && vm.wide_type(v) == 0 { return .None }
-        let y = vm.wide_value(v) ?? 0
+    if op == 0 || op > 10 || a.n == 0 { return .None }
+    let ty = vm.bits_type(op, a.base, a.n)
+    if ty == 0 { return .None }
+    let .Some(x) = vm.whole_value(vm.arg(a, 1)) else { return .None }
+    if op == 1 { x = ~x }
+    else if op <= 4 {
+        for i in 2..a.n + 1 {
+            let .Some(y) = vm.whole_value(vm.arg(a, i)) else { return .None }
+            if op == 2 { x &= y } else if op == 3 { x |= y } else { x ^= y }
+        }
+    } else if op <= 9 {
+        if a.n < 2 || vm.arg(a, 2).tag == FLT { return .None }
+        let .Some(y) = vm.wide_value(vm.arg(a, 2)) else { return .None }
         let n = y & 63
         match op {
-            2 => x &= y,
-            3 => x |= y,
-            4 => x ^= y,
             5 => x <<= n,
             6 => x >>= n,
             7 => x = (x.to_i64() >> n.to_i64()).to_u64(),
             _ => if n != 0 { let l = if op == 8 { n } else { 64 - n }; x = x << l | x >> (64 - l) }
         }
+    } else {
+        let y: u64 = 0
+        for _i in 0..8 { y = y << 8 | x & 255; x >>= 8 }
+        x = y
     }
     .Some(vm.new_udata(UD_CDATA, x, ty))
 }
@@ -633,6 +637,20 @@ fn Vm.has_address(vm: Vm, v: Value) -> bool {
     vm.t.v[t].get_int(C_POINTER).tag == TRUE || vm.t.v[t].get_int(C_ITEM).tag == INT || vm.fields_of(t) != 0
 }
 priv const C_COMPLEX: i64 = 18
+/// The kind in memory of a whole number with less than 64 bits.
+priv const C_SMALL: i64 = 19
+/// That kind for type `t`, or 0.
+pub fn Vm.small_type(vm: Vm, t: u32) -> u64 { let k = vm.t.v[t].get_int(C_SMALL); if k.tag == INT { k.bits } else { 0 } }
+/// As `wide_value`, for smaller whole numbers too: their C data has them in place as well.
+priv fn Vm.whole_value(vm: Vm, v: Value) -> Option<u64> {
+    if vm.is_cdata(v) && vm.small_type(vm.uds[v.bits].meta) != 0 { .Some(vm.uds[v.bits].data) } else { vm.wide_value(v) }
+}
+/// `x` cut to the size of kind `k`.
+@overflow(wrap)
+priv fn cut(x: u64, k: u64) -> u64 {
+    let by = 64 - (8u64 << ((k - 1) / 2))
+    if k % 2 == 0 { x << by >> by } else { ((x << by).to_i64() >> by.to_i64()).to_u64() }
+}
 fn Vm.is_complex(vm: Vm, v: Value) -> bool { vm.t.v[vm.uds[v.bits].meta].get_int(C_COMPLEX).tag == TRUE }
 /// A `complex` of the bits of two doubles.
 fn Vm.new_complex(mut vm: Vm, t: u32, x: u64, y: u64) -> Value needs { Sys } fails { Throw } {
@@ -685,8 +703,18 @@ fn Vm.c_block(mut vm: Vm, t: u32, f: u32) -> Value needs { Native } {
 fn Vm.c_make(mut vm: Vm, t: u32, a: Args) -> Value needs { Sys } fails { Throw } {
     if vm.t.v[t].get_int(C_WIDE_INT).tag == INT && a.n <= 1 {
         let x: u64 = 0
-        if a.n == 1 { x = match vm.wide_value(vm.arg(a, 1)) { .Some(q) => q, .None => { return VNIL } } }
+        if a.n == 1 { x = match vm.whole_value(vm.arg(a, 1)) { .Some(q) => q, .None => { return VNIL } } }
         return vm.new_udata(UD_CDATA, x, t)
+    }
+    let small = vm.small_type(t)
+    if small != 0 && a.n <= 1 {
+        let x: u64 = 0
+        if a.n == 1 {
+            let v = vm.arg(a, 1)
+            if v.tag == FLT && std.f64.abs(to_float(v)) >= 2147483648.0 { return VNIL }
+            x = match vm.whole_value(v) { .Some(q) => q, .None => { return VNIL } }
+        }
+        return vm.new_udata(UD_CDATA, cut(x, small), t)
     }
     let (plan, f) = vm.plan_of(t)
     if plan == 0 || a.n > 8 { return VNIL }

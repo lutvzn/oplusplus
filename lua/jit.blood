@@ -58,13 +58,13 @@ pub const KINDS: u64 = 135
 pub const JOINS: u64 = 147
 /// In `Vm.area`: a node of no table, for a nil that is stored where nothing is.
 priv const NOWHERE: i64 = VM_AREA + 275 * 8
-pub const VM_CONT: i64 = 2816
-pub const VM_HITS: i64 = 2840
-pub const VM_SIDE: i64 = 2864
+pub const VM_CONT: i64 = 3072
+pub const VM_HITS: i64 = 3096
+pub const VM_SIDE: i64 = 3120
 /// The userdata, of 64 bytes each.
-pub const VM_UDS: i64 = 2912
-pub const VM_ENTS: i64 = 2936
-pub const VM_BLOB: i64 = 2960
+pub const VM_UDS: i64 = 3168
+pub const VM_ENTS: i64 = 3192
+pub const VM_BLOB: i64 = 3216
 pub const VM_DONE: i64 = 32
 /// The highest `rbp` and `r14` that leave room.
 pub const VM_STACK_LIMIT: i64 = 16

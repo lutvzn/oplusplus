@@ -157,3 +157,32 @@ e(ffi.copy, 1, "x") e(ffi.copy, to) e(ffi.copy, to, to) e(ffi.fill, to) e(ffi.gc
 p(ffi.os, ffi.arch, ffi.abi "64bit", ffi.abi "le", ffi.abi "be", ffi.abi "win", ffi.abi "32bit", ffi.abi "nope") local names = {} for name in pairs(ffi) do names[#names + 1] = name end table.sort(names) p(unpack(names))
 p(type(ffi.C), type(ffi.typeof "int"), getmetatable(1LL), getmetatable(ffi.typeof "int"), type(ffi.new "int"), io.type(1LL)) e(setmetatable, 1LL, {}) local lm = ffi.load("m") p(lm.pow(3, 2)) p(select("#", pcall(next, {}, 1LL)))
 local keys = {} keys[1LL] = 1 p(keys[1LL], keys[1]) e(function() ipairs(1LL) end) p(rawequal(1LL, 1LL), 1LL and true)
+
+do -- 64-bit integers in the `bit` library
+local b, f = require "bit", require "ffi" local U, I = 0x9123456789abcdefULL, -5LL
+local function p(...) local t = {} for i = 1, select("#", ...) do local v = select(i, ...) t[i] = tostring(v) .. "/" .. type(v) end print(table.concat(t, " ")) end
+p(b.band(U, 2^33 + 5), b.bor(I, 2^33), b.bxor(I, -1), b.bxor(1LL, 2^32), b.bxor(1LL, -2^31 - 1), b.bxor(1LL, 1.5), b.bxor(1LL, 2.5))
+p(b.bxor(I, U), b.bxor(U, I, 7), b.bxor(1, 2, I), b.bxor(1, I, U), b.band(-1, 5LL), b.bor(3000000000, 0LL), b.bnot(U), b.bswap(U), b.bswap(I), b.tobit(U), b.tobit(I))
+p(b.lshift(1, 33LL), b.lshift(1LL, 33), b.lshift(1LL, 65), b.lshift(1LL, 33ULL), b.rshift(I, 1), b.arshift(I, 1), b.arshift(U, 4), b.rol(U, 0), b.ror(U, 64), b.rol(U, 12), b.ror(I, 3.0), b.lshift(1LL, -1))
+p(pcall(b.bxor, f.cast("int32_t", 3), 1LL)) p(b.bxor(f.new("int32_t", 3), 1), b.bxor(f.new("uint8_t", 200), 1LL), b.bxor(f.new("double", 3.7), 1))
+end
+do -- numbers of every C type made from each other in loops
+local f, b = require "ffi", require "bit" local T = {} for _, n in ipairs{"int8_t","uint8_t","int16_t","uint16_t","int32_t","uint32_t","int64_t","uint64_t"} do T[#T+1] = f.typeof(n) end
+local keep
+for i, a in ipairs(T) do for j, c in ipairs(T) do local s, l = 0ULL, nil
+  for _, v in ipairs{-1, 200, 2^31 - 1, -2^31, 70000, 3.7, -3.7} do for k = 1, 150 do local x = c(a(v)) l = x s = s * 3 + b.bxor(x, 5LL) + b.bxor(1LL, a(k)) keep = k % 50 == 0 and x or keep end end
+  io.write(tostring(s), " ", tostring(f.typeof(l)), " ", tostring(tonumber(keep)), " ", tostring(tonumber(l)), "\n") end end
+local s = ("abcdefghij"):rep(20) local n = 0 for i = 1.0, 150 do local x, y, z = s:byte(i, i + 2) n = n * 3 % 65536 + x + y * 2 + z end print(n)
+end
+do -- a loop first run with a table, then with C data in its place
+  local ffi = require "ffi" local I = ffi.typeof "int64_t" local K = {} for i = 1, 16 do K[i] = I(i) end
+  local function go(k) local a, b = 1LL, 2LL for j = 1, 16 do a, b = b + k[j], a + bit.rol(b, 7) end return a end
+  local s = 0LL for i = 1, 200 do s = s + go(K) end
+  K = ffi.new("int64_t[17]", K) for i = 0, 15 do K[i + 1] = i + 1 end for i = 1, 3000 do s = s + go(K) end print(s)
+end
+do -- more values than registers
+  local v, s = {}, {} for i = 1, 60 do v[#v + 1] = "a" .. i end
+  local n, a, b = table.concat(v, ","), {}, {} for i = 1, 60 do a[i] = i .. "LL" b[i] = ("a%d = a%d + bit.ror(a%d, %d)"):format(i, i, i % 60 + 1, i) end
+  local f = assert(loadstring("local bit = bit local function g(" .. n .. ") for i = 1, 200 do " .. table.concat(b, " ") .. " end return a1 + a30 + a60 end return g(" .. table.concat(a, ",") .. ")"))
+  local x = f() for i = 1, 20 do assert(f() == x) end print(x)
+end
