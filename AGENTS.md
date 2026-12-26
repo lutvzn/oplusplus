@@ -488,6 +488,15 @@ cost more than the work. So:
 memoize 2.1x, lua-string 1.7x, lua-colors 1.6x, allen 1.4x. Slower: `sha2` and luaqrcode (0.95 to 0.97), which compile more, knife 0.96x, k-nucleotide 0.96x (1.4% more
 instructions; not looked into). A share alone is no measure, as it grows when others shrink. Left most often: `find` and `gsub` with patterns, new keys in tables that are full.
 
+Step 2: compiling (2026-12-26, `caee3ca` to `h4p`, 0.826 to 0.847). 81 programs made 2,722 first compiles of functions and 3,289 repeats, most of those because a
+loop in the function had got code of its own. Now each loop head in a function's code has room for a jump (`Asm.gap`), and `Vm.aim_loop` puts one to the loop's code there.
+Compiling takes 11% fewer cycles, sha2 is 1.30x, libdeflate 1.21x, luaqrcode 1.16x. A function is still compiled again when a loop's code is thrown out or it gives up.
+Mind two things there. A loop's code that leaves at its own start comes back *behind* the round counter, or both send each other round for ever. And the jump at the
+start of a round goes to `Head.save`, not `Head.out`, as numbers in registers are lost otherwise (`tests/heads.lua`).
+- Without gain and taken out: other thresholds for `HOT_EXIT` (75: +0.002, with as many programs slower as faster; 12: -0.014; more for loops with many ways: +0.001),
+  and tighter loops in `Gen.flow`, `Gen.live` and `Trace.places` (+0.001). The profile of both compilers is flat, so only compiling less will help.
+- A broken build of this took 10 GB and froze the computer twice. Run a new build over all programs with little memory first.
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in
