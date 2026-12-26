@@ -271,6 +271,11 @@ pub struct Udata { pub kind: u32, pub data: u64, pub size: u64, pub meta: u32, p
 @repr(C) @derive(Copy)
 pub struct Hot { pub code: u32, pub ncode: u32, pub k: u32, pub nk: u32, pub entry: u32, pub heat: u32, pub misses: u32, pub params: u8, pub stack: u8, pub flags: u8 }
 
+/// A loop at `pc` in a function's code. All else are places in the machine code: the way in from the loop's own code, and
+/// three with 5 bytes for a jump: before the loop's registers are loaded (or 0), at the start of each round,
+/// and `out`, after what brings the registers back to memory, which begins at `save`.
+pub struct Head { pub pc: u32, pub cont: u32, pub lead: u32, pub top: u32, pub save: u32, pub out: u32 }
+
 /// Machine code reads the fields down to `s` at fixed offsets: see `jit.blood`.
 @repr(C)
 pub struct Vm {
@@ -363,6 +368,8 @@ pub struct Vm {
     pub mixed: Vec<u32>
     /// The jumps by which functions return to themselves, see `Gen.selfs`: the place in `code` they go to, and where they are.
     pub backs: Vec<(u64, u64)>
+    /// The loops in functions' code, see `Vm.aim_loop`.
+    pub heads: Vec<Head>
     /// For `Vm.skip`, by the pattern's number.
     pub starts: Vec<Start>
     /// What the last `gsub` built its result in; empty while one is running.
@@ -409,7 +416,7 @@ pub fn Vm.blank(stack: u64) -> Vm {
     Vm {
         jc: [0; 8]
         jat: [], jit: Jit.new()
-        rng: [1, 2, 3, 4], area: [0; 438], cont: [], hits: [], side: [], side_tries: [], backs: [], libm: [0; 12]
+        rng: [1, 2, 3, 4], area: [0; 438], cont: [], hits: [], side: [], side_tries: [], backs: [], heads: [], libm: [0; 12]
         x: Exec.new(stack)
         code: [], k: [], hot: []
         clos: []

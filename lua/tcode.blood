@@ -1885,10 +1885,34 @@ pub fn Vm.trace_side(mut vm: Vm, i: u32, fi: u64) needs { Native } {
     // A variable has another type now, which it probably keeps.
     vm.tr.own = !calls && guard == IR_SLOT && pc == vm.traces[t].head && vm.side_tries[i] == 0
 }
+/// Has the function's code at loop `head` go to the loop's own code. False if there is no code with that loop.
+pub fn Vm.aim_loop(mut vm: Vm, head: u32) -> bool needs { Native } {
+    let any = false
+    for k in 0..vm.heads.len() {
+        let h = vm.heads[k]
+        if h.pc != head { continue }
+        any = true
+        for (at, to) in [(h.lead, vm.jat[head]), (h.top, h.save), (h.out, vm.jat[head])] {
+            if at == 0 { continue }
+            let j = Asm.new(at.to_u64())
+            j.far(0xe9, to.to_u64())
+            if Native.install(vm.jc[0], at.to_u64(), j.buf) == 0 { vm.jit.off = true }
+        }
+        for t in 0..vm.traces.len() { if vm.traces[t].head == head { vm.cont[t] = h.cont } }
+    }
+    any
+}
+pub fn Vm.forget_heads(mut vm: Vm, p: u64) {
+    let h = vm.hot[p]
+    vm.heads.retain(|w| w.pc < h.code || w.pc >= h.code + h.ncode)
+}
 /// The function of frame `fi` gets new code, and what goes to earlier versions of its loop at `head` now goes there.
 fn Vm.redo_loop(mut vm: Vm, fi: u64, head: u32) needs { Native } {
     let f = vm.x.frames[fi]
-    vm.jit_compile(vm.clos[f.cl].proto.to_u64(), f.base.to_u64(), f.cl.to_u64(), true)
+    let p = vm.clos[f.cl].proto.to_u64()
+    // If its own code did not last, variables probably have other types now, which the function's code does not expect either.
+    if !vm.traced(head.to_u64()) || !vm.aim_loop(head) { vm.jit_compile(p, f.base.to_u64(), f.cl.to_u64(), true) }
+    else { for t in 0..vm.traces.len() { if vm.traces[t].root && !vm.traces[t].old && vm.traces[t].head == head { let ties = vm.ties_of(p); vm.keep_trace(ties, t) } } }
     if vm.jat[head] == 0 { return }
     for k in 0..vm.traces.len() {
         // It is still the one to use if there is no new code.
@@ -1981,6 +2005,7 @@ pub fn Vm.forget_loops(mut vm: Vm, p: u32) {
     while k < vm.tried.len() {
         if vm.tried[k].0 >= h.code && vm.tried[k].0 < h.code + h.ncode { vm.tried[k] = vm.tried[vm.tried.len() - 1]; vm.tried.truncate(vm.tried.len() - 1) } else { k += 1 }
     }
+    vm.forget_heads(p.to_u64())
     vm.wide.retain(|w| w < h.code || w >= h.code + h.ncode)
     vm.floats.retain(|w| w.0 < h.code || w.0 >= h.code + h.ncode)
     vm.mixed.retain(|w| w < h.code || w >= h.code + h.ncode)
