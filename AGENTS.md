@@ -443,6 +443,15 @@ and `unpack(t, i, j)`, and recording `ipairs` there gained nothing. In coil a co
 (`coroutine.wrap`) runs its rest in the interpreter, and each new coroutine clears a 19 KB stack (7% of its time). `#{1, nil, 3}` is 3 here and 1
 in LuaJIT: both are borders.
 
+Batch 8 (2026-12-26, 0.70 to 0.81; three runs of four gave 0.81, one 0.79). Loops now make tables with room for the fields that they
+get afterwards (classic 105 to 49 ms). Compiled functions call an `__index` function for a missing field or method (stateful 189 to 137 ms).
+Pasted functions know a string's methods and compiled `pairs` takes a table with a metatable (30log 76 to 66 ms). The `__metatable`
+field stays in machine code. Knowing string methods first made semver 10% slower, for two reasons. There is no way back into machine code
+between a call that was compiled as giving one result and the instruction after it, so when `format` left in `assert(x, fmt:format(y))`,
+the rest of the function ran in the interpreter: it now steps over one more instruction. And `format` left each time for `%q`, which it
+now writes for strings without control characters. Left: date 0.47 (`gsub`, `find`, `unpack`, and `(n > 0 and floor or ceil)(n)`), stateful
+0.51, hump 0.63 (collections; `math.max` of an integer and a float is not recorded).
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in

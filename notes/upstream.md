@@ -9,6 +9,7 @@ An entry needs: the version, what happens and what should, the shortest program 
 | LuaJIT | [Tables filled from several results get a chain of traces](#luajit-tables-filled-from-several-results-get-a-chain-of-traces) | probably [#606](https://github.com/LuaJIT/LuaJIT/issues/606), open; a comment could add to it |
 | Blood | [A list that grows past 32 MB is copied](#blood-a-list-that-grows-past-32-mb-is-copied) | not reported; [#6020](https://github.com/anomalyco/blood/issues/6020), open, is about the same setting |
 | Blood | [Code for Intel Macs doesn't compile in pieces](#blood-code-for-intel-macs-doesnt-compile-in-pieces) | not reported; no short program yet |
+| Lua-Simple-XML-Parser | [The list of a node's properties has no values](#lua-simple-xml-parser-the-list-of-a-nodes-properties-has-no-values) | not reported; no issue found |
 
 ## LuaJIT: tables filled from several results get a chain of traces
 
@@ -82,3 +83,19 @@ Version: 0.0.23.
 **Way around it.** Join the pieces into one module first: `tests/cross.sh`.
 
 **Missing:** a short program, clang's message, and the cause.
+
+## Lua-Simple-XML-Parser: the list of a node's properties has no values
+
+Version: `2c318f3` (2012, the newest on 26 December 2026), [Cluain/Lua-Simple-XML-Parser](https://github.com/Cluain/Lua-Simple-XML-Parser). Seen in LuaJIT.
+
+**What happens.** Each entry of `node:properties()` should have a `name` and a `value`. The `value` is `nil`.
+
+```lua
+local xml = require("xmlSimple").newParser():ParseXmlText('<a x="1"/>')
+local p = xml.a:properties()[1]
+print(p.name, p.value, xml.a["@x"])  --> x  nil  1
+```
+
+**Cause.** `addProperty` in `xmlSimple.lua` stores the value as `self["@" .. name]` and then adds `{ name = name, value = self[name] }` to the list.
+
+**Fix.** `value = value` there, which is also right for a property that is given twice.
