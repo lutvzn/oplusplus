@@ -497,6 +497,14 @@ start of a round goes to `Head.save`, not `Head.out`, as numbers in registers ar
   and tighter loops in `Gen.flow`, `Gen.live` and `Trace.places` (+0.001). The profile of both compilers is flat, so only compiling less will help.
 - A broken build of this took 10 GB and froze the computer twice. Run a new build over all programs with little memory first.
 
+Step 3: strings and patterns (2026-12-26, `5683914` to `n1p`, +0.002 to +0.005 of LuaJIT's speed, so hardly anything). Strings from 32 bytes on are hashed in four parts
+that do not wait for each other (`hash_bytes` and `text_id` must agree). `Match.go` does not call itself for captures (`Match.or_back` puts them back where it tries
+several ways), and goes on after `x*` and `x+` only where the character is that has to come next. xml 1.08x, md, i18n-lua and yaml 1.05x.
+- Without gain and taken out: `table.concat` with the kept buffer, and remembering which bytes a set has while it runs over a text.
+- The cost is in many small pieces. Not tried: patterns translated once instead of read each time, and `find`, `match` and `gsub` with patterns without leaving compiled code.
+
+All three steps together: 0.757 to 0.854 on the 81 programs (median 0.806 to 0.875), 1.05x on the 20 known ones, 1.00x on the 29 benchmarks.
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in
