@@ -2578,6 +2578,28 @@ do
   for i = 1, 300 do local p = P(i, 2, 3, 4) s = s + p.x * p.h + p.y - p.w end
   print(s)
 end
+-- Inner loops whose step is a variable, down and up, also when it changes its sign or is very large.
+do
+  local s, n = 0, 0
+  for h = 40, 1, -1 do for i = h, 60 do for j = i, h, -h do n = n + 1 s = (s * 3 + j) % 1000003 if (i + j) % 3 == 0 then break end end end end
+  print(n, s)
+  local steps, r = { 3, -2, 5, -7, -1, 1, 1000000, -1000000, 1099511627776, -1099511627776 }, {}
+  for k = 1, 600 do
+    local d = steps[(k < 300 and k % 4 or k % #steps) + 1]
+    for j = k % 9, d < 0 and -12 or 20, d do n = n + 1 s = (s * 3 + j) % 1000003 end
+    for j = 5, 5, d do n = n + j end
+    for j = k % 5, k % 7, -(k % 3 + 1) do n = n + j if n % 5 == 0 then break end end
+    if k % 60 == 0 then r[#r + 1] = n .. ":" .. s end
+  end
+  print(table.concat(r, " "))
+  local lo, c = math.mininteger or -2 ^ 52, 0
+  for k = 1, 200 do
+    local d = k < 150 and -k or lo
+    for j = 10, lo + 5, k > 140 and k < 150 and d * 1099511627776 or lo do c = c + 1 if c % 7 == 0 then break end end
+    for j = 3, lo, lo do c = c + 1 end
+  end
+  print(c)
+end
 -- A call that gives no value, as the last argument of a function whose code is put in the caller's: that gets nil.
 do
   C = {} C.__index = C function C:add(v) return self.x + v end

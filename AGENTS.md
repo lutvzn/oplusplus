@@ -518,7 +518,9 @@ The slowest of those 20, looked at then (2026-12-26, untuned builds, `j0` to `j5
 - A loop was not recorded if an inner `for` loop's first check could come out differently, though a `break` left that in its first round (shellsort). Now only `OP_FORLOOP` and loops that do not run count.
 - With the keys x, y, w and h a table of 4 nodes has one of them in another's place, so each new object left its loop: a key would have had to move, and loops may have its address. In hash parts
   of up to `SMALL_HASH` nodes no key moves any more (`Table.place`, `loop_key` and `Asm`'s shared code must agree). For all sizes it made lookups in a table of 60,000 whole numbers 40% slower.
-Left: shellsort still takes 3.6 times LuaJIT's time; liluat's generated code gets a new `_ENV` for each page, so its loops are recorded again.
+- Shellsort then still took 3.6 times LuaJIT's time (198 ms, now 59 and LuaJIT 56): an inner `for` loop that counts down by a variable was recorded for that one step, so each of 121 steps got a side
+  path of its own, up to `MAX_SIDE`. Now it checks that the step is below 0, as it did for steps above 0. And one that counts down and runs once stopped the recording ("long loop").
+Left: liluat's generated code gets a new `_ENV` for each page, so its loops are recorded again.
 
 `tests/fuzz.sh` gives each random program 2 GB: one of `mixed` adds to the list that it goes over, for ever. Without `LUAJIT` set, O++ is its own reference there, and three crashes count as "same".
 

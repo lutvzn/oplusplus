@@ -1421,9 +1421,15 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
                 for r in [rx, rn] { if vm.tr.most(r, 0) >= 1 << 46 { let _ = vm.tr.emit(IR_FITS, 0, r, 0, 0) } }
             }
             // A step that is no constant still has to go the same way.
-            let fixed = x.tag == FLT || step.bits.to_i64() < 0 || vm.tr.ir[rs].op == IR_K
+            let fixed = x.tag == FLT || vm.tr.ir[rs].op == IR_K
+            // How far each round goes, if that is no constant.
+            let far = rs
             if fixed { let ks = vm.tr.k(step); vm.rec_cmp(IR_EQ, rs, ks, true) }
-            else { let zero = vm.tr.k(Value.int(0)); vm.rec_cmp(IR_GT, rs, zero, true) }
+            else {
+                let zero = vm.tr.k(Value.int(0))
+                if step.bits.to_i64() < 0 { far = vm.tr.emit(IR_SUB, INT, zero, rs, 0) }
+                vm.rec_cmp(IR_GT, far, zero, true)
+            }
             if x.tag == FLT {
                 let up = std.f64.from_bits(step.bits) > 0.0
                 let runs = if up { std.f64.from_bits(x.bits) <= std.f64.from_bits(n.bits) } else { std.f64.from_bits(x.bits) >= std.f64.from_bits(n.bits) }
@@ -1440,10 +1446,10 @@ pub fn Vm.record(mut vm: Vm, fi: u64) needs { Native } {
                 if !runs { vm.tr.same_way(at); vm.tr.leave_inner(); return }
                 let count = if up { vm.tr.emit(IR_SUB, INT, rn, rx, 0) } else { vm.tr.emit(IR_SUB, INT, rx, rn, 0) }
                 if !fixed || (s != 1 && s != -1) {
-                    if (n.bits - x.bits).to_i64() < 0 == up || s == std.i64.MIN { vm.tr.stop("long loop"); return }
+                    if (if up { n.bits - x.bits } else { x.bits - n.bits }).to_i64() < 0 || s == std.i64.MIN { vm.tr.stop("long loop"); return }
                     let zero = vm.tr.k(Value.int(0))
                     vm.rec_cmp(IR_GE, count, zero, true)
-                    let by = if fixed { vm.tr.k(Value.int(if up { s } else { 0 - s })) } else { rs }
+                    let by = if fixed { vm.tr.k(Value.int(if up { s } else { 0 - s })) } else { far }
                     count = vm.tr.emit(IR_IDIV, INT, count, by, 0)
                 }
                 vm.tr.set(o + a, count)
