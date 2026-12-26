@@ -3249,6 +3249,29 @@ priv fn Gen.float_op(mut s: Gen, pre: u8, op: u32, x: u8, r: u64) {
     else if op == 0x0f10 { s.j.r(0, false, 0x0f28, x, h) }
     else { s.j.r(pre, false, op, x, h) }
 }
+/// Puts in `reg` a number whose low 32 bits are what `bit` makes of register `r`; uses rdx too.
+priv fn Gen.low(mut s: Gen, reg: u8, r: u64) {
+    if s.fact(r) == INT { s.get(reg, r); return }
+    let float = s.j.label(); let done = s.j.label()
+    if s.fact(r) != FLT {
+        s.guard(r, INT, float)
+        s.get(reg, r)
+        s.j.jmp(done)
+        s.j.bind(float)
+        s.need(r, FLT)
+    }
+    // As IR_TOBIT.
+    s.float_op(0xf2, 0x0f10, 0, r)
+    s.j.movi(reg, 0x4338000000000000)
+    s.j.r(0x66, true, 0x0f6e, 1, reg)
+    s.j.r(0xf2, false, 0x0f58, 0, 1)
+    s.j.r(0x66, true, 0x0f7e, 0, reg)
+    s.j.mov(RDX, reg)
+    s.j.shift(true, 5, RDX, 52)
+    s.j.ri(false, X_CMP, RDX, 0x433)
+    s.leave(CC_NE)
+    s.j.bind(done)
+}
 priv fn Gen.put_int(mut s: Gen, a: u64, reg: u8) {
     let h = s.home(a, INT)
     if s.sums() && reg != RCX { s.hand_back(a, reg, INT, 0) }
@@ -4676,14 +4699,16 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
         f if is_bit(f) => {
             // As `Trace.bit` and IR_BIT.
             let f = f - N_BIT
-            for r in a + 1..a + b { s.need(r, INT) }
-            s.get(RAX, a + 1)
+            s.low(RAX, a + 1)
             if f == 1 { s.j.r(0, false, 0xf7, 2, RAX) }
             else if f == 10 { s.j.b(0x0f); s.j.b(0xc8) }
             else if f >= 5 {
-                s.get(RCX, a + 2)
+                s.low(RCX, a + 2)
                 s.j.r(0, false, 0xd3, match f { 5 => 4, 6 => 5, 7 => 7, 8 => 0, _ => 1 }, RAX)
-            } else if f >= 2 { for r in a + 2..a + b { s.int_rm(if f == 2 { X_AND } else if f == 3 { X_OR } else { X_XOR }, RAX, r) } }
+            } else if f >= 2 {
+                let op = if f == 2 { X_AND } else if f == 3 { X_OR } else { X_XOR }
+                for r in a + 2..a + b { if s.fact(r) == INT { s.int_rm(op, RAX, r) } else { s.low(RCX, r); s.j.rr(true, op, RAX, RCX) } }
+            }
             s.j.r(0, true, 0x63, RAX, RAX)
             s.put_int(a, RAX)
         }

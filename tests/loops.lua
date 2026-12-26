@@ -1901,3 +1901,15 @@ do -- a branch that leaves a new table behind for the next round: really made wh
   end
   for i = 1, 4 do print(walk(20000 + i)) end
 end
+do -- `string.char` of one byte in a loop, and out of range
+  local char, byte = string.char, string.byte
+  for round = 1, 3 do
+    local t, s = {}, 0
+    for i = 0, 4000 do t[#t + 1] = char((i * 7 + round) % 256) s = s + byte(t[#t]) end
+    print(s, #table.concat(t), table.concat(t, "", 1, 300):byte(1, 20))
+    local u = "" for i = 60, 90 do u = u .. char(i) end print(u)
+    print(pcall(function() for i = 200, 300 do u = char(i) end end), #u)
+    print(pcall(function() for i = 100, -100, -1 do u = char(i) end end), byte(u))
+    for i = 1, 300 do u = char(65 + i % 3 + 0.0) end print(u, char(66.0), #char(0))
+  end
+end

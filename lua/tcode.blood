@@ -1293,6 +1293,16 @@ priv fn Out.one(mut o: Out, i: u64) {
             if x.t.to_u32() == STR { o.j.ri(false, X_ADD, d, 1) }
             o.keep(i, d, false)
         }
+        IR_CHR => {
+            let a = o.gpr(x.a, RCX)
+            o.j.ri(true, X_CMP, a, 255)
+            o.leave(CC_A, x.snap)
+            let d = o.dest(i, RAX)
+            // The string of byte `c` has id `c` + 1.
+            o.j.mov(d, a)
+            o.j.ri(false, X_ADD, d, 1)
+            o.keep(i, d, false)
+        }
         IR_CDATA => {
             let a = o.gpr(x.a, RAX)
             let d = o.dest(i, RAX)
@@ -1350,6 +1360,21 @@ priv fn Out.one(mut o: Out, i: u64) {
                 5 | 6 => o.j.m(0, false, 0x89, v, a, at),
                 _ => o.j.st(a, at, v),
             }
+        }
+        IR_TOBIT => {
+            let a = o.xmm(x.a, 0)
+            let d = o.dest(i, RAX)
+            // With 2^52 + 2^51 added, the low bits are the whole number, if the exponent is still that of 2^52.
+            o.j.movi(RDX, 0x4338000000000000)
+            o.j.r(0x66, true, 0x0f6e, 1, RDX)
+            o.j.r(0xf2, false, 0x0f58, 1, a)
+            o.j.r(0x66, true, 0x0f7e, 1, d)
+            o.j.mov(RDX, d)
+            o.j.shift(true, 5, RDX, 52)
+            o.j.ri(false, X_CMP, RDX, 0x433)
+            o.leave(CC_NE, x.snap)
+            o.j.r(0, true, 0x63, d, d)
+            o.keep(i, d, false)
         }
         IR_TRUNC => {
             let a = o.xmm(x.a, 0)

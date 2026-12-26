@@ -142,6 +142,10 @@ pub const IR_CLEAR: u8 = 83
 pub const IR_MAKE: u8 = 84
 /// Upvalue `k & 0xffff` of closure `a` is number `k >> 32`, or with `k & 0x10000` it is open on slot `k >> 32` of the loop's frame.
 pub const IR_UPIS: u8 = 85
+/// The 32 bits of float `a` that `bit` works on, rounded as LuaJIT's `bit.tobit` does; leaves from 2^51 on.
+pub const IR_TOBIT: u8 = 86
+/// The string of one byte `a`, leaves if it is not from 0 to 255.
+pub const IR_CHR: u8 = 87
 
 @derive(Copy)
 pub struct Ins { pub op: u8, pub t: u8, pub a: u32, pub b: u32, pub k: u64, pub snap: u32 }
@@ -228,7 +232,7 @@ pub struct Trace {
 
 pub fn Trace.new() -> Trace { Trace { on: false, head: 0, base: 0, depth: 0, ir: [], last: [], prev: [], snaps: [], now: [], levels: [], pc: 0, open: 0, wait: 0, want: 0, why: "", loop_at: 0, from: 0, own: true, protos: [], inner: [], sure: [], ahead: (0, 0), floats: [], need: [], lost: NONE.to_u64(), old: false, mixed: false, nested: false, rounds: [], choice: 0, fixed: [], unit: 16, index: [], bounds: [], big: false, ask: VNIL, asks: (0, 0) } }
 
-priv fn guards(op: u8) -> bool { op == IR_MAKE || op == IR_FROM || op == IR_POP || op == IR_QUIET || op == IR_GONE || op == IR_CDATA || op == IR_TRUNC || op == IR_FITS || op == IR_SLOT || (op >= IR_LT && op <= IR_META) || op == IR_LOAD || op == IR_UP || op == IR_PROTO || op == IR_UPIS || op == IR_LOOP || op == IR_LINK || op == IR_PUSH || op == IR_CAP || op == IR_BOUND || op == IR_AMONG || op == IR_OFS || op == IR_THERE || op == IR_NODES || op == IR_WITHIN || op == IR_BASE || op == IR_DEPTH || op == IR_LEN || op == IR_SETUP || op == IR_FLOOR || op == IR_CEIL || op == IR_FIND || (op >= IR_STEP && op <= IR_KEY) }
+priv fn guards(op: u8) -> bool { op == IR_MAKE || op == IR_FROM || op == IR_POP || op == IR_QUIET || op == IR_GONE || op == IR_CDATA || op == IR_TRUNC || op == IR_TOBIT || op == IR_CHR || op == IR_FITS || op == IR_SLOT || (op >= IR_LT && op <= IR_META) || op == IR_LOAD || op == IR_UP || op == IR_PROTO || op == IR_UPIS || op == IR_LOOP || op == IR_LINK || op == IR_PUSH || op == IR_CAP || op == IR_BOUND || op == IR_AMONG || op == IR_OFS || op == IR_THERE || op == IR_NODES || op == IR_WITHIN || op == IR_BASE || op == IR_DEPTH || op == IR_LEN || op == IR_SETUP || op == IR_FLOOR || op == IR_CEIL || op == IR_FIND || (op >= IR_STEP && op <= IR_KEY) }
 
 fn Trace.stop(mut t: Trace, why: str) { if t.on { t.on = false; t.why = why.clone() } }
 
@@ -2341,9 +2345,12 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
             return
         }
         if id >= N_BIT && id < N_BIT + 11 && n >= 1 {
-            let whole = true
-            for y in 0..n { if vm.at(abs + a + 1 + y).tag != INT { whole = false } }
-            if whole { v = vm.tr.bit(id - N_BIT, args) } else {
+            let nums = true
+            for y in 0..n { if !vm.at(abs + a + 1 + y).is_num() { nums = false } }
+            if nums {
+                for y in 0..n { if vm.at(abs + a + 1 + y).tag == FLT { args[y] = vm.tr.emit(IR_TOBIT, INT, args[y], 0, 0) } }
+                v = vm.tr.bit(id - N_BIT, args)
+            } else {
                 v = vm.rec_bits(id - N_BIT, abs + a + 1, args)
                 if !vm.tr.on { return }
             }
@@ -2440,6 +2447,7 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
                 else { let e = vm.rec_find(args[0], kr, key); v = vm.rec_load(e, y) }
             }
         }
+        if id == N_CHAR && n == 1 && x.tag == INT && x.bits < 256 { v = vm.tr.emit(IR_CHR, STR, args[0], 0, 0) }
         if id == N_FIND && n >= 2 && n <= 4 && x.tag == STR && want >= 0 {
             vm.rec_find_text(abs + a + 1, args, o + a, want)
             return

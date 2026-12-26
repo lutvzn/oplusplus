@@ -37,3 +37,21 @@ do
     if i % 5000 == 0 then print(x, y, z, w, v, u, s) end
   end
 end
+do -- `bit` with floats, as LuaJIT rounds them: in loops and in compiled functions
+  local band, bor, bxor, bnot, tobit = bit.band, bit.bor, bit.bxor, bit.bnot, bit.tobit
+  local shl, shr, sar, rol, ror, swap = bit.lshift, bit.rshift, bit.arshift, bit.rol, bit.ror, bit.bswap
+  local vals = { 0, -0.0, 1, -1, 0.5, 1.5, 2.5, -0.5, -1.5, -2.5, 0xffffffff, 0x100000000, 0x1ffffffff, 4294967295.5, -4294967296.5, 2^31, -2^31, 2^31 - 0.5,
+    2^32 + 2^31, 2^50, -2^50, 2^51 - 1000, -2^51 + 1000, 3.99999, -3.99999, 0xedb88320, 123456.75 }
+  local function all(x, y)
+    return table.concat({ tobit(x), bnot(x), swap(x), band(x, y), bor(x, y), bxor(x, y, 7), shl(x, y), shr(x, y), sar(x, y), rol(x, y), ror(x, y), band(y, x, x) }, " ")
+  end
+  local r = {}
+  for n = 1, 120 do for i = 1, #vals do local x, y = vals[i], vals[(i + n) % #vals + 1] local s = all(x, y) if n <= 2 or n == 120 then r[#r + 1] = s end end end
+  print(#r, table.concat(r, ";"):len())
+  local h = 0
+  for n = 1, 60 do for i = 1, #vals do local x, y = vals[i], vals[(i * 7 + n) % #vals + 1]
+    h = (h * 3 + tobit(x) + bnot(x) + swap(x) + band(x, y) + bor(x, y) + bxor(x, y) + shl(x, y) + shr(x, y) + sar(x, y) + rol(x, y) + ror(x, y)) % 1000000007
+  end end
+  print(h, table.concat(r, ";", 1, 6))
+  for _, x in ipairs(vals) do local s = 0 for i = 1, 200 do s = bxor(s, band(x, i * 2.5), tobit(x + i)) end io.write(s, " ") end print()
+end
