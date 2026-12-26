@@ -2474,3 +2474,18 @@ do
     if round == 4 then idx.__pairs = nil; own.__pairs = nil end
   end
 end
+
+-- A result passed straight on, from a call that compiled code gives up on (`%q`): what follows is compiled still.
+do
+local function present(v) return v and v ~= "" end
+local function parse(str)
+  local a, b, c, rest = str:match("^(%d+)%.?(%d*)%.?(%d*)(.-)$")
+  assert(type(a) == 'string', ("Could not extract version number(s) from %q"):format(str))
+  local x, y, z = tonumber(a), tonumber(b), tonumber(c)
+  return x + y + z + (present(rest) and 1 or 0)
+end
+local s = 0
+local function run(n) for i = 1, n do s = (s + parse("1.2." .. i % 7)) % 100003 end end
+for i = 1, 300 do run(100) end
+print(s)
+end

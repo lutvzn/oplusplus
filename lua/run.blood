@@ -96,6 +96,8 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
     let keep = false
     // A loop goes round, which counts for the compiler like the start of a function.
     let warm = true
+    // Machine code just left: the instruction that it left at runs here, and maybe the next one.
+    let left = false
     let old = false
     loop {
         if keep { keep = false } else {
@@ -148,8 +150,11 @@ pub fn Vm.run(mut vm: Vm) needs { Sys } fails { Throw } {
             warm = false
             let at = vm.jat[pc]
             let from = pc
+            // It has no way in behind a call that it compiled as giving one result: go on to the next one after that.
+            if left { left = false; if at == 0 { one = vm.code[pc] } }
             if at != 0 && !vm.settle() {
                 match vm.machine(at.to_u64()) { 1 => return, 2 => continue, _ => () }
+                left = true
                 fi = vm.x.frames.len() - 1
                 base = vm.x.frames[fi].base.to_u64()
                 pc = vm.x.frames[fi].pc.to_u64()

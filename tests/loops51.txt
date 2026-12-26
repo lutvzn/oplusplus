@@ -2251,3 +2251,4 @@ false	tests/loops51.lua:1945: Wrong missing call of m.
 4	9 41 36 194 5	1800
 5	9 41 36 194 5	1800
 6	9 41 36 194 5	1800
+79097
