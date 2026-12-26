@@ -250,3 +250,18 @@ do -- a stack overflow is raised in the caller, at its call: that names the mess
   print(xpcall(function() return o:m(1) end, h))
   print(xpcall(function() return g(1) end, h))
 end
+do -- how deep calls may go: Lua counts a function's real registers, 20 slots for a built-in one, and what pcall holds
+  local n, t = 0, {}
+  local function plain() n = n + 1 return 1 + plain() end
+  local function args(a, b, c) n = n + 1 local x, y, z = a, b, c return 1 + args(x, y, z) end
+  local function native() n = n + 1 table.insert(t, 1) return 1 + native() end
+  local function wide() n = n + 1 local l = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 } return 1 + wide() end
+  local function guarded() return pcall(pcall, xpcall, plain, print) end
+  for _, f in ipairs { plain, args, native, wide, guarded } do
+    for i = 1, 2 do n = 0 local ok, e = coroutine.resume(coroutine.create(f), 1, 2, 3) t = {} print(ok, n) end
+  end
+  -- A tail call close to the limit takes no more room.
+  local function tail(k) if k == 0 then return "end" end return tail(k - 1) end
+  local function near() n = n + 1 if n == 333320 then return tail(5000) end local r = near() return r end
+  n = 0 print(coroutine.wrap(near)())
+end

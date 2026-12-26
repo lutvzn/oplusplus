@@ -499,7 +499,7 @@ pub fn Vm.vararg_prep(mut vm: Vm, fi: u64) needs { Sys } fails { Throw } {
         vm.x.frames[fi].nvar = 0
     } else {
         let nb = if extra > 0 { base + n } else { base }
-        vm.ensure(nb + 256)?
+        vm.ensure_frame(nb, h.stack.to_u64())?
         if extra > 0 {
             for i in 0..np {
                 vm.put(nb + i, vm.at(base + i))
