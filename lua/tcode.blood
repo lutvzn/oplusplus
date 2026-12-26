@@ -1946,7 +1946,10 @@ pub fn Vm.trace_end(mut vm: Vm) needs { Native } {
             vm.hits[i] = if vm.side_tries[i] < TRIES { 0 - (HOT_EXIT << vm.side_tries[i]) } else { 1 << 31 }
         } else if vm.tr.depth < vm.x.frames.len() {
             let f = vm.x.frames[vm.tr.depth]
-            if f.kind == K_LUA { vm.keep_traced(vm.clos[f.cl].proto.to_u64()) }
+            if f.kind == K_LUA {
+                let ties = vm.ties_of(vm.clos[f.cl].proto.to_u64())
+                vm.keep_trace(ties, vm.traces.len() - 1)
+            }
         }
         return
     }
@@ -1994,13 +1997,21 @@ pub fn Vm.keep_traced(mut vm: Vm, p: u64) {
     vm.ties[ties].held = []
     vm.ties[ties].fixed = []
     for i in 0..vm.traces.len() {
-        if vm.traces[i].head < h.code || vm.traces[i].head >= h.code + h.ncode { continue }
-        for j in 1..vm.traces[i].ir.len() {
-            let x = vm.traces[i].ir[j]
-            if x.op == IR_K && x.t.to_u32() == STR { vm.ties[ties].held.push(x.k.to_u32()); if vm.t.phase == GC_MARK { vm.mark(Value.string(x.k.to_u32())) } }
-        }
-        for j in 0..vm.traces[i].fixed.len() { let u = vm.traces[i].fixed[j]; vm.ties[ties].fixed.push(u); if vm.t.phase == GC_MARK { vm.mark_up(u) } }
-        for j in 0..vm.traces[i].protos.len() { let one = vm.traces[i].protos[j]; vm.ties[ties].pasted.push(one); if vm.t.phase == GC_MARK { vm.mark_proto(one) } }
+        if vm.traces[i].head >= h.code && vm.traces[i].head < h.code + h.ncode { vm.keep_trace(ties, i) }
+    }
+}
+/// What loop `i` needs, added to what its function keeps.
+fn Vm.keep_trace(mut vm: Vm, ties: u64, i: u64) {
+    for j in 1..vm.traces[i].ir.len() {
+        let x = vm.traces[i].ir[j]
+        if x.op == IR_K && x.t.to_u32() == STR { vm.ties[ties].held.push(x.k.to_u32()); if vm.t.phase == GC_MARK { vm.mark(Value.string(x.k.to_u32())) } }
+    }
+    for j in 0..vm.traces[i].fixed.len() { let u = vm.traces[i].fixed[j]; vm.ties[ties].fixed.push(u); if vm.t.phase == GC_MARK { vm.mark_up(u) } }
+    for j in 0..vm.traces[i].protos.len() {
+        let one = vm.traces[i].protos[j]
+        let new = true
+        for k in 0..vm.ties[ties].pasted.len() { if vm.ties[ties].pasted[k] == one { new = false; break } }
+        if new { vm.ties[ties].pasted.push(one); if vm.t.phase == GC_MARK { vm.mark_proto(one) } }
     }
 }
 
