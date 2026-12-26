@@ -75,6 +75,23 @@ priv fn hash_bytes(d: [u8]) -> u32 {
     let h: u64 = n * HASH_MUL
     if n >= 8 {
         let i: u64 = 0
+        if n >= 32 {
+            // Four parts at once, none of which waits for another.
+            let (a, b, c, e) = (h, h + HASH_MUL, h ^ HASH_MUL, ~h)
+            while i + 32 <= n {
+                a = (a ^ std.bytes.load_u64_le(d, i)) * HASH_MUL; a = a ^ (a >> 32)
+                b = (b ^ std.bytes.load_u64_le(d, i + 8)) * HASH_MUL; b = b ^ (b >> 32)
+                c = (c ^ std.bytes.load_u64_le(d, i + 16)) * HASH_MUL; c = c ^ (c >> 32)
+                e = (e ^ std.bytes.load_u64_le(d, i + 24)) * HASH_MUL; e = e ^ (e >> 32)
+                i += 32
+            }
+            h = (a ^ b) * HASH_MUL
+            h = h ^ (h >> 32)
+            h = (h ^ c) * HASH_MUL
+            h = h ^ (h >> 32)
+            h = (h ^ e) * HASH_MUL
+            h = h ^ (h >> 32)
+        }
         while i + 8 <= n {
             h = (h ^ std.bytes.load_u64_le(d, i)) * HASH_MUL
             h = h ^ (h >> 32)

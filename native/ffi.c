@@ -105,7 +105,19 @@ static uint64_t text_id(Strs *s, const uint8_t *d, uint64_t n) {
   const uint64_t mul = 0x9E3779B97F4A7C15u;
   uint64_t h = n * mul, w;
   if (n >= 8) {
-    for (uint64_t i = 0; i + 8 <= n; i += 8) { memcpy(&w, d + i, 8); h = (h ^ w) * mul; h ^= h >> 32; }
+    uint64_t i = 0;
+    if (n >= 32) {
+      /* Four parts at once, as hash_bytes. */
+      uint64_t a[4] = { h, h + mul, h ^ mul, ~h }, v[4];
+      for (; i + 32 <= n; i += 32) {
+        memcpy(v, d + i, 32);
+        for (int k = 0; k < 4; k++) { a[k] = (a[k] ^ v[k]) * mul; a[k] ^= a[k] >> 32; }
+      }
+      h = (a[0] ^ a[1]) * mul; h ^= h >> 32;
+      h = (h ^ a[2]) * mul; h ^= h >> 32;
+      h = (h ^ a[3]) * mul; h ^= h >> 32;
+    }
+    for (; i + 8 <= n; i += 8) { memcpy(&w, d + i, 8); h = (h ^ w) * mul; h ^= h >> 32; }
     memcpy(&w, d + n - 8, 8); h = (h ^ w) * mul;
   } else if (n > 4) {
     uint32_t x, y; memcpy(&x, d, 4); memcpy(&y, d + n - 4, 4); h = (h ^ (x | (uint64_t)y << 32)) * mul;

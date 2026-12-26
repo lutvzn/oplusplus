@@ -13,14 +13,17 @@ pub struct Match {
     pub from: [u64; 32]
     /// A length, or `OPEN`, or `POSITION` for `()`.
     pub len: [i64; 32]
+    /// The captures that are `OPEN`, a bit for each.
+    opens: u32
     depth: u32
 }
 
-pub fn Match.new() -> Match { Match { level: 0, from: [0; 32], len: [0; 32], depth: 0 } }
+pub fn Match.new() -> Match { Match { level: 0, from: [0; 32], len: [0; 32], opens: 0, depth: 0 } }
 
 /// Matches pattern `p` from `pi` on against `s` at `si`; the end of the match.
 pub fn Match.at(mut m: Match, s: [u8], p: [u8], si: u64, pi: u64) -> Option<u64> fails { BadPattern } {
     m.level = 0
+    m.opens = 0
     m.depth = 0
     m.go(s, p, si, pi)?
 }
@@ -38,19 +41,19 @@ priv fn Match.go(mut m: Match, s: [u8], p: [u8], si0: u64, pi0: u64) -> Option<u
             if m.level >= 32 { fail BadPattern { why: "too many captures" } }
             m.from[m.level] = si
             m.len[m.level] = if at_pos { POSITION } else { OPEN }
+            if !at_pos { m.opens |= 1u32 << m.level.to_u32() }
             m.level += 1
-            let r = m.go(s, p, si, if at_pos { pi + 2 } else { pi + 1 })?
-            if r is .None { m.level -= 1 }
-            return r
+            pi += if at_pos { 2 } else { 1 }
+            continue
         }
         if c == ')' {
             let l = m.level
             while l > 0 && m.len[l - 1] != OPEN { l -= 1 }
             if l == 0 { fail BadPattern { why: "invalid pattern capture" } }
             m.len[l - 1] = (si - m.from[l - 1]).to_i64()
-            let r = m.go(s, p, si, pi + 1)?
-            if r is .None { m.len[l - 1] = OPEN }
-            return r
+            m.opens &= ~(1u32 << (l - 1).to_u32())
+            pi += 1
+            continue
         }
         if c == '$' && pi + 1 == p.len() { return if si == s.len() { .Some(si) } else { .None } }
         if c == '%' && pi + 1 < p.len() {
@@ -86,7 +89,7 @@ priv fn Match.go(mut m: Match, s: [u8], p: [u8], si0: u64, pi0: u64) -> Option<u
         if suffix == '*' || suffix == '+' || suffix == '-' {
             if suffix == '-' {
                 loop {
-                    let r = m.go(s, p, si, ep + 1)?
+                    let r = m.or_back(s, p, si, ep + 1)?
                     if r is .Some(_) { return r }
                     if si < s.len() && one(s[si], p, pi, ep) { si += 1 } else { return .None }
                 }
@@ -96,9 +99,15 @@ priv fn Match.go(mut m: Match, s: [u8], p: [u8], si0: u64, pi0: u64) -> Option<u
             if i < low { return .None }
             // Nothing follows: the longest run is the match.
             if ep + 1 == p.len() { return .Some(si + i) }
+            // Only where the character is that has to come next, if that is a certain one.
+            let next = ep + 1
+            if m.opens != 0 && p[next] == ')' { next += 1 }
+            let sure = next < p.len() && is_itself(p[next]) && !(next + 1 < p.len() && (p[next + 1] == '*' || p[next + 1] == '?' || p[next + 1] == '-'))
             loop {
-                let r = m.go(s, p, si + i, ep + 1)?
-                if r is .Some(_) { return r }
+                if !sure || (si + i < s.len() && s[si + i] == p[next]) {
+                    let r = m.or_back(s, p, si + i, ep + 1)?
+                    if r is .Some(_) { return r }
+                }
                 if i == low { return .None }
                 i -= 1
             }
@@ -106,7 +115,7 @@ priv fn Match.go(mut m: Match, s: [u8], p: [u8], si0: u64, pi0: u64) -> Option<u
         let hit = si < s.len() && one(s[si], p, pi, ep)
         if suffix == '?' {
             if hit {
-                let r = m.go(s, p, si + 1, ep + 1)?
+                let r = m.or_back(s, p, si + 1, ep + 1)?
                 if r is .Some(_) { return r }
             }
             pi = ep + 1
@@ -118,6 +127,24 @@ priv fn Match.go(mut m: Match, s: [u8], p: [u8], si0: u64, pi0: u64) -> Option<u
     }
     .Some(si)
 }
+
+/// `go`, but if there is no match the captures are as before.
+priv fn Match.or_back(mut m: Match, s: [u8], p: [u8], si: u64, pi: u64) -> Option<u64> fails { BadPattern } {
+    let level = m.level
+    let opens = m.opens
+    let r = m.go(s, p, si, pi)?
+    if r is .None {
+        m.level = level
+        // Those that were closed since then.
+        let shut = opens & ~m.opens
+        let l: u64 = 0
+        while shut != 0 { if shut & 1 != 0 { m.len[l] = OPEN }; shut = shut >> 1; l += 1 }
+        m.opens = opens
+    }
+    r
+}
+/// Whether `c` stands for itself in a pattern, wherever it is.
+priv fn is_itself(c: u8) -> bool { !(c == '%' || c == '[' || c == '.' || c == '(' || c == ')' || c == '$') }
 
 /// The capture a `%1` refers to.
 priv fn Match.closed(m: Match, d: u8) -> u64 fails { BadPattern } {
