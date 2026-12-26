@@ -1,27 +1,33 @@
 # Where things stand
 
-Last updated on 25 December 2026. Replace this page when it's out of date, instead of adding to it.
+Last updated on 26 December 2026. Replace this page when it's out of date, instead of adding to it.
 
 ## Now
 
-- **Newest release: 0.3.** It has [known mistakes](https://oplusplus.org/docs/limits/#mistakes-in-release-03) that the source code doesn't have any more, so 0.4 should come soon.
-- **0.4 is written but not published.** `cli/main.blood` already says 0.4. It will have LuaJIT mode and the first programs for Windows and Intel Macs.
-- **Speed against LuaJIT**, typical (median): 1.29 times as fast on our 24 benchmarks, 0.88 times on LuaJIT's 29, where O++ is behind in 22.
+- **Newest release: [0.4](https://github.com/lutvzn/oplusplus/releases/tag/v0.4)**, published on 26 December 2026 from `0641f58`. It has LuaJIT mode and the first programs for Windows and Intel Macs. The README and the website are up to date with it, the article isn't.
+- **Speed against LuaJIT**, typical (median): 1.62 times as fast on our 16 benchmarks, 0.96 times on LuaJIT's 29, where O++ is behind in 17, and 1.19 times on 20 larger programs. On 19 libraries that nobody had tuned for: 0.89 times.
+- **Tests before the release:** the full suite, and about 100,000 random programs in all three modes without a mistake in O++.
 
 ## Next
 
-See [`TODO.md`](../TODO.md).
+Nothing is decided. Candidates:
+
+- **Arithmetic on `ffi` pointers** (`p = p + 1`, `p - q`) isn't compiled. A small loop over bytes takes about 700 times as long as in LuaJIT.
+- **The slowest libraries and programs:** `inspect`, Dijkstra and the word counter among ours, and those in [`AGENTS.md`](../AGENTS.md).
+- **A smaller program:** the Linux one is 3.2 MB without the names of its functions, LuaJIT 0.6. The Mac one still has those names.
+
+[`TODO.md`](../TODO.md) is older than 0.4.
 
 ## Smaller things that are known
 
-- Building LuaJIT's `string.buffer` contents piece by piece is much slower than in LuaJIT.
-- Arithmetic on `ffi` pointers isn't compiled, which makes one test of LPegLJ about 20 times slower than in LuaJIT.
+- `putf` of LuaJIT's `string.buffer` takes about 16 times as long as in LuaJIT, and `put` 1.5 to 2.5 times.
 - `--lua51` passes extra arguments of `xpcall` on, as LuaJIT does. Real Lua 5.1 doesn't.
-- After a stack overflow, O++ stops one call deeper than standard Lua.
+- A stack overflow comes at the same depth as in standard Lua for most functions. Those with `...` go deeper, and so do `__index` functions that call themselves.
+- Programs that load many short pieces of code grow by up to about 40 MB, as the room for machine code is only used again once it's full.
 
 ## Not tested
 
-Windows 10 and 11 themselves (GitHub has Windows Server 2025), a real processor without AVX2 (only emulated), and the playground in Firefox, Safari and on phones.
+The Windows and Mac downloads on a normal computer (GitHub tests their programs, on Windows Server 2025 and macOS 15), a real processor without AVX2 (only emulated), and the playground in Firefox, Safari and on phones.
 
 ## Put off
 
