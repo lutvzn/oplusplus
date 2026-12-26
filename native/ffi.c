@@ -284,7 +284,51 @@ static void loop_tonumber(uint64_t *c) {
   double v; memcpy(&v, c, 8);
   c[4] = v != v || (c[6] && v == (double)(int64_t)v) ? 0 : c[5];
 }
-/* `string.find` of string `c[3]` in string `c[2]` from place `c[4]` on, without patterns: the start, or 0 if it is not there, and the end
+/* Whether `x` is of class `%cl`, as `in_class` of lua/pattern.blood. */
+static int in_class(int x, int cl) {
+  int low = cl | 32, r, digit = x >= '0' && x <= '9', alpha = (x | 32) >= 'a' && (x | 32) <= 'z';
+  if (low < 'a' || low > 'z') return x == cl;
+  switch (low) {
+    case 'a': r = alpha; break;
+    case 'd': r = digit; break;
+    case 's': r = x == ' ' || (x >= 9 && x <= 13); break;
+    case 'w': r = alpha || digit; break;
+    case 'l': r = x >= 'a' && x <= 'z'; break;
+    case 'u': r = x >= 'A' && x <= 'Z'; break;
+    case 'c': r = x < 32 || x == 127; break;
+    case 'g': r = x > 32 && x < 127; break;
+    case 'p': r = x > 32 && x < 127 && !alpha && !digit; break;
+    case 'x': r = digit || ((x | 32) >= 'a' && (x | 32) <= 'f'); break;
+    case 'z': r = x == 0; break;
+    default: return x == cl;
+  }
+  return cl >= 'a' ? r : !r;
+}
+/* Whether the pattern is one class or set, which takes one byte. */
+static int is_one(const uint8_t *p, uint64_t m) {
+  if (m == 2 && p[0] == '%') return p[1] != 'b' && p[1] != 'f' && !(p[1] >= '0' && p[1] <= '9');
+  if (m < 3 || p[0] != '[') return 0;
+  uint64_t i = p[1] == '^' ? 2 : 1;
+  do {
+    if (i >= m) return 0;
+    if (p[i++] == '%' && i < m) i++;
+  } while (i < m && p[i] != ']');
+  return i + 1 == m;
+}
+static int matches_one(int x, const uint8_t *p, uint64_t m) {
+  if (p[0] == '%') return in_class(x, p[1]);
+  uint64_t i = 1, end = m - 1;
+  int sense = 1;
+  if (p[i] == '^') { sense = 0; i++; }
+  while (i < end) {
+    if (p[i] == '%') { if (in_class(x, p[i + 1])) return sense; i += 2; }
+    else if (i + 2 < end && p[i + 1] == '-') { if (p[i] <= x && x <= p[i + 2]) return sense; i += 3; }
+    else { if (p[i] == x) return sense; i++; }
+  }
+  return !sense;
+}
+/* `string.find` of string `c[3]` in string `c[2]` from place `c[4]` on, without patterns, or with a 4 in `c[5]` for one of a
+   single class: the start, or 0 if it is not there, and the end
    in `c[2]`. -1 if the pattern has magic characters and `c[5]` has no 1. With a 2 in `c[5]` as in the old versions. */
 static void loop_find(uint64_t *c) {
   Strs *s = (Strs *)((char *)c + (int64_t)c[1]);
@@ -292,11 +336,20 @@ static void loop_find(uint64_t *c) {
   uint64_t n = s->ents[c[2]].len, m = s->ents[c[3]].len;
   int64_t init = (int64_t)c[4];
   c[0] = (uint64_t)-1;
+  int one = 0;
   if (!(c[5] & 1))
-    for (uint64_t i = 0; i < m; i++) if (p[i] && strchr("^$*+?.([%-", p[i])) return;
+    for (uint64_t i = 0; i < m; i++) if (p[i] && strchr("^$*+?.([%-", p[i])) {
+      if (!(c[5] & 4) || !is_one(p, m)) return;
+      one = 1;
+      break;
+    }
   uint64_t at = init > 0 ? (uint64_t)init - 1 : init == 0 || init < -(int64_t)n ? 0 : n + (uint64_t)init;
   c[0] = 0;
   if (at > n) { if (!(c[5] & 2)) return; at = n; }
+  if (one) {
+    for (; at < n; at++) if (matches_one(t[at], p, m)) { c[0] = at + 1; c[2] = at + 1; return; }
+    return;
+  }
   if (!m) { c[0] = at + 1; c[2] = at; return; }
   for (; m <= n - at; at++) {
     const uint8_t *q = memchr(t + at, p[0], n - at - m + 1);

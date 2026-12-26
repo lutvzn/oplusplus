@@ -4925,7 +4925,7 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
             if b >= 4 { s.need(a + 3, INT); s.get(RAX, a + 3); s.pass_r(4, RAX) } else { s.pass_k(4, 1) }
             // Only a plain `true` as the fourth argument, which is how it is written.
             if b == 5 { s.need(a + 4, TRUE) }
-            s.pass_k(5, (if b == 5 { 1 } else { 0 }) + (if s.old { 2 } else { 0 }))
+            s.pass_k(5, (if b == 5 { 1 } else { 0 }) + (if s.old { 2 } else { 0 }) + 4)
             s.get(RAX, a + 1)
             s.pass_r(2, RAX)
             s.get(RAX, a + 2)

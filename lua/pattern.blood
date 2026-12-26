@@ -299,6 +299,20 @@ pub fn is_plain(p: [u8]) -> bool {
     true
 }
 
+/// Whether the pattern is one class or set, as `is_one` of native/ffi.c.
+pub fn is_single(p: [u8]) -> bool {
+    if p.len() == 2 && p[0] == '%' { return p[1] != 'b' && p[1] != 'f' && !is_digit(p[1]) }
+    if p.len() < 3 || p[0] != '[' { return false }
+    let ep = class_end(p, 0) catch { BadPattern { .. } => return false }
+    ep == p.len()
+}
+/// The first byte from `i` on that such a pattern takes, or the length.
+pub fn find_single(s: [u8], i: u64, p: [u8]) -> u64 {
+    let k = i
+    while k < s.len() && !one(s[k], p, 0, p.len()) { k += 1 }
+    k
+}
+
 /// Capture `i` of a match from `si` to `ei`; with no captures, 0 is the whole match.
 pub fn Vm.capture(mut vm: Vm, i: u64, s: Value, si: u64, ei: u64) -> Value fails { Throw } {
     let from = si

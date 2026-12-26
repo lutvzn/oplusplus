@@ -1095,3 +1095,24 @@ nothing found	xx	d	true	true
 nothing found	a1	1	false	false
 nothing found	xx	q	true	true
 nothing found	xx	q	true	true
+classes	582513
+%d	22230	719
+[,;]	21960	720
+%s	54720	721
+, 	10830	709
+va	10680	704
+[=:]	21630	716
+%d	22230	719
+[,;]	21960	720
+%s	54720	721
+, 	10830	709
+va	10680	704
+[=:]	21630	716
+%d	22230	719
+[,;]	21960	720
+%s	54720	721
+, 	10830	709
+va	10680	704
+[=:]	21630	716
+turns	9060	5700
+true	true

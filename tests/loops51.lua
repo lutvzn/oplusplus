@@ -1632,3 +1632,30 @@ do -- a `string.find` that finds nothing gives a `nil` like any other, in compil
     print("nothing found", c[1], c[2], a == nil, b == nil)
   end
 end
+do -- string.find of one class or set, in compiled code
+  local find = string.find
+  local function run(s, p, from, n) local a, b for i = 1, n do a, b = find(s, p, from) end return a, b end
+  local pats = { "%a", "%A", "%c", "%d", "%D", "%g", "%l", "%p", "%P", "%s", "%S", "%u", "%w", "%W", "%x", "%z", "%.", "%%", "%]", "[abc]", "[^abc]",
+    "[%a_]", "[^%s%d]", '["\\]', "[\n\r]", "[a-f]", "[]]", "[^]]", "[a-]", "[-a]", "[%]]", "[\194\216\220]", "[5-1]", "[^0-9%.]" }
+  local all = {}
+  for i = 0, 255 do all[#all + 1] = string.char(i) end
+  local texts = { "", " ", "abc 123", "  \t\n x_Y.9 ]^-%\"\\", "caf\195\169 \194\160", table.concat(all) }
+  local h = 0
+  for _, s in ipairs(texts) do
+    for _, p in ipairs(pats) do
+      for _, from in ipairs { 1, 3, -2, 0, 20, 1000 } do
+        local a, b = run(s, p, from, 70)
+        local x, y = find(s, p, from)
+        assert(a == x and b == y, p)
+        h = (h * 31 + (a or 0) * 7 + (b or 0)) % 1000003
+      end
+    end
+  end
+  print("classes", h)
+  local function step(s, p) local at, n = 1, 0 while true do local i, j = find(s, p, at) if not i then return n, at end n = n + j - i + 1 + i at = j + 1 end end
+  local s = ("key: value, other = 12; "):rep(30)
+  for k = 1, 3 do for _, p in ipairs { "%d", "[,;]", "%s", ", ", "va", "[=:]" } do if p == ", " or p == "va" then print(p, step(s, p)) else print(p, step(s, p)) end end end
+  local function var(s, ps) local t = 0 for i = 1, 300 do local a, b = find(s, ps[(i % #ps) + 1], 2) t = t + (a or 0) * 3 + (b or 0) end return t end
+  print("turns", var("hello world 42", { "%d", "%s", "[lo]", "o w", "ld" }), var("hello world 42", { "wor", "%w" }))
+  print(pcall(run, "abc", "[a", 1, 80) == false, pcall(run, "abc", "%", 1, 80) == false)
+end

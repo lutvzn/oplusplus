@@ -2176,7 +2176,8 @@ fn Vm.rec_find_text(mut vm: Vm, at: u64, args: Vec<u32>, to: u64, want: i32) nee
     let s = vm.at(at)
     let p = vm.at(at + 1)
     let plain = n == 4 && vm.at(at + 3).tag == TRUE
-    if p.tag != STR || (n >= 3 && vm.at(at + 2).tag != INT) || (n == 4 && !plain) || (!plain && !is_plain(vm.s.view(p.bits))) || want > 2 {
+    let single = p.tag == STR && !plain && is_single(vm.s.view(p.bits))
+    if p.tag != STR || (n >= 3 && vm.at(at + 2).tag != INT) || (n == 4 && !plain) || (!plain && !single && !is_plain(vm.s.view(p.bits))) || want > 2 {
         vm.tr.stop("built-in function $N_FIND")
         return
     }
@@ -2186,12 +2187,16 @@ fn Vm.rec_find_text(mut vm: Vm, at: u64, args: Vec<u32>, to: u64, want: i32) nee
     let found = if from > len && !vm.mode.old { false } else {
         let k = if from > len { len } else { from }
         let m = vm.s.len(p.bits)
-        let q = std.bytes.find(vm.s.view(s.bits), k, len, vm.s.view(p.bits))
-        m == 0 || (q + m <= len && q != len)
+        if single { find_single(vm.s.view(s.bits), k, vm.s.view(p.bits)) < len } else {
+            let q = std.bytes.find(vm.s.view(s.bits), k, len, vm.s.view(p.bits))
+            m == 0 || (q + m <= len && q != len)
+        }
     }
+    // Where a match ends depends on which kind of pattern it is.
+    if single { let same = vm.tr.k(p); let _ = vm.tr.emit(IR_EQ, 0, args[1], same, 0) }
     let pool = vm.tr.k(Value.int(VM_ENTS - area(CALL)))
     let start = if n >= 3 { args[2] } else { vm.tr.k(Value.int(1)) }
-    let flags = vm.tr.k(Value.int((if plain { 1 } else { 0 }) + (if vm.mode.old { 2 } else { 0 })))
+    let flags = vm.tr.k(Value.int((if plain { 1 } else { 0 }) + (if vm.mode.old { 2 } else { 0 }) + (if single { 4 } else { 0 })))
     let words = [pool, args[0], args[1], start, flags]
     for i in 0..5 { let _ = vm.tr.emit(IR_CARG, 0, words[i], 0, i + 1) }
     let y = vm.tr.emit(IR_CCALL, INT, 0, 0, Native.b_at(11))
@@ -2200,7 +2205,8 @@ fn Vm.rec_find_text(mut vm: Vm, at: u64, args: Vec<u32>, to: u64, want: i32) nee
     vm.rec_cmp(if found { IR_GT } else { IR_EQ }, y, zero, true)
     let nil = vm.tr.k(VNIL)
     let e = nil
-    if found && want == 2 {
+    if found && want == 2 && single { e = y }
+    else if found && want == 2 {
         let l = vm.rec_slen(args[1], p)
         let past = vm.tr.emit(IR_ADD, INT, y, l, 0)
         let less = vm.tr.k(Value.int(-1))
