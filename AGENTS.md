@@ -424,6 +424,16 @@ Batch 5 (2026-12-26, 0.70 to 0.81). Only one thing: a tail call of an object wit
 the recording of the loop around it (LOOP 444 to 103 ms). Left, not looked at further: `rawget` with a key that is no string
 (LOOP's way to find a superclass), lua-string 0.42x and HC 0.49x.
 
+Batch 6 (2026-12-26, 0.56 to 0.63, left there). Most of it was the FFI: what the engine could not do itself went through the
+Lua code in `ffi_lua.blood`, at 100 to 1,500 ns a time. The engine and loops now do: a sum with a C array (arrays had no element
+size), a struct's `static const` names, `ffi.copy` (from a string too, in loops only from a constant one), `==` between pointers
+and with `nil`, `void *` where another pointer is wanted, `ffi.new` of a fixed array of numbers, and structs with `__gc`. bitser
+0.16 to 0.27, strung 0.07 to 0.12. `string.format` of `%02x` and the like went through the general parser and two new buffers:
+lua-colors 0.79 to 0.97. Left: strung reads and writes C structs in functions, which compiled functions do through the
+interpreter's lookup; bitser recurses. luaqrcode (0.51) spends 30% compiling. Compiling a function after 100 calls instead of
+20 took it from 90 to 73 ms, but made nbody 2.2 times as slow and bitser 18% slower. It compiles some functions 20 times, once
+for each loop traced in them; that would take patching finished code. Reserving the assembler's buffer changed nothing.
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in
