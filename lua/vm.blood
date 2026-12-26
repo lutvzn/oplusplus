@@ -641,9 +641,12 @@ pub fn Vm.precall(mut vm: Vm, func: u64, n0: u64, want: i32, cont: u8, cdst: u32
                 let h = vm.hot[p]
                 let base = func + 1
                 vm.nat = 0
-                // Room first: on overflow the caller is still the running function, at its call.
-                vm.ensure(base + n + 256)?
+                // As in Lua, on overflow the running function is the caller, at its call; a vararg function, which needs
+                // room once more for its arguments, is running itself.
+                let vararg = i_op(vm.code[h.code]) == OP_VARARGPREP
+                if !vararg { vm.ensure(base + n + 256)? }
                 vm.x.frames.push(Frame { func: func.to_u32(), base: base.to_u32(), pc: h.code, cl: f.bits.to_u32(), kb: h.k, nvar: n.to_u32(), want, cdst, saved, nret: 0, kind: K_LUA, cont, flags: 0, ext })
+                if vararg { vm.ensure(base + n + 256)? }
                 for i in n..h.params.to_u64() { vm.put(base + i, VNIL) }
                 if vm.x.hmask != 0 { vm.hook_enter(false)? }
                 return
