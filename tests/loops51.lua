@@ -1483,3 +1483,20 @@ do -- a loop clears an entry, adds another key, and writes the cleared one again
     print(size, sum(t)) print(size, sum(u))
   end
 end
+do -- a loop must not fill a cleared entry of the hash part once its key is the next one of the list
+  local function run(a, b, n)
+    for i = 1, n do
+      if i % 2 == 0 then a[6] = i else b[10] = i / 2 end
+      b[10] = "x"
+      a.z = i
+      a[i % 7 + 1] = i
+      if i % 5 == 0 then a[5] = nil end
+    end
+  end
+  for r = 1, 4 do
+    local a, b = {}, { 1, 2, 3 } if r > 2 then b = a end
+    run(a, b, r == 4 and 700 or 150)
+    local c, s = 0, 0 for k, v in pairs(a) do c = c + 1 s = s + #tostring(k) * (v == "x" and 1 or v) if c > 20 then break end end
+    print(r, c, s)
+  end
+end

@@ -510,6 +510,8 @@ fn Trace.emit(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
                     from = clear
                 }
                 IR_LEN | IR_ALEN => from = std.num.max(t.newest(IR_PUSH), clear),
+                // The look at where the list ends has to be made again.
+                IR_FIND if k == INT.to_u64() => from = t.newest(IR_PUSH),
                 IR_AMONG | IR_FIRST | IR_STEP | IR_NOMORE => from = std.num.max(clear, t.newest(IR_KEYED)),
                 IR_GONE => from = std.num.max(t.newest(IR_STORE), std.num.max(t.newest(IR_PUSH), std.num.max(t.newest(IR_KEYED), t.newest(IR_NEWKEY)))),
                 IR_META => { from = t.newest(IR_SETMETA); while from != 0 && (t.new_table(t.ir[from].a) || a < t.ir[from].a) { from = t.prev[from] } }

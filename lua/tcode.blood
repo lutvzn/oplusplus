@@ -1013,11 +1013,11 @@ priv fn Out.one(mut o: Out, i: u64) {
         }
         IR_FIND => {
             if x.k == INT.to_u64() {
-                // A key that has moved to the array part can still be in its old node.
+                // A key that has moved to the array part can still be in its old node, and one that is next for it goes there.
                 o.table(x.a)
                 o.j.lea(RCX, o.gpr(x.b, RDX), -1)
                 o.j.slots(o.packed, RCX, RDX)
-                o.leave(CC_B, x.snap)
+                o.leave(CC_BE, x.snap)
             }
             let look = o.j.label(); let step = o.j.label(); let none = o.j.label(); let done = o.j.label()
             let k = o.gpr(x.b, RDX)
