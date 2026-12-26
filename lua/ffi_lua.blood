@@ -57,6 +57,8 @@ local function access(t)
 end
 local function make(kind, size, align, t)
   t = t or {}
+  -- The numbers that the engine looks up: in the list part, where that is quicker.
+  for i = 1, 23 do t[i] = false end
   t.kind, t.size, t.align, t.id = kind, size, align, #types + 1
   t.raw = t.raw or t
   types[t.id] = t
