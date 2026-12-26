@@ -382,6 +382,8 @@ priv const C_WIDE_INT: i64 = 6
 priv const C_STEPS: i64 = 7
 /// For an array: the type of a pointer to its elements, which a sum with it has.
 priv const C_DECAY: i64 = 20
+/// For a struct or a pointer to one: its `static const` names with their numbers.
+priv const C_CONSTS: i64 = 21
 /// A function's result and parameters, a letter each; the parameters' types, and the result's.
 priv const C_SIGNATURE: i64 = 8
 priv const C_PARAMS: i64 = 9
@@ -436,9 +438,19 @@ priv fn Vm.spot_at(vm: Vm, s: Spot, v: Value, key: Value) -> u64 {
     vm.uds[v.bits].data + (if s.item { as_whole(key) * s.step } else { s.step }).to_u64()
 }
 
+/// `v.key` where `key` is a `static const` of its struct type, or nil.
+pub fn Vm.c_const(vm: Vm, v: Value, key: Value) -> Value {
+    if key.tag != STR || !vm.is_cdata(v) { return VNIL }
+    let all = vm.t.v[vm.uds[v.bits].meta].get_int(C_CONSTS)
+    if all.tag != TAB { return VNIL }
+    vm.t.v[all.bits].get_str(key.bits)
+}
+
 /// `stk[dst] = v[key]` for C data, if it is that simple.
 pub fn Vm.c_index(mut vm: Vm, v: Value, key: Value, dst: u64) -> bool needs { Sys } fails { Throw } {
     if !vm.is_cdata(v) { let x = vm.symbol(v, key); if x.is_nil() { return false }; vm.put(dst, x); return true }
+    let x = vm.c_const(v, key)
+    if !x.is_nil() { vm.put(dst, x); return true }
     let s = match vm.spot(v, key) { .Some(q) => q, .None => { return false } }
     let at = vm.spot_at(s, v, key)
     if s.how == 0 { vm.put(dst, from_mem(Native.f_peek(at, s.kind), s.kind)); return true }

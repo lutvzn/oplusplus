@@ -1839,6 +1839,8 @@ fn Vm.rec_c_field(mut vm: Vm, i: u64, f: Frame, o: u64, v: Value, r: u32, key: V
         vm.tr.set(a, k)
         return
     }
+    let x = vm.c_const(v, key)
+    if !x.is_nil() { vm.rec_type(v, r); if vm.tr.on { let k = vm.tr.k(x); vm.tr.set(a, k) }; return }
     let h = if vm.is_buffer(v) { vm.t.v[vm.uds[v.bits].meta].get_str(vm.t.ix.to_u64()) } else { vm.own_index(v, key) }
     if h.is_nil() { vm.rec_peek(v, r, key, 0, a); return }
     if h.tag == TAB { vm.rec_type(v, r); if vm.tr.on { let c = vm.tr.k(h); vm.rec_get(f, o, c, h.bits, key.bits, a) }; return }

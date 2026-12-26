@@ -271,3 +271,14 @@ do
   print(t, ffi.typeof(bytes + 1), ffi.typeof(ints + 2), ffi.sizeof(bytes + 1), ffi.string(bytes + 65 - 1, 0), (bytes + 5 - 2)[0])
   print(pcall(function() return bytes * 2 end))
 end
+
+-- A struct's `static const` names, read through the struct, a pointer and an array element, in loops too.
+do
+  ffi.cdef "struct consts { static const int A = 3; static const int B = -4; int x; };"
+  local s = ffi.new("struct consts", 5)
+  local p, a = ffi.cast("struct consts *", s), ffi.new("struct consts[2]", { { 1 }, { 2 } })
+  local null = ffi.cast("struct consts *", 0)
+  local t = 0
+  for i = 1, 3000 do t = t + s.A * 100 + p.B + a[i % 2].A + null.B + s.x + p[0].x end
+  print(t, s.A, p.B, a[1].B, null.A, pcall(function() s.A = 1 end))
+end

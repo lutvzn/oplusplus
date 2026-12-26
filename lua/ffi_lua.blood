@@ -50,7 +50,7 @@ local function access(t)
     if r.kind == "array" and r.child.raw.size > 0 then t[7], t[20] = r.child.raw.size, ptr(r.child) end
   end
   if r.kind == "ptr" and s == t then s = r.child r = s.raw end
-  if r.kind == "struct" then t[2], t[4], t[5] = r.names, r.kinds, s.const or nil end
+  if r.kind == "struct" then t[2], t[4], t[5], t[21] = r.names, r.kinds, s.const or nil, r.consts end
 end
 local function make(kind, size, align, t)
   t = t or {}
@@ -60,7 +60,7 @@ local function make(kind, size, align, t)
   for k, v in next, M do t[k] = v end
   t.__index, t.__newindex = index_of(t), newindex_of(t)
   -- What the engine does without Lua: see the end of ffi.blood.
-  if kind == "struct" and t.raw == t then t.names, t.kinds = {}, {} end
+  if kind == "struct" and t.raw == t then t.names, t.kinds, t.consts = {}, {}, {} end
   access(t)
   return t
 end
@@ -805,6 +805,7 @@ local function struct(union, attr)
   layout(own, attr)
   for k, v in next, own do s[k] = v end
   s.busy = nil
+  for name, v in next, s.constants do s.consts[name] = v end
   local simple = not (s.union or s.vla)
   local plan = {}
   for name, f in next, s.by do
