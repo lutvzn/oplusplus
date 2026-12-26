@@ -4576,7 +4576,7 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
         N_SETMETATABLE => b == 3 && want == 1,
         N_PAIRS | N_EACH => b >= 2 && want >= 1 && want <= 4 && !tail,
         N_ASSERT => b != 1 && (want == 0 || want == 1) && !tail,
-        N_BYTE => ((b == 2 || b == 3) && want == 1) || (b == 4 && want > 1 && want <= 8 && !tail && a + 8 < 256),
+        N_BYTE => ((b == 2 || b == 3) && want == 1) || (b == 4 && want >= 1 && want <= 8 && !tail && a + 8 < 256),
         N_SUB => (b == 3 || b == 4) && want == 1,
         N_TYPE | N_GETMETATABLE | N_CHAR | N_TOSTRING | N_TONUMBER | N_UPPER | N_LOWER => b == 2 && want == 1,
         N_RAWGET | N_REP => b == 3 && want == 1,

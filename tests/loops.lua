@@ -1935,3 +1935,23 @@ do -- a function that calls what it is given, too often another one to paste, wi
     max = math.max
   end
 end
+do -- `string.byte(s, i, i)` where one result is wanted, in loops and compiled functions
+  local byte = string.byte
+  local s = "héllo, wörld " .. string.char(0, 127, 128, 255)
+  local n = #s
+  local function at(t, i, j) local x = byte(t, i, j) return x end
+  local r = 0
+  for k = 1, 30000 do
+    local i = k % n + 1
+    local x = byte(s, i, i)
+    local f = byte(s, i + 0.0, i + 0.0)
+    r = (r + x + f * 3 + at(s, i, i) * 7) % 1000003
+  end
+  print(r)
+  local seen = {}
+  for k = -40, 40 do seen[#seen + 1] = tostring((byte(s, k, k))) .. "," .. tostring(at(s, k, k)) .. "," .. tostring(at(s, k, k + 1)) .. "," .. tostring(at(s, k, k - 1)) end
+  print(table.concat(seen, " "))
+  for round = 1, 3 do
+    local m = 0 for k = 1, 2000 do local x = byte(s, k % (n + 3) + 1, k % (n + 3) + 1) m = m + (x or 1000) end print(m)
+  end
+end

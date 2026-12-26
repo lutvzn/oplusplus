@@ -2406,7 +2406,7 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
             vm.rec_result(o + a, want, y)
             return
         }
-        if id == N_BYTE && n == 3 && want > 1 { for y in 1..3u64 {
+        if id == N_BYTE && n == 3 && want >= 1 { for y in 1..3u64 {
             // Whole numbers that are floats.
             let f = vm.at(abs + a + 1 + y)
             if f.tag != FLT || num_to_int(f).is_none() { continue }
@@ -2415,7 +2415,7 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
             vm.rec_cmp(IR_EQ, z, args[y], true)
             args[y] = x
         } }
-        if id == N_BYTE && n == 3 && want > 1 && want <= 8 && x.tag == STR && num_to_int(vm.at(abs + a + 2)) is .Some(from) && num_to_int(vm.at(abs + a + 3)) is .Some(to) {
+        if id == N_BYTE && n == 3 && want >= 1 && want <= 8 && x.tag == STR && num_to_int(vm.at(abs + a + 2)) is .Some(from) && num_to_int(vm.at(abs + a + 3)) is .Some(to) {
             if from <= 0 || to > vm.s.len(x.bits).to_i64() || to - from != want.to_i64() - 1 { vm.tr.stop("other bytes"); return }
             let many = vm.tr.k(Value.int(want.to_i64() - 1))
             let by = vm.tr.emit(IR_SUB, INT, args[2], args[1], 0)
