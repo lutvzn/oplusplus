@@ -178,6 +178,14 @@ fn Vm.step_one(mut vm: Vm, fi: u64) -> bool needs { Sys } fails { Throw } {
             vm.finish(fr, n)?
             true
         }
+        OP_TFORCALL => {
+            // A round of a `gmatch` loop; `run` does the other iterators.
+            let f = Value { tag: vm.x.stk[a].tag, bits: vm.x.stk[a].bits }
+            if f.tag != FN || vm.clos[f.bits].proto != (NATIVE | N_GMATCH) || !vm.gmatch_step(f.bits, a + 3, i_c(i)) { return false }
+            vm.x.frames[fi].pc = pc.to_u32() + 1
+            if vm.s.fresh > vm.s.limit || vm.t.fresh > vm.t.limit { vm.collect_at(a + 3 + i_c(i))? }
+            true
+        }
         OP_NEWTABLE => {
             if vm.t.fresh > vm.t.limit { return false }
             let na = i_c(i)
