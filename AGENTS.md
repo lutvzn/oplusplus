@@ -474,6 +474,20 @@ write barrier. Estimate the gain before building one.
 Loops with more than 100 ways are slower since `MAX_SIDE` (60 ways and 4 functions: 145 to 235 ms), and then as slow as LuaJIT's. Not as LuaJIT, in the
 interpreter too: `tonumber("-0", 10)` gives 0, not -0.
 
+Three general costs, step 1: leaving compiled code (2026-12-26, `e4a8ed3` to `g11p`, the 81 programs with `--luajit`: 0.76 to 0.83 of LuaJIT's speed, its share of the
+time 13.0 to 7.0%). Counting why compiled code is left, over all programs, showed that only a quarter were calls of built-in functions, and that getting out and in
+cost more than the work. So:
+- `Vm.go_on` does what machine code left for and goes back in, without `Vm.run` (`step_one` has the instructions that it knows). What it does not know costs
+  a little more than before, as it is tried first: add an instruction there if a program leaves for it all the time (`gmatch` loops were 5% slower until then).
+- Compiled functions: `return f(...)` and `return unpack(t)`, numbers in C data (`loop_spot`: a small table of places in `Vm.area`), `==` of objects without `__eq`,
+  `<` of strings, `table.remove(t, i)`, and `__index` functions of strings and for number keys. Ways in skip the type checks of registers that are not read any more.
+- Free tables are in five lists by their number of nodes. With one list, `{ x = 1 }` after `{}` left each time. A loop asks for a size too, and the
+  interpreter has to fill that list (`nodes_for`), or the loop leaves for good. Such a loop counted list elements as fields: `{ i, 2 }` got two nodes that count
+  for the collector, and Dijkstra had one more full collection (1.2 times as long).
+- Without gain and taken out: remembering which built-in function a call that was compiled blindly turned out to make, and compiling again with that.
+memoize 2.1x, lua-string 1.7x, lua-colors 1.6x, allen 1.4x. Slower: `sha2` and luaqrcode (0.95 to 0.97), which compile more, knife 0.96x, k-nucleotide 0.96x (1.4% more
+instructions; not looked into). A share alone is no measure, as it grows when others shrink. Left most often: `find` and `gsub` with patterns, new keys in tables that are full.
+
 The loss had two causes: `Vm.in_place` was tried for every call of a built-in
 function (now only for those that it knows, `in_place_id`), and tuned builds
 trained as much on the interpreter alone as on the usual mix (now 1 to 20 in
