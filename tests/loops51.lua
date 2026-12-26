@@ -1937,3 +1937,40 @@ do
   local last for i = 1, 61 do last = co() end
   print(last)
 end
+
+-- A string method in a pasted function, its result passed on as the last argument.
+do
+  local assert, format = assert, string.format
+  local reg = { a = "A" }
+  local function chk(class, method) assert(reg[class], ('Wrong %s call of %s.'):format(class, method)) end
+  local function obj(x) chk("a", "new(...)") return { x = x, s = ("<%d>"):format(x), u = ("ab"):upper(), r = ("-"):rep(x % 3 + 1) } end
+  local function len(x) return #(("%s:%s"):format(x, x + 1)) end
+  local function run(n) local s = 0 for i = 1, n do local o = obj(i) s = (s + o.x + #o.s + #o.u + #o.r + len(i)) % 100003 end return s end
+  for round = 1, 6 do
+    local t = 0
+    for i = 1, 200 do t = (t + run(20)) % 100003 end
+    print(round, t)
+    if round == 3 then string.format = function() return "replaced" end end
+    if round == 4 then string.format = format; string.upper = function() return "xyz" end end
+    if round == 5 then print(pcall(chk, "missing", "m")) end
+  end
+end
+
+-- `pairs` of a table with a metatable, which gets a `__pairs` later: the old modes ignore it.
+do
+  local plain, idx = {}, { __index = function() return 1 end }
+  local own = { __pairs = function(t) return function(_, k) if not k then return "z", 9 end end, t, nil end }
+  local list = { { a = 1, b = 2 }, setmetatable({ a = 3 }, plain), setmetatable({ a = 4, c = 5 }, idx), setmetatable({ a = 6 }, own), { 7, 8, 9 } }
+  local function sum(t) local s = 0 for k, v in pairs(t) do s = s + v * v end return s end
+  local function all(n) local r = {} for i = 1, #list do r[#r + 1] = sum(list[(i + n) % #list + 1]) end return table.concat(r, " ") end
+  for round = 1, 6 do
+    local out
+    for i = 1, 300 do out = all(i) end
+    local s = 0
+    for i = 1, 200 do local t = list[i % #list + 1]; for k, v in pairs(t) do s = (s + v) % 100003 end end
+    print(round, out, s)
+    if round == 2 then plain.__pairs = own.__pairs end
+    if round == 3 then plain.__pairs = nil; idx.__pairs = nil end
+    if round == 4 then idx.__pairs = nil; own.__pairs = nil end
+  end
+end

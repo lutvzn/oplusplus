@@ -2440,7 +2440,7 @@ fn Vm.rec_call(mut vm: Vm, i: u64, f: Frame, o: u64, abs: u64) needs { Native } 
         }
         let id = fun.bits.to_u32()
         if (id == N_PAIRS || id == 5) && n >= 1 && want > 0 && vm.at(abs + a + 1).tag == TAB && !vm.tr.new_table(args[0]) {
-            if id == N_PAIRS {
+            if id == N_PAIRS && !vm.mode.old {
                 let m = vm.t.v[vm.at(abs + a + 1).bits].meta
                 let _ = vm.tr.emit(IR_META, 0, args[0], 0, m.to_u64())
                 if m != 0 {

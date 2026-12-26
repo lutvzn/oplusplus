@@ -1561,7 +1561,15 @@ priv fn Vm.follow(vm: Vm, mut now: Vec<Value>, i: u64, base: u64, ks: Vec<Value>
         OP_GETUPVAL => if i_b(i) < ups.len() { v = ups[i_b(i)] },
         OP_GETTABUP => if i_b(i) < ups.len() && ups[i_b(i)].tag == TAB { v = vm.t.chain(ups[i_b(i)].bits, kc.bits) },
         OP_GETFIELD => if now[b].tag == TAB { v = vm.t.chain(now[b].bits, kc.bits) },
-        OP_SELF => { let o = now[b]; if o.tag == TAB { v = vm.t.chain(o.bits, kc.bits) }; if a < 255 { now[a + 1] = o } }
+        OP_SELF => {
+            let o = now[b]
+            // A string's methods are in the `__index` of all strings. Missing one would leave `("%d"):format(n)` unknown
+            // in a pasted function, and leave it for the interpreter each time.
+            let m = if o.tag == STR { vm.meta_of(o) } else { 0 }
+            let at = if m != 0 { vm.t.v[m].get_str(vm.mm[M_INDEX].to_u64()) } else { o }
+            if at.tag == TAB { v = vm.t.chain(at.bits, kc.bits) }
+            if a < 255 { now[a + 1] = o }
+        }
         OP_DIV | OP_DIVK | OP_POW | OP_POWK => if now[b].is_num() { v = Value.float(0.5) },
         OP_ADDI => if now[b].is_num() { v = now[b] },
         OP_ADDK | OP_SUBK | OP_MULK => if now[b].is_num() && kc.is_num() { v = if kc.tag == FLT { kc } else { now[b] } },
@@ -4912,10 +4920,21 @@ priv fn Gen.natives(mut s: Gen, a: u64, b: u64, want: i64, tail: bool) {
         }
         N_PAIRS | N_EACH => {
             s.table_of(a + 1)
-            if id == N_PAIRS {
-                // It may have `__pairs`.
-                s.j.mi(false, X_CMP, RAX, T_META, 0)
+            if id == N_PAIRS && !s.old {
+                // It may have `__pairs`, which LuaJIT mode ignores as LuaJIT does.
+                let plain = s.j.label()
+                s.j.ldw(RAX, RAX, T_META)
+                s.j.test(false, RAX)
+                s.j.jcc(CC_E, plain)
+                s.j.table(RAX)
+                let name = s.mm[M_PAIRS].to_u64()
+                s.j.movi(RSI, name)
+                s.j.movi(RDI, hash32(name).to_u64())
+                s.j.movi(R9, STR.to_u64())
+                s.raw_key()
+                s.j.test(false, RDX)
                 s.leave(CC_NE)
+                s.j.bind(plain)
             }
             if want > 1 { s.get(RDX, a + 1); s.j.st(RBP, rb(a + 1), RDX); s.tag(a + 1, TAB) }
             s.put_const(a, Value.obj(NAT, if id == N_PAIRS { N_NEXT } else { N_IPAIRS }))
