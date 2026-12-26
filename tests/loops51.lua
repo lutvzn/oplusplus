@@ -1895,3 +1895,45 @@ do
     table.sort(keys) print(table.concat(keys, " "))
   end
 end
+
+-- Compiled functions call an `__index` function for a field or a method that a table does not have.
+do
+  local log = 0
+  local Base = { speak = function(self) return self.n end, name = "base" }
+  local function look(t, k) log = log + 1 return Base[k] end
+  local mt = { __index = look }
+  local function make(n) return setmetatable({ n = n }, mt) end
+  local function both(o) local s = o:speak() return s + #o.name end
+  local function miss(o) return o.nothing end
+  local function get(o) return o.name, o.n end
+  local all = {}
+  for i = 1, 50 do all[i] = make(i) end
+  all[51] = { n = 1, speak = Base.speak, name = "own" }
+  all[52] = setmetatable({ n = 2 }, { __index = Base })
+  for round = 1, 8 do
+    local s = 0
+    for k = 1, 40 do
+      for i = 1, #all do
+        local o = all[i]
+        s = (s + both(o) + #(get(o))) % 1000003
+        if miss(o) ~= nil then s = s + 1000000 end
+      end
+    end
+    print(round, s, log)
+    if round == 2 then all[3].name = "mine-own-name" end
+    if round == 3 then Base.name = "changed!!" end
+    if round == 4 then mt.__index = Base end
+    if round == 5 then mt.__index = function(t, k) if k == "speak" then return function() return 7 end end return "f" end end
+    if round == 6 then mt.__index = function(t, k) log = log + 1; rawset(t, k, Base[k]) return Base[k] end end
+    if round == 7 then mt.__index = function(t, k) if t.n == 20 then error("boom " .. k) end return Base[k] end; all[20] = make(20) end
+    if round == 7 then local ok, e = pcall(both, all[20]) print(ok, (tostring(e):gsub(".*boom", "boom"))) break end
+  end
+  local co = coroutine.wrap(function()
+    local o = setmetatable({}, { __index = function(t, k) coroutine.yield(k) return 3 end })
+    local function f(x) return x.alpha + x.beta end
+    local s = 0 for i = 1, 30 do s = s + f(o) end
+    return "done " .. s
+  end)
+  local last for i = 1, 61 do last = co() end
+  print(last)
+end

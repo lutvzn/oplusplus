@@ -2693,6 +2693,7 @@ priv fn Gen.go_meta(mut s: Gen) {
         s.j.far(0xe9, s.g.object)
         return
     }
+    if op == OP_GETFIELD || op == OP_SELF { s.go_index(); return }
     let x: Src = .Reg(b)
     let y: Src = .Reg(c)
     let ev: u64 = 0
@@ -2732,6 +2733,52 @@ priv fn Gen.go_meta(mut s: Gen) {
     s.j.far(0xe9, s.g.oper)
     s.j.bind(other)
     if s.old { s.go_out() }
+}
+/// The same for `v.name` and `v:name()`: an `__index` function is called from here. Anything else that brought us here,
+/// as a key that the table has or an `__index` that is no function, goes to the interpreter.
+priv fn Gen.go_index(mut s: Gen) {
+    let i = s.code[s.pc]
+    let a = i_a(i).to_u64(); let b = i_rb(i).to_u64()
+    if i_c(i) >= s.ks.len() || s.ks[i_c(i)].tag != STR { s.go_out(); return }
+    let out = s.j.label()
+    let name = s.mm[M_INDEX].to_u64()
+    let key = s.ks[i_c(i)]
+    s.j.mi(false, X_CMP, RBP, rt(b), TAB.to_i64())
+    s.j.jcc(CC_NE, out)
+    // The table does not have it itself.
+    s.j.ld(RAX, RBP, rb(b))
+    s.j.table(RAX)
+    s.j.movi(RSI, key.bits)
+    s.j.movi(RDI, hash32(key.bits).to_u64())
+    s.j.movi(R9, STR.to_u64())
+    s.raw_key()
+    s.j.test(false, RDX)
+    s.j.jcc(CC_NE, out)
+    s.j.ld(RAX, RBP, rb(b))
+    s.j.table(RAX)
+    s.j.ldw(RAX, RAX, T_META)
+    s.j.test(false, RAX)
+    s.j.jcc(CC_E, out)
+    s.j.table(RAX)
+    s.j.movi(RSI, name)
+    s.j.movi(RDI, hash32(name).to_u64())
+    s.j.movi(R9, STR.to_u64())
+    s.raw_key()
+    s.j.ri(false, X_CMP, RDX, FN.to_i64())
+    s.j.jcc(CC_NE, out)
+    if i_op(i) == OP_SELF {
+        s.j.ld(RAX, RBP, rb(b))
+        s.j.st(RBP, rb(a + 1), RAX)
+        s.j.stwi(RBP, rt(a + 1), TAB.to_i64())
+    }
+    s.event(M_INDEX, .Reg(b), .Some(.K(key)))
+    s.j.ldw(R10, R14, F_BASE)
+    s.j.ri(false, X_ADD, R10, a.to_i64())
+    s.j.movi(R11, (K_LUA.to_i64() | C_STORE.to_i64() << 8).to_u64())
+    s.j.lea(RBP, RBP, rb(s.temps - 1))
+    s.j.far(0xe9, s.g.oper)
+    s.j.bind(out)
+    s.go_out()
 }
 /// Loads what `Asm.oper_code` takes for metamethod `ev` of `x` and `y`.
 priv fn Gen.event(mut s: Gen, ev: u64, x: Src, y: Option<Src>) {
