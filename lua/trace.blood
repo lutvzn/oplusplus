@@ -370,7 +370,9 @@ fn Trace.emit(mut t: Trace, op: u8, ty: u32, a: u32, b: u32, k: u64) -> u32 {
         // What follows looks for constants on the right.
         IR_ADD | IR_MUL if ty == INT && x.op == IR_K => return t.emit(op, ty, b, a, k),
         // In the next round, `a` from the first one is a value that goes round.
-        IR_ADD if ty == INT && y.op == IR_K && x.op == IR_ADD && t.ir[x.b].op == IR_K && (t.loop_at == 0 || a > t.loop_at) => {
+        // In the old versions the first sum may pass 2^53 and be rounded, `k` = 1. With constants of one sign the look at the
+        // whole sum finds that; otherwise the two stay apart.
+        IR_ADD if ty == INT && y.op == IR_K && x.op == IR_ADD && t.ir[x.b].op == IR_K && (t.loop_at == 0 || a > t.loop_at) && (x.k == 0 || (y.k >> 63) == (t.ir[x.b].k >> 63)) => {
             let c = t.k(Value { tag: INT, bits: y.k + t.ir[x.b].k })
             return t.emit(IR_ADD, INT, x.a, c, k)
         }

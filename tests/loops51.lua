@@ -1695,3 +1695,16 @@ do -- the old versions take any flag with any conversion
     end
   end
 end
+do -- a sum past 2^53 is rounded before a constant is taken off it again, in a loop compiled for other values
+  local function f(n, a, b, d)
+    local c
+    for i = 0, n, 3 do
+      c = ((d * a) * ((0x1fffffffffffff * i) * (b - a))) if c ~= c or c > 1e100 or c < -1e100 then c = 33 end
+      b = (((0x1fffffffffffff + d) - 70368744177663) + ((b * i) + d)) if b ~= b or b > 1e100 or b < -1e100 then b = 3 end
+    end
+    return string.format("%.17g %.17g", b, c)
+  end
+  print(f(300, 0, 65537, 0))
+  print(f(150, -3, 2, 2))
+  print(f(150, -3, 2, 2))
+end
